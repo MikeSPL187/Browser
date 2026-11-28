@@ -50,7 +50,16 @@ internal class LauncherShortcutIntentHandler(
         }
         val completed = when (target) {
             LauncherShortcutTarget.OpenApp -> error("OpenApp handled above")
-            LauncherShortcutTarget.NewTab -> createTab(isIncognito = false)
+            LauncherShortcutTarget.NewTab -> {
+                val activeProfileId = browserController.activeProfileId
+                if (LauncherShortcutRules.requiresProfileUnlock(activeProfileId, browserController.lockedProfileIds)) {
+                    browserController.requestProfileSelection(activeProfileId) { selected ->
+                        if (selected && createTab(isIncognito = false)) reportCompleted(target)
+                    }
+                    return true
+                }
+                createTab(isIncognito = false)
+            }
             LauncherShortcutTarget.NewPrivateTab,
             LauncherShortcutTarget.NewPrivateTabInCurrentProfile,
             -> {

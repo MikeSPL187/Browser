@@ -198,4 +198,32 @@ class BrowserProfileRulesTest {
         assertEquals(WorkspaceAccent.Default, WorkspaceAccent.fromWireValue("neon"))
         assertEquals(WorkspaceAccent.Default, WorkspaceAccent.fromWireValue(null))
     }
+
+    @Test
+    fun `favorites access blocks locked protected profiles and disables recents preview when protected`() {
+        val home = BrowserProfile(id = "home", emoji = "🏠")
+        val work = BrowserProfile(
+            id = "work",
+            emoji = "💼",
+            protection = ProfileProtection(ProfileLockTrigger.AppBackgrounded),
+        )
+        val profiles = listOf(home, work)
+
+        assertEquals(
+            FavoritesProfileAccess(accessible = false, recentsPreviewEnabled = false),
+            ProfileProtectionRules.favoritesAccess(profiles, profilesEnabled = true, profileId = "work") { false },
+        )
+        assertEquals(
+            FavoritesProfileAccess(accessible = true, recentsPreviewEnabled = false),
+            ProfileProtectionRules.favoritesAccess(profiles, profilesEnabled = true, profileId = "work") { true },
+        )
+        assertEquals(
+            FavoritesProfileAccess(accessible = true, recentsPreviewEnabled = true),
+            ProfileProtectionRules.favoritesAccess(profiles, profilesEnabled = true, profileId = "home") { false },
+        )
+        assertEquals(
+            FavoritesProfileAccess(accessible = false, recentsPreviewEnabled = false),
+            ProfileProtectionRules.favoritesAccess(profiles, profilesEnabled = false, profileId = "work") { true },
+        )
+    }
 }

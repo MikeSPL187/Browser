@@ -9206,6 +9206,7 @@ class BrowserController(
 
     fun onAppForegrounded(nowElapsedRealtime: Long = SystemClock.elapsedRealtime()) {
         profileLock.onAppForegrounded(nowElapsedRealtime)
+        privateTabsLock.onAppForegrounded()
         if (isActivityResumed && isActiveProfileLocked) retryActiveProfileAuthentication()
     }
 

@@ -202,4 +202,67 @@ class PrivateTabsLockTest {
         assertFalse(lock.enabled)
         assertTrue(prompts.isEmpty())
     }
+
+    @Test
+    fun `unlocking succeeds even when system credential screen backgrounds the app`() {
+        val callbacks = mutableListOf<(Boolean) -> Unit>()
+        val lock = PrivateTabsLock(
+            loadEnabled = { true },
+            saveEnabled = { saved = it },
+            tabs = { tabs },
+            selectedTab = { tabs.firstOrNull { it.id == selectedId } },
+            canAuthenticate = { true },
+            authenticate = { purpose, onResult ->
+                prompts += purpose
+                callbacks += onResult
+            },
+            suspendTabs = { ids, hidesSelected -> suspended += ids to hidesSelected },
+            resumeSelectedTab = { resumed++ },
+        )
+
+        lock.onAppBackgrounded()
+        assertTrue(lock.isLocked)
+
+        lock.onAppForegrounded()
+        lock.unlock()
+        // ConfirmDeviceCredentialActivity stops the host while PIN is entered.
+        lock.onAppBackgrounded()
+        callbacks.single()(true)
+        lock.onAppForegrounded()
+
+        assertFalse(lock.isLocked)
+        assertEquals(1, resumed)
+    }
+
+    @Test
+    fun `disabling lock succeeds across system credential backgrounding and relocks on cancel in background`() {
+        val callbacks = mutableListOf<(Boolean) -> Unit>()
+        val lock = PrivateTabsLock(
+            loadEnabled = { true },
+            saveEnabled = { saved = it },
+            tabs = { tabs },
+            selectedTab = { tabs.firstOrNull { it.id == selectedId } },
+            canAuthenticate = { true },
+            authenticate = { purpose, onResult ->
+                prompts += purpose
+                callbacks += onResult
+            },
+            suspendTabs = { ids, hidesSelected -> suspended += ids to hidesSelected },
+            resumeSelectedTab = { resumed++ },
+        )
+
+        lock.requestEnabled(false)
+        lock.onAppBackgrounded()
+        callbacks.removeAt(0)(false)
+        assertTrue(lock.enabled)
+        assertTrue(lock.isLocked)
+
+        lock.onAppForegrounded()
+        lock.requestEnabled(false)
+        lock.onAppBackgrounded()
+        callbacks.removeAt(0)(true)
+        assertFalse(lock.enabled)
+        assertFalse(lock.isLocked)
+        assertEquals(false, saved)
+    }
 }

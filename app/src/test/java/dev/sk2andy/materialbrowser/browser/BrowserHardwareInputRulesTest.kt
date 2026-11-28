@@ -1,7 +1,10 @@
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.browser.actions.WebContentActionState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserHardwareInputRulesTest {
@@ -205,5 +208,14 @@ class BrowserHardwareInputRulesTest {
                 isLinkPeekCommitting = true,
             ),
         )
+    }
+
+    @Test
+    fun `locked content blocks all hardware shortcuts and focus input`() {
+        val openState = WebContentActionState()
+        (BrowserHardwareInputAction.entries + listOf(null)).forEach { action ->
+            assertFalse(openState.allowsHardwareInput(action, contentLocked = true))
+            assertTrue(openState.allowsHardwareInput(action, contentLocked = false))
+        }
     }
 }

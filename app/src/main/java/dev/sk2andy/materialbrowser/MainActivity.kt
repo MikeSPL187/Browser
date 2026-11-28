@@ -1542,7 +1542,7 @@ class MainActivity : AppCompatActivity() {
             !firefoxExtensionsVisible &&
             !appDataExportWarningVisible &&
             pendingAppDataImport == null &&
-            browserController.contentActions.allowsHardwareInput(action)
+            browserController.contentActions.allowsHardwareInput(action, browserController.isSelectedContentLocked)
 
     private fun requestBrowserEngineFocusForHardwareInput(): Boolean =
         isBrowserHardwareInputAvailable() && browserController.requestSelectedBrowserEngineFocus()

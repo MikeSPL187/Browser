@@ -3,7 +3,9 @@ package dev.sk2andy.materialbrowser.browser.integration
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LauncherShortcutRulesTest {
@@ -203,6 +205,13 @@ class LauncherShortcutRulesTest {
                 fallbackToFirstLocalProfile = false,
             ),
         )
+    }
+
+    @Test
+    fun `requiresProfileUnlock gates locked active workspace for new tab shortcut`() {
+        assertTrue(LauncherShortcutRules.requiresProfileUnlock("work", setOf("work")))
+        assertFalse(LauncherShortcutRules.requiresProfileUnlock("candy", setOf("work")))
+        assertFalse(LauncherShortcutRules.requiresProfileUnlock(null, setOf("work")))
     }
 
     private fun resolve(
