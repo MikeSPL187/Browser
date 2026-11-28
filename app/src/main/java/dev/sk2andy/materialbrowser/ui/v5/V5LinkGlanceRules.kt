@@ -3,8 +3,9 @@ package dev.sk2andy.materialbrowser.ui.v5
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.util.lerp
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
-import java.net.URI
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -89,15 +90,18 @@ object V5LinkGlanceRules {
      * slash go too. A punycode host stays punycode, so a look-alike name can't pass for another.
      */
     fun address(url: String): String {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return url
-        val host = uri.host?.removePrefix("www.")?.takeIf(String::isNotEmpty) ?: return url
-        val path = uri.path.orEmpty().trimEnd('/')
+        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return url
+        val host = IdnDisplayRules.displayHost(parts.asciiHost)
+            .removePrefix("www.")
+            .takeIf(String::isNotEmpty)
+            ?: return url
+        val path = parts.path.trimEnd('/')
         return host + path
     }
 
     /** True for an encrypted connection: the address line shows a lock. */
     fun secure(url: String): Boolean =
-        runCatching { URI(url).scheme }.getOrNull().equals("https", ignoreCase = true)
+        BrowserUriPolicy.parseHttpParts(url)?.scheme == "https"
 
     /** What a vertical swipe on the card ends in (canvas «Glance»: up opens, down closes). */
     enum class Swipe { Open, Close, Stay }

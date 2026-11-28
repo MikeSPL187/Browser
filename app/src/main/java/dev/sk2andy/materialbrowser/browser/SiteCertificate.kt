@@ -1,7 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
-import java.net.URI
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.Locale
@@ -71,10 +71,9 @@ internal object SiteCertificateRules {
 
     /** A certificate is shown only for the page it came with: a stale one from another host is not. */
     fun forPage(certificate: SiteCertificate?, pageUrl: String): SiteCertificate? {
-        val uri = runCatching { URI(pageUrl.trim()) }.getOrNull() ?: return null
-        if (!uri.scheme.equals("https", ignoreCase = true)) return null
-        val pageHost = uri.host ?: return null
-        return certificate?.takeIf { asciiHost(it.host) == asciiHost(pageHost) }
+        val parts = BrowserUriPolicy.parseHttpParts(pageUrl) ?: return null
+        if (parts.scheme != "https") return null
+        return certificate?.takeIf { asciiHost(it.host) == parts.asciiHost }
     }
 
     fun isExpired(certificate: SiteCertificate, nowMillis: Long): Boolean =

@@ -1,7 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
-import java.net.URI
 
 object AddressResolver {
     private val schemePattern = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -41,8 +41,7 @@ object AddressResolver {
         if (value.isEmpty()) return AddressTarget.Blank
 
         if (schemePattern.containsMatchIn(value)) {
-            val scheme = runCatching { URI(value).scheme }.getOrNull()
-            return if (scheme.equals("http", true) || scheme.equals("https", true)) {
+            return if (BrowserUriPolicy.normalizeHttpUrl(value) != null) {
                 AddressTarget.Url(value)
             } else {
                 AddressTarget.Search(value)
@@ -71,15 +70,8 @@ object AddressResolver {
         else -> displayHost(url)?.removePrefix("www.") ?: url
     }
 
-    private fun displayHost(url: String): String? {
-        runCatching { URI(url).host }.getOrNull()?.let { return it }
-
-        val authorityStart = url.indexOf("://").takeIf { it > 0 }?.plus(3) ?: return null
-        val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
-            .takeIf { it >= 0 }
-            ?: url.length
-        return runCatching { URI(url.substring(0, authorityEnd)).host }.getOrNull()
-    }
+    private fun displayHost(url: String): String? =
+        BrowserUriPolicy.parseHttpParts(url)?.host
 
     /** Whether the last label of the host in [candidate] (ASCII, as [toAsciiHostCandidate] makes it) can end an address. */
     private fun hasKnownTopLevelDomain(candidate: String): Boolean {

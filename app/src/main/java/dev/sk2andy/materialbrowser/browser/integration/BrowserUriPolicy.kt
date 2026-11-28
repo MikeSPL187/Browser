@@ -1,11 +1,26 @@
 package dev.sk2andy.materialbrowser.browser.integration
 
+import dev.sk2andy.materialbrowser.browser.KnownTopLevelDomains
 import dev.sk2andy.materialbrowser.browser.SiteDomainRules
 import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
-import java.net.URI
+import java.net.IDN
+import java.util.Locale
+
+internal data class ParsedHttpUrl(
+    val scheme: String,
+    val rawAuthority: String,
+    val host: String,
+    val asciiHost: String,
+    val port: Int?,
+    val pathAndSuffix: String,
+) {
+    val path: String
+        get() = pathAndSuffix.substringBefore('?').substringBefore('#')
+}
 
 /** Shared validation for URLs entering the browser from another Android component. */
 object BrowserUriPolicy {
+    private const val MAX_HOST_LENGTH = 253
     private val schemePrefix = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private val blockedExternalSchemes = setOf(
         "about",
@@ -15,31 +30,63 @@ object BrowserUriPolicy {
         "file",
         "javascript",
     )
+    private val searchOperatorSchemes = setOf(
+        "cache",
+        "define",
+        "filetype",
+        "intitle",
+        "inurl",
+        "related",
+        "site",
+    )
+
+    internal fun parseHttpParts(value: String?): ParsedHttpUrl? {
+        val candidate = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (candidate.any { it.code <= 0x20 || it.code == 0x7f }) return null
+        val schemeSeparator = candidate.indexOf("://")
+        if (schemeSeparator <= 0) return null
+        val scheme = candidate.substring(0, schemeSeparator).lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return null
+
+        val authorityStart = schemeSeparator + 3
+        val authorityEnd = candidate.indexOfAny(charArrayOf('/', '?', '#', '\\'), authorityStart)
+            .let { if (it >= 0) it else candidate.length }
+        val rawAuthority = candidate.substring(authorityStart, authorityEnd)
+        if (rawAuthority.isEmpty() || '@' in rawAuthority) return null
+
+        val (host, asciiHost, port) = parseAuthority(rawAuthority) ?: return null
+        return ParsedHttpUrl(
+            scheme = scheme,
+            rawAuthority = rawAuthority,
+            host = host,
+            asciiHost = asciiHost,
+            port = port,
+            pathAndSuffix = candidate.substring(authorityEnd),
+        )
+    }
 
     fun normalizeHttpUrl(value: String?): String? {
         val candidate = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        if (candidate.any { it.code <= 0x20 || it.code == 0x7f }) return null
-        val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
-        if (scheme != "http" && scheme != "https") return null
-        if (!uri.isAbsolute || uri.rawAuthority.isNullOrBlank()) return null
-        if (uri.rawUserInfo != null) return null
-        if (runCatching { uri.toURL().host }.getOrNull().isNullOrBlank()) return null
+        parseHttpParts(candidate) ?: return null
         return candidate
     }
 
     fun displayHttpHost(value: String?): String {
-        val safeUrl = normalizeHttpUrl(value) ?: return ""
-        val host = runCatching { URI(safeUrl).toURL().host }.getOrNull().orEmpty()
-        return IdnDisplayRules.displayHost(host).removePrefix("www.")
+        val parts = parseHttpParts(value) ?: return ""
+        return IdnDisplayRules.displayHost(parts.asciiHost).removePrefix("www.")
     }
 
     fun normalizeExternalUri(value: String?): String? {
         val candidate = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
         if (candidate.length > MAX_EXTERNAL_URI_LENGTH) return null
         if (candidate.any { it.code <= 0x20 || it.code == 0x7f }) return null
+        if (isHostWithPort(candidate)) return null
         if (!schemePrefix.containsMatchIn(candidate)) return null
-        val scheme = candidate.substringBefore(':').lowercase()
+        val scheme = candidate.substringBefore(':').lowercase(Locale.ROOT)
+        if ("://" !in candidate) {
+            if (scheme in searchOperatorSchemes) return null
+            if ('.' in scheme && hasKnownOrPunycodeTld(scheme)) return null
+        }
         return candidate.takeIf { scheme == "intent" || canOpenExternally(scheme) }
     }
 
@@ -51,17 +98,100 @@ object BrowserUriPolicy {
             normalized !in blockedExternalSchemes
     }
 
+    private fun parseAuthority(rawAuthority: String): Triple<String, String, Int?>? {
+        if (rawAuthority.startsWith('[')) {
+            val closingBracket = rawAuthority.indexOf(']')
+            if (closingBracket <= 1) return null
+            val inner = rawAuthority.substring(1, closingBracket)
+            if (':' !in inner || !isValidIpv6Literal(inner)) return null
+            val host = "[${inner.lowercase(Locale.ROOT)}]"
+            val port = if (closingBracket == rawAuthority.lastIndex) {
+                null
+            } else {
+                if (rawAuthority.getOrNull(closingBracket + 1) != ':') return null
+                parsePort(rawAuthority.substring(closingBracket + 2)) ?: return null
+            }
+            return Triple(host, host, port)
+        }
+        if ('[' in rawAuthority || ']' in rawAuthority) return null
+        val colonCount = rawAuthority.count { it == ':' }
+        if (colonCount > 1) return null
+        val rawHost: String
+        val port: Int?
+        if (colonCount == 1) {
+            val colonIndex = rawAuthority.indexOf(':')
+            rawHost = rawAuthority.substring(0, colonIndex)
+            port = parsePort(rawAuthority.substring(colonIndex + 1)) ?: return null
+        } else {
+            rawHost = rawAuthority
+            port = null
+        }
+        val cleanHost = rawHost.trimEnd('.')
+        if (cleanHost.isEmpty() || rawHost.startsWith('.') || ".." in rawHost) return null
+        val asciiHost = runCatching { IDN.toASCII(cleanHost, IDN.ALLOW_UNASSIGNED) }
+            .getOrNull()
+            ?.trimEnd('.')
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { isValidWebHost(it) }
+            ?: return null
+        return Triple(cleanHost, asciiHost, port)
+    }
+
+    private fun parsePort(rawPort: String): Int? {
+        if (rawPort.isEmpty() || !rawPort.all(Char::isDigit)) return null
+        return rawPort.toIntOrNull()?.takeIf { it in 1..65_535 }
+    }
+
+    private fun isValidIpv6Literal(address: String): Boolean = address.all { char ->
+        char.isDigit() || char.lowercaseChar() in 'a'..'f' || char == ':' || char == '.'
+    }
+
+    private fun isValidWebHost(asciiHost: String): Boolean {
+        if (asciiHost.isEmpty() || asciiHost.length > MAX_HOST_LENGTH) return false
+        if (asciiHost.startsWith('.') || asciiHost.endsWith('.') || ".." in asciiHost) return false
+        return asciiHost.split('.').all { label ->
+            label.isNotEmpty() &&
+                label.length <= 63 &&
+                label.first() != '-' &&
+                label.last() != '-' &&
+                label.all { char ->
+                    char in 'a'..'z' || char in '0'..'9' || char == '-' || char == '_'
+                }
+        }
+    }
+
+    private fun isHostWithPort(candidate: String): Boolean {
+        if ("://" in candidate) return false
+        val authority = candidate.substringBefore('/').substringBefore('?').substringBefore('#')
+        val colonIndex = authority.lastIndexOf(':')
+        if (colonIndex <= 0) return false
+        parsePort(authority.substring(colonIndex + 1)) ?: return false
+        val rawHost = authority.substring(0, colonIndex)
+        val cleanHost = rawHost.trimEnd('.')
+        if (cleanHost.isEmpty() || rawHost.startsWith('.') || ".." in rawHost) return false
+        val asciiHost = runCatching { IDN.toASCII(cleanHost, IDN.ALLOW_UNASSIGNED) }
+            .getOrNull()
+            ?.trimEnd('.')
+            ?.lowercase(Locale.ROOT)
+            ?: return false
+        return asciiHost == "localhost" || ('.' in asciiHost && isValidWebHost(asciiHost))
+    }
+
+    private fun hasKnownOrPunycodeTld(hostLike: String): Boolean {
+        val label = hostLike.substringAfterLast('.')
+        return label.startsWith("xn--", ignoreCase = true) || KnownTopLevelDomains.contains(label)
+    }
+
     private const val MAX_EXTERNAL_URI_LENGTH = 32_768
 }
 
 /** Identifies Google Play URLs that Android documents for direct Play Store handoff. */
 internal object GooglePlayAppLinkRules {
     fun shouldOpenInPlayStore(url: String?): Boolean {
-        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(url) ?: return false
-        val uri = runCatching { URI(safeUrl) }.getOrNull() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host.equals(PLAY_HOST, ignoreCase = true) &&
-            uri.rawPath?.startsWith(STORE_PATH_PREFIX) == true
+        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return false
+        return parts.scheme == "https" &&
+            parts.asciiHost == PLAY_HOST &&
+            parts.path.startsWith(STORE_PATH_PREFIX)
     }
 
     private const val PLAY_HOST = "play.google.com"
@@ -224,10 +354,8 @@ object ApkDownloadNavigationRules {
         hasUserNavigationGrant: Boolean = false,
     ): Boolean {
         if (!isForMainFrame) return false
-        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(url) ?: return false
-        val extension = runCatching {
-            URI(safeUrl).path.substringAfterLast('.', missingDelimiterValue = "")
-        }.getOrNull()
+        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return false
+        val extension = parts.path.substringAfterLast('.', missingDelimiterValue = "")
         if (!extension.equals("apk", ignoreCase = true)) return false
         return hasGesture || (isRedirect && hasUserNavigationGrant)
     }

@@ -83,4 +83,23 @@ class BrowserUrlRulesTest {
         assertEquals(AddressResolutionKind.Rejected, result.kind)
         assertNull(result.url)
     }
+
+    @Test
+    fun hostsWithPortsBecomeHttpsAndSearchOperatorsStaySearches() {
+        val local = BrowserUrlRules.resolve("localhost:8080")
+        assertEquals(AddressResolutionKind.WebUrl, local.kind)
+        assertEquals("https://localhost:8080", local.url?.value)
+
+        val domainPort = BrowserUrlRules.resolve("example.com:8443/api")
+        assertEquals(AddressResolutionKind.WebUrl, domainPort.kind)
+        assertEquals("https://example.com:8443/api", domainPort.url?.value)
+
+        val siteSearch = BrowserUrlRules.resolve("site:github.com vola")
+        assertEquals(AddressResolutionKind.Search, siteSearch.kind)
+
+        val defineSearch = BrowserUrlRules.resolve("define:ephemeral")
+        assertEquals(AddressResolutionKind.Search, defineSearch.kind)
+
+        assertEquals(AddressResolutionKind.Rejected, BrowserUrlRules.resolve("file:///etc/hosts").kind)
+    }
 }

@@ -2,7 +2,9 @@ package dev.sk2andy.materialbrowser.browser.safety
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
-import java.net.URI
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import java.net.IDN
+import java.util.Locale
 
 /**
  * A navigation stopped before anything loaded: the address imitates [imitatedHost], or, when that
@@ -79,11 +81,12 @@ class DangerousSiteGuard(
         return host != blockedHost
     }
 
-    /** The host as the user reads it; URI gives none for a non-ASCII host, the authority does. */
+    /** The host as the user reads it; Unicode IDN is kept readable for threat and allow matching. */
     private fun readableHost(url: String): String? {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        val host = uri.host ?: uri.authority?.substringAfterLast('@')?.substringBefore(':')
-        return host?.lowercase()
+        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return null
+        return runCatching { IDN.toUnicode(parts.asciiHost, IDN.ALLOW_UNASSIGNED) }
+            .getOrDefault(parts.asciiHost)
+            .lowercase(Locale.ROOT)
     }
 
     /** The warning goes unanswered: the tab is going somewhere else. */

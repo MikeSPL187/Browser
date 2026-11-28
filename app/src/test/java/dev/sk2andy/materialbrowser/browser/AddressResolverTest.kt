@@ -10,6 +10,10 @@ class AddressResolverTest {
     fun `keeps complete web urls`() {
         assertEquals("https://example.com/path?q=1", AddressResolver.resolve("https://example.com/path?q=1"))
         assertEquals("http://localhost:8080", AddressResolver.resolve("http://localhost:8080"))
+        assertEquals(
+            "https://shop.example.com/?filter[a]=1|2",
+            AddressResolver.resolve("https://shop.example.com/?filter[a]=1|2"),
+        )
     }
 
     @Test

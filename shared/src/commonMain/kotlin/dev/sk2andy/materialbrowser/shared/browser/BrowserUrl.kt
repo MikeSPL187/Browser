@@ -35,14 +35,14 @@ object BrowserUrlRules {
             return AddressResolution(AddressResolutionKind.WebUrl, BrowserUrl(url))
         }
 
-        if (normalized.looksLikeExplicitScheme()) {
-            return AddressResolution(AddressResolutionKind.Rejected, null)
-        }
-
         if (normalized.looksLikeHostInput()) {
             parseHttpUrl("https://$normalized")?.let { url ->
                 return AddressResolution(AddressResolutionKind.WebUrl, BrowserUrl(url))
             }
+        }
+
+        if (normalized.looksLikeExplicitScheme()) {
+            return AddressResolution(AddressResolutionKind.Rejected, null)
         }
 
         val searchUrl = searchSettings.searchEngine.buildSearchUrl(
@@ -125,12 +125,13 @@ object BrowserUrlRules {
     }
 
     private fun String.looksLikeExplicitScheme(): Boolean {
+        if (any(Char::isWhitespace)) return false
         val separator = indexOf(':')
         if (separator <= 0) return false
-        return substring(0, separator).let { scheme ->
-            scheme.first().isLetter() && scheme.drop(1).all { char ->
-                char.isLetterOrDigit() || char == '+' || char == '-' || char == '.'
-            }
+        val scheme = substring(0, separator).lowercase()
+        if (scheme in SEARCH_OPERATORS) return false
+        return scheme.first().isLetter() && scheme.drop(1).all { char ->
+            char.isLetterOrDigit() || char == '+' || char == '-' || char == '.'
         }
     }
 
@@ -146,6 +147,16 @@ object BrowserUrlRules {
                 }
             }
     }
+
+    private val SEARCH_OPERATORS = setOf(
+        "cache",
+        "define",
+        "filetype",
+        "intitle",
+        "inurl",
+        "related",
+        "site",
+    )
 
     private fun String.hasControlCharacter(): Boolean = any { char ->
         char.code in 0..31 || char.code == 127

@@ -75,12 +75,18 @@ class V5LinkGlanceRulesTest {
         assertEquals("polar-notes.ru/prognoz", V5LinkGlanceRules.address("https://www.polar-notes.ru/prognoz/?utm_source=x#top"))
         assertEquals("example.com", V5LinkGlanceRules.address("https://example.com/"))
         assertEquals("xn--80ak6aa92e.com/login", V5LinkGlanceRules.address("https://xn--80ak6aa92e.com/login"))
+        assertEquals("shop.example.com/p", V5LinkGlanceRules.address("https://shop.example.com/p?filter[a]=1|2"))
+        val lookalikeAddress = V5LinkGlanceRules.address("https://аррӏе.com/login?x=1")
+        assertTrue(lookalikeAddress.startsWith("xn--"))
+        assertTrue(lookalikeAddress.endsWith("/login"))
+        assertFalse("x=1" in lookalikeAddress)
         assertEquals("not a url", V5LinkGlanceRules.address("not a url"))
     }
 
     @Test
     fun `only https is secure`() {
         assertTrue(V5LinkGlanceRules.secure("https://example.com"))
+        assertTrue(V5LinkGlanceRules.secure("https://shop.example.com/?filter[a]=1|2"))
         assertFalse(V5LinkGlanceRules.secure("http://example.com"))
         assertFalse(V5LinkGlanceRules.secure("::"))
     }

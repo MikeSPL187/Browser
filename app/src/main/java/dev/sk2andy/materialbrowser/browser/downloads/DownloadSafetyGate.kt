@@ -3,8 +3,8 @@ package dev.sk2andy.materialbrowser.browser.downloads
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequest
-import java.net.URI
 
 /** A download held back by [DownloadSafetyGate] until the user answers. */
 class PendingDownloadSafety(
@@ -105,6 +105,6 @@ class DownloadSafetyGate {
     companion object {
         /** The host a sheet names for [url], without `www.`; null when it has none. */
         fun hostOf(url: String?): String? =
-            runCatching { URI(url ?: return null).host }.getOrNull()?.removePrefix("www.")
+            BrowserUriPolicy.displayHttpHost(url).ifEmpty { null }
     }
 }

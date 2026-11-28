@@ -44,7 +44,7 @@ internal sealed interface ExternalAppHandoffSource {
         val tabId: String,
         val profileId: String,
         val isPrivate: Boolean,
-        val session: AndroidBrowserEngineSessionPort,
+        val session: AndroidBrowserEngineSessionPort?,
     ) : ExternalAppHandoffSource
 
     data class Preview(

@@ -12,8 +12,17 @@ class BrowserUriPolicyTest {
         assertEquals("https://example.com/path?q=1", BrowserUriPolicy.normalizeHttpUrl("https://example.com/path?q=1"))
         assertEquals("http://localhost:8080", BrowserUriPolicy.normalizeHttpUrl(" http://localhost:8080 "))
         assertEquals("https://bücher.example", BrowserUriPolicy.normalizeHttpUrl("https://bücher.example"))
+        assertEquals(
+            "https://shop.example.com/?filter[a]=1|2",
+            BrowserUriPolicy.normalizeHttpUrl("https://shop.example.com/?filter[a]=1|2"),
+        )
+        assertEquals(
+            "https://[::1]:8080/api?x={1}^2",
+            BrowserUriPolicy.normalizeHttpUrl("https://[::1]:8080/api?x={1}^2"),
+        )
         assertEquals("bücher.example", BrowserUriPolicy.displayHttpHost("https://bücher.example/path"))
         assertEquals("example.com", BrowserUriPolicy.displayHttpHost("https://www.example.com/path"))
+        assertTrue(BrowserUriPolicy.displayHttpHost("https://аррӏе.com/?|").startsWith("xn--"))
     }
 
     @Test
@@ -49,6 +58,16 @@ class BrowserUriPolicyTest {
         assertNull(BrowserUriPolicy.normalizeExternalUri("javascript:alert(1)"))
         assertNull(BrowserUriPolicy.normalizeExternalUri("file:///data/local/private"))
         assertNull(BrowserUriPolicy.normalizeExternalUri("custom app://open"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("localhost:8080"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("localhost:8080/api"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("example.com:8443/api"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("127.0.0.1:3000/path"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("site:github.com"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("define:ephemeral"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("inurl:login"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("filetype:pdf"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("cache:example.com"))
+        assertNull(BrowserUriPolicy.normalizeExternalUri("related:example.com"))
     }
 
     @Test

@@ -4533,28 +4533,21 @@ class BrowserController(
         val externalUri = BrowserUriPolicy.normalizeExternalUri(input)?.takeUnless { forceSearch }?.let(Uri::parse)
         val externalResult = externalUri?.let { uri ->
             val tab = selectedTab
-            val source = browserEngineSessions[tab.id]?.let { session ->
-                ExternalAppHandoffSource.Tab(
-                    tabId = tab.id,
-                    profileId = tab.profileId,
-                    isPrivate = tab.isIncognito,
-                    session = session,
-                )
-            }
-            if (externalAppLinkHandling == ExternalAppLinkHandling.AskEveryTime && source == null) {
-                return
-            }
+            val source = ExternalAppHandoffSource.Tab(
+                tabId = tab.id,
+                profileId = tab.profileId,
+                isPrivate = tab.isIncognito,
+                session = browserEngineSessions[tab.id],
+            )
             if (
-                source?.let {
-                    prepareExternalAppNavigation(
-                        requestUrl = uri.toString(),
-                        safeHttpUrl = null,
-                        webTargetUrl = externalApps.webTargetUrl(uri),
-                        source = it,
-                        grant = null,
-                        isRedirect = false,
-                    )
-                } == ExternalAppNavigationHandling.Prompted
+                prepareExternalAppNavigation(
+                    requestUrl = uri.toString(),
+                    safeHttpUrl = null,
+                    webTargetUrl = externalApps.webTargetUrl(uri),
+                    source = source,
+                    grant = null,
+                    isRedirect = false,
+                ) == ExternalAppNavigationHandling.Prompted
             ) return
             externalApps.open(uri)
         }
@@ -6448,13 +6441,15 @@ class BrowserController(
         isRedirect: Boolean,
     ) {
         when (source) {
-            is ExternalAppHandoffSource.Tab -> scheduleExternalNavigationRollback(
-                tabId = source.tabId,
-                session = source.session,
-                navigationGeneration = navigationGeneration,
-                grant = grant,
-                isRedirect = isRedirect,
-            )
+            is ExternalAppHandoffSource.Tab -> source.session?.let { session ->
+                scheduleExternalNavigationRollback(
+                    tabId = source.tabId,
+                    session = session,
+                    navigationGeneration = navigationGeneration,
+                    grant = grant,
+                    isRedirect = isRedirect,
+                )
+            }
             is ExternalAppHandoffSource.Preview -> scheduleExternalNavigationRollback(
                 tabId = source.policyTabId(),
                 session = source.session,
@@ -6493,6 +6488,7 @@ class BrowserController(
             is ExternalAppHandoffSource.Tab -> {
                 val recovery = externalAppNavigationRecoveries[source.tabId]
                 if (
+                    source.session != null &&
                     recovery?.restored == true &&
                     recovery.session === source.session &&
                     recovery.navigationGeneration == navigationGenerations[source.tabId]
@@ -6577,10 +6573,11 @@ class BrowserController(
     }
 
     private fun clearExternalNavigationRollback(source: ExternalAppHandoffSource) {
+        val session = source.engineSession() ?: return
         if (
             pendingExternalNavigationRollback?.let { rollback ->
                 rollback.tabId == source.policyTabId() &&
-                    rollback.session === source.engineSession()
+                    rollback.session === session
             } == true
         ) {
             pendingExternalNavigationRollback = null
@@ -6628,7 +6625,7 @@ class BrowserController(
         is ExternalAppHandoffSource.Preview -> "external-preview-$sessionId"
     }
 
-    private fun ExternalAppHandoffSource.engineSession(): AndroidBrowserEngineSessionPort =
+    private fun ExternalAppHandoffSource.engineSession(): AndroidBrowserEngineSessionPort? =
         when (this) {
             is ExternalAppHandoffSource.Tab -> session
             is ExternalAppHandoffSource.Preview -> session

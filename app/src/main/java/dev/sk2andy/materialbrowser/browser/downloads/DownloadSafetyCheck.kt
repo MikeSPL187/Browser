@@ -1,6 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.downloads
 
-import java.net.URI
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.util.Locale
 
 /** Something about a download worth a second look before it is saved, most serious first. */
@@ -31,13 +31,14 @@ object DownloadSafetyCheck {
         val extensions = extensionsOf(fileName)
         val last = extensions.lastOrNull()
         val nameIsProgram = last != null && last in programExtensions
-        val typeIsProgram = mimeType.lowercase(Locale.ROOT) in programMimeTypes
+        val normalizedMime = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+        val typeIsProgram = normalizedMime in programMimeTypes
         return buildList {
             if (nameIsProgram && extensions.dropLast(1).any { it in documentExtensions }) {
                 add(DownloadSafetyFinding.DisguisedName)
             }
             if (typeIsProgram && !nameIsProgram) add(DownloadSafetyFinding.TypeMismatch)
-            if (last in androidExtensions || mimeType.equals(ANDROID_PACKAGE, ignoreCase = true)) {
+            if (last in androidExtensions || normalizedMime == ANDROID_PACKAGE) {
                 add(DownloadSafetyFinding.AndroidApp)
             } else if (nameIsProgram) {
                 add(DownloadSafetyFinding.DesktopProgram)
@@ -55,7 +56,8 @@ object DownloadSafetyCheck {
         .filter { it.isNotEmpty() && it.length <= MAX_EXTENSION_LENGTH }
 
     private fun isPlainHttp(url: String): Boolean =
-        runCatching { URI(url.trim()).scheme }.getOrNull().equals("http", ignoreCase = true)
+        BrowserUriPolicy.parseHttpParts(url)?.scheme == "http" ||
+            url.trim().startsWith("http://", ignoreCase = true)
 
     private const val ANDROID_PACKAGE = "application/vnd.android.package-archive"
     private const val MAX_EXTENSION_LENGTH = 10

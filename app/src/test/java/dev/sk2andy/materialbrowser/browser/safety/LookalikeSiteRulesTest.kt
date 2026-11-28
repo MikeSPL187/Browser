@@ -25,6 +25,8 @@ class LookalikeSiteRulesTest {
     fun `a Cyrillic letter inside a Latin name is caught, punycode or not`() {
         assertEquals("apple.com", imitated("https://аpple.com/"))
         assertEquals("apple.com", imitated("https://xn--pple-43d.com/"))
+        assertEquals("paypal.com", imitated("https://paypa1.com/?|"))
+        assertEquals("apple.com", imitated("https://аpple.com/?[1]=2"))
     }
 
     @Test
