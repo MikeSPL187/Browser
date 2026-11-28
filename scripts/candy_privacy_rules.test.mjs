@@ -1070,3 +1070,223 @@ test("ad cosmetics reach frames when consent banners are left alone", async () =
   );
   assert.deepEqual(Array.from(generic.selectors), []);
 });
+
+test("privacy host allows extension/background requests, keeps fail-closed for unbound web tabs, and commits pageHost on onCommitted only", async () => {
+  let nativeMessageListener;
+  let beforeRequestListener;
+  let committedListener;
+  const runtimeMessageListeners = [];
+  const blockerCalls = [];
+  const postedNativeMessages = [];
+  const backgroundContext = vm.createContext({
+    URL,
+    Map,
+    Set,
+    Array,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    setTimeout,
+    clearTimeout,
+    CandyPrivacyRules: {
+      parseCandyDefaults: () => [],
+      parseSiteList: () => () => false,
+      hostMatches: (host, expected) => host === expected,
+      cosmeticPayload: () => ({ selectors: [], procedural: [] }),
+    },
+    CandyNetworkBlocker: {
+      load: async () => ({
+        decide: (url, pageHost, opts) => {
+          blockerCalls.push({ url, pageHost, opts });
+          return null;
+        },
+        defusesWindowOpen: () => false,
+      }),
+    },
+    CandyPrivacySignals: {
+      registrationCode: () => "",
+      requestHeaders: (headers) => headers || [],
+    },
+    CandyAnimationPolicy: { registrationCode: () => "", stylesheet: "" },
+    fetch: () => Promise.resolve({ ok: true, text: () => Promise.resolve("") }),
+    browser: {
+      runtime: {
+        getURL: (path) => path,
+        connectNative: () => ({
+          postMessage: (message) => postedNativeMessages.push(message),
+          onMessage: { addListener: (listener) => { nativeMessageListener = listener; } },
+          onDisconnect: { addListener: () => {} },
+        }),
+        onMessage: { addListener: (listener) => runtimeMessageListeners.push(listener) },
+      },
+      tabs: { sendMessage: () => Promise.resolve(), onRemoved: { addListener: () => {} } },
+      contentScripts: {
+        register: async () => ({ unregister: async () => {} }),
+      },
+      webNavigation: {
+        onCommitted: { addListener: (listener) => { committedListener = listener; } },
+      },
+      webRequest: {
+        onBeforeRequest: { addListener: (listener) => { beforeRequestListener = listener; } },
+        onBeforeSendHeaders: { addListener: () => {} },
+        onHeadersReceived: { addListener: () => {} },
+        onErrorOccurred: { addListener: () => {} },
+      },
+    },
+  });
+  vm.runInContext(
+    fs.readFileSync(
+      new URL("../app/src/gecko/assets/candy_privacy/background.js", import.meta.url),
+      "utf8",
+    ),
+    backgroundContext,
+  );
+  const sendRuntimeMessage = async (message, sender) => {
+    for (const listener of runtimeMessageListeners) {
+      const result = listener(message, sender);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  };
+
+  // 1. Background / Service Worker requests (tabId < 0) pass without cancellation.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(beforeRequestListener({
+      tabId: -1,
+      type: "xmlhttprequest",
+      url: "https://api.bitwarden.com/sync",
+      originUrl: "moz-extension://ext-id/bg.html",
+    }))),
+    {},
+  );
+  // 2. Extension popup/options tabs without a Vola policy pass.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(beforeRequestListener({
+      tabId: 15,
+      type: "xmlhttprequest",
+      url: "https://api.bitwarden.com/sync",
+      originUrl: "moz-extension://ext-id/popup.html",
+      documentUrl: "moz-extension://ext-id/popup.html",
+    }))),
+    {},
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(beforeRequestListener({
+      tabId: 15,
+      type: "script",
+      url: "https://auth.example/app.js",
+      originUrl: "https://auth.example/",
+      documentUrl: "https://auth.example/",
+      frameAncestors: [{ frameId: 0, url: "moz-extension://ext-id/popup.html" }],
+    }))),
+    {},
+  );
+  // 3. Unbound regular web tabs stay fail-closed for subresources.
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(beforeRequestListener({
+      tabId: 16,
+      type: "script",
+      url: "https://tracker.example/pixel.js",
+      originUrl: "https://web.example/",
+      documentUrl: "https://web.example/",
+    }))),
+    { cancel: true },
+  );
+
+  // Bind tab 7 to site.example with an active inline video candidate.
+  nativeMessageListener({
+    type: "policy",
+    protocolVersion: 2,
+    token: "tab-token",
+    revision: 1,
+    privacySignalRevision: 1,
+    animationPolicyRevision: 1,
+    animationsEnabled: true,
+    navigationGeneration: 1,
+    hideConsent: false,
+    blockAds: true,
+    inlineMediaPlayerEnabled: true,
+    inlineMediaPlayerMode: "button_inline_and_fullscreen",
+    pageHost: "site.example",
+    pausedHosts: [],
+  });
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  await sendRuntimeMessage({ type: "bind", token: "tab-token" }, { tab: { id: 7 } });
+  await sendRuntimeMessage(
+    {
+      type: "inline-video-state",
+      revision: 1,
+      navigationGeneration: 1,
+      active: true,
+      playing: true,
+      presented: false,
+      videoWidth: 1280,
+      videoHeight: 720,
+      area: 921600,
+      documentNonce: "a".repeat(32),
+      elementNonce: "b".repeat(32),
+    },
+    { tab: { id: 7 }, frameId: 0 },
+  );
+  const openVideoRequest = () => sendRuntimeMessage(
+    {
+      type: "inline-video-open-request",
+      mode: "button_inline_and_fullscreen",
+      revision: 1,
+      navigationGeneration: 1,
+      documentNonce: "a".repeat(32),
+      elementNonce: "b".repeat(32),
+    },
+    { tab: { id: 7 }, frameId: 0 },
+  );
+  const currentPolicyPageHost = async () => {
+    await beforeRequestListener({
+      tabId: 7,
+      type: "script",
+      url: "https://check.example/probe.js",
+    });
+    return blockerCalls.at(-1).pageHost;
+  };
+  assert.equal((await openVideoRequest()).forwarded, true);
+  assert.equal(await currentPolicyPageHost(), "site.example");
+
+  // 4. Main-frame download before commit must not corrupt pageHost or clear inlineVideosByTab.
+  beforeRequestListener({
+    tabId: 7,
+    type: "main_frame",
+    requestId: "req-download",
+    url: "https://cdn.other.example/file.zip",
+  });
+  assert.equal(await currentPolicyPageHost(), "site.example");
+  assert.equal((await openVideoRequest()).forwarded, true);
+
+  // 5. Transition subresource uses documentUrl without mutating policy.pageHost; iframe keeps top-frame host.
+  await beforeRequestListener({
+    tabId: 7,
+    frameId: 0,
+    type: "script",
+    url: "https://cdn.transition.example/app.js",
+    documentUrl: "https://transition.example/page",
+  });
+  assert.equal(blockerCalls.at(-1).pageHost, "transition.example");
+  assert.equal(await currentPolicyPageHost(), "site.example");
+  await beforeRequestListener({
+    tabId: 7,
+    frameId: 5,
+    type: "script",
+    url: "https://ads.example/ad.js",
+    documentUrl: "https://embed.example/frame.html",
+    frameAncestors: [{ frameId: 0, url: "https://site.example/article" }],
+  });
+  assert.equal(blockerCalls.at(-1).pageHost, "site.example");
+
+  // 6. Subframe commit does not overwrite pageHost; top-frame commit updates pageHost and clears video.
+  committedListener({ tabId: 7, frameId: 5, url: "https://embed.example/frame.html" });
+  assert.equal(await currentPolicyPageHost(), "site.example");
+  assert.equal((await openVideoRequest()).forwarded, true);
+
+  committedListener({ tabId: 7, frameId: 0, url: "https://next.example/article" });
+  assert.equal(await currentPolicyPageHost(), "next.example");
+  assert.equal((await openVideoRequest()).forwarded, false);
+});

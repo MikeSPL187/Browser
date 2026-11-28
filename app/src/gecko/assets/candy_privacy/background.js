@@ -670,14 +670,48 @@ function flushEvents() {
   pendingEvents.clear();
 }
 
+function isExtensionUrl(url) {
+  return typeof url === "string" && url.startsWith("moz-extension://");
+}
+
+function isExtensionContextRequest(details) {
+  if (isExtensionUrl(details?.originUrl) || isExtensionUrl(details?.documentUrl)) {
+    return true;
+  }
+  return Array.isArray(details?.frameAncestors) &&
+    details.frameAncestors.some((ancestor) => isExtensionUrl(ancestor?.url));
+}
+
+function topFrameHostFromDetails(details) {
+  if (Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0) {
+    const topAncestor = details.frameAncestors.find((ancestor) => ancestor?.frameId === 0) ||
+      details.frameAncestors[details.frameAncestors.length - 1];
+    return hostFromUrl(topAncestor?.url);
+  }
+  if (details?.frameId === 0 || details?.type === "sub_frame") {
+    return hostFromUrl(details.documentUrl) || hostFromUrl(details.originUrl);
+  }
+  return null;
+}
+
+browser.webNavigation?.onCommitted?.addListener((details) => {
+  if (details?.frameId !== 0 || !Number.isInteger(details.tabId) || details.tabId < 0) return;
+  inlineVideosByTab.delete(details.tabId);
+  publishInlineVideoState(details.tabId);
+  const token = tokenByTab.get(details.tabId);
+  const policy = token && policiesByToken.get(token);
+  if (policy) {
+    policy.pageHost = hostFromUrl(details.url);
+    scheduleContentPolicy(details.tabId);
+  }
+});
+
 browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (!Number.isInteger(details?.tabId) || details.tabId < 0) return {};
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (details.type === "main_frame") {
-    inlineVideosByTab.delete(details.tabId);
-    publishInlineVideoState(details.tabId);
     if (policy) {
-      policy.pageHost = hostFromUrl(details.url);
       if (typeof details.requestId === "string") {
         mainFrameRequestsById.set(details.requestId, {
           token,
@@ -689,9 +723,12 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
     }
     return {};
   }
-  if (!policy) return { cancel: true };
+  if (!policy) {
+    return isExtensionContextRequest(details) ? {} : { cancel: true };
+  }
+  if (isExtensionUrl(details.originUrl)) return {};
   const requestHost = hostFromUrl(details.url);
-  const pageHost = policy.pageHost;
+  const pageHost = topFrameHostFromDetails(details) || policy.pageHost;
   if (!requestHost) return {};
   const observesCompatibility = Array.isArray(policy.compatibilityRequestHosts) &&
     policy.compatibilityRequestHosts.some((host) => hostMatches(requestHost, host));
@@ -1288,6 +1325,7 @@ function connectNative() {
           acknowledgePolicy();
           return;
         }
+        const previousPolicy = policiesByToken.get(message.token);
         policiesByToken.set(message.token, readyPolicy);
         if (readyPolicy.blockAds === true) {
           ensureNetworkBlocker().catch(() => {});
@@ -1295,7 +1333,13 @@ function connectNative() {
         }
         const tabEntry = Array.from(tokenByTab.entries())
           .find(([, token]) => token === message.token);
-        if (readyPolicy.inlineMediaPlayerEnabled !== true && tabEntry) {
+        if (
+          tabEntry &&
+          (
+            readyPolicy.inlineMediaPlayerEnabled !== true ||
+            (previousPolicy && previousPolicy.navigationGeneration !== readyPolicy.navigationGeneration)
+          )
+        ) {
           inlineVideosByTab.delete(tabEntry[0]);
           publishInlineVideoState(tabEntry[0]);
         }
