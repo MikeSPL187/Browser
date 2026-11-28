@@ -2,9 +2,12 @@ package dev.sk2andy.materialbrowser.browser.gecko.webpush
 
 import android.content.Context
 import androidx.annotation.UiThread
+import dev.sk2andy.materialbrowser.AppDataTransferContract
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.gecko.GeckoRuntimeOwner
+import dev.sk2andy.materialbrowser.data.AppDataArchiveRestore
+import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -53,17 +56,38 @@ internal object GeckoWebPushCoordinator : EngineWebPush {
     suspend fun reconnectOnce(context: Context): Boolean {
         if (BuildConfig.SYSTEM_WEBVIEW_ONLY) return true
         val appContext = context.applicationContext
-        val settings = BrowserSessionStore(appContext)
-        if (settings.loadAndroidBrowserEngineKind() != AndroidBrowserEngineKind.GeckoView) return true
+        return reconnectOnce(
+            isTransferBlocked = {
+                AppDataTransferLock.isActive(appContext) ||
+                    AppDataArchiveRestore.hasInterruptedRestore(
+                        AppDataTransferContract.restoreRecoveryMarker(appContext),
+                    )
+            },
+            loadEngineKind = { BrowserSessionStore(appContext).loadAndroidBrowserEngineKind() },
+            ensureRuntime = {
+                withContext(Dispatchers.Main) {
+                    GeckoRuntimeOwner.getOrCreate(appContext)
+                }
+            },
+            runReconnect = { transport(appContext).reconnectOnce() },
+        )
+    }
+
+    internal suspend fun reconnectOnce(
+        isTransferBlocked: () -> Boolean,
+        loadEngineKind: () -> AndroidBrowserEngineKind,
+        ensureRuntime: suspend () -> Unit,
+        runReconnect: suspend () -> Boolean,
+    ): Boolean {
+        if (isTransferBlocked()) return false
+        if (loadEngineKind() != AndroidBrowserEngineKind.GeckoView) return true
         workerStartingRuntime.set(true)
         try {
-            withContext(Dispatchers.Main) {
-                GeckoRuntimeOwner.getOrCreate(appContext)
-            }
+            ensureRuntime()
         } finally {
             workerStartingRuntime.set(false)
         }
-        return transport(appContext).reconnectOnce()
+        return runReconnect()
     }
 
     override fun onBrowserEngineChanged(context: Context, kind: AndroidBrowserEngineKind) {

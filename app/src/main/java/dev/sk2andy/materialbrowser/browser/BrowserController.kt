@@ -9052,14 +9052,11 @@ class BrowserController(
             browserEngineSessions.forEach(::persistBrowserEngineSessionState)
             persist()
             val persistentWritersReady = listOf(
-                previewRepository.flush(),
-                faviconRepository.flush(),
-                candyTrailRepository.flush(),
-                candyRuleRepository.flush(),
-                userScriptRepository.flush(),
-                store.flush(),
-                permissionStore.flush(),
-                webViewStateRepository.flush(),
+                previewRepository.flush(), faviconRepository.flush(),
+                favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity).flush(),
+                candyTrailRepository.flush(), candyRuleRepository.flush(),
+                userScriptRepository.flush(), protectionReport.flushAndAwait(),
+                store.flush(), permissionStore.flush(), webViewStateRepository.flush(),
             ).all { ready -> ready }
             if (!persistentWritersReady) resumeEngineSessionsAfterTransferPreparationFailure()
             onReady(persistentWritersReady)
@@ -9067,9 +9064,8 @@ class BrowserController(
     }
 
     private fun resumeEngineSessionsAfterTransferPreparationFailure() {
-        if (externalLinkPreviewState == null) {
-
-            if (isActivityResumed) browserEngineSessions[selectedTabId]?.setActive(true)
+        if (externalLinkPreviewState == null && isActivityResumed) {
+            browserEngineSessions[selectedTabId]?.setActive(true)
         }
         externalLinkPreviewRuntime?.geckoBinding
             ?.takeIf { binding -> isActivityResumed && binding.view.isAttachedToWindow }

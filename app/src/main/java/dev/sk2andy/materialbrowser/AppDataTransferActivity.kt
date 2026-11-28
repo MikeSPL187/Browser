@@ -74,6 +74,12 @@ internal object AppDataTransferContract {
             .putExtra(EXTRA_MAIN_PROCESS_ID, mainProcessId)
             .putExtra(LOCK_TOKEN_EXTRA, lockToken)
 
+    fun transferStateDirectory(context: Context): File =
+        File(context.applicationInfo.dataDir, AppDataArchiveRules.TRANSFER_STATE_DIRECTORY_NAME)
+
+    fun restoreRecoveryMarker(context: Context): File =
+        File(transferStateDirectory(context), RESTORE_MARKER_FILE_NAME)
+
     internal const val ACTION_EXPORT =
         "dev.sk2andy.materialbrowser.action.EXPORT_APP_DATA"
     internal const val ACTION_IMPORT =

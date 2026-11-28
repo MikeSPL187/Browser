@@ -8,18 +8,29 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkerParameters
 import androidx.work.WorkManager
+import dev.sk2andy.materialbrowser.AppDataTransferContract
+import dev.sk2andy.materialbrowser.data.AppDataArchiveRestore
+import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import java.util.concurrent.TimeUnit
 
 internal class FossWebPushReconnectWorker(
     context: Context,
     parameters: WorkerParameters,
 ) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = if (
-        GeckoWebPushCoordinator.reconnectOnce(applicationContext)
-    ) {
-        Result.success()
-    } else {
-        Result.retry()
+    override suspend fun doWork(): Result {
+        if (
+            AppDataTransferLock.isActive(applicationContext) ||
+            AppDataArchiveRestore.hasInterruptedRestore(
+                AppDataTransferContract.restoreRecoveryMarker(applicationContext),
+            )
+        ) {
+            return Result.retry()
+        }
+        return if (GeckoWebPushCoordinator.reconnectOnce(applicationContext)) {
+            Result.success()
+        } else {
+            Result.retry()
+        }
     }
 
     companion object {

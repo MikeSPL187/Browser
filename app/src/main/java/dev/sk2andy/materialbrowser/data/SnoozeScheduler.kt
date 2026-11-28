@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import dev.sk2andy.materialbrowser.AppDataTransferContract
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.MAX_TABS
@@ -71,7 +72,12 @@ class SnoozeAlarmReceiver : BroadcastReceiver() {
             intent.action == Intent.ACTION_TIMEZONE_CHANGED
         if (!supportedAction) return
         val nowMillis = System.currentTimeMillis()
-        if (AppDataTransferLock.isActive(context)) {
+        if (
+            AppDataTransferLock.isActive(context) ||
+            AppDataArchiveRestore.hasInterruptedRestore(
+                AppDataTransferContract.restoreRecoveryMarker(context),
+            )
+        ) {
             SnoozeScheduler(context).retryLater(nowMillis)
             return
         }

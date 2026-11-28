@@ -39,6 +39,9 @@ class ProtectionReportController internal constructor(
 
         /** Runs [action] on the main thread. */
         fun post(action: () -> Unit) = action()
+
+        /** Waits until queued background store writes finish. */
+        fun awaitIdle(): Boolean = true
     }
 
     private var days by mutableStateOf(emptyList<ProtectionDay>())
@@ -161,6 +164,12 @@ class ProtectionReportController internal constructor(
     fun flush() {
         host.removeCallbacks(saveDays)
         if (dirty) save()
+    }
+
+    /** Writes pending counts and waits for the background store writer to finish. */
+    fun flushAndAwait(): Boolean {
+        flush()
+        return host.awaitIdle()
     }
 
     /** Writes the days off the main thread; the list does not change once made, so it can be shared. */

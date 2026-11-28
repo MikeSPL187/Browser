@@ -225,6 +225,34 @@ class ProtectionReportControllerTest {
         assertEquals(1, store.saves)
     }
 
+    @Test
+    fun `flushAndAwait flushes dirty counts and waits for writer idle`() {
+        val store = FakeStore()
+        var awaited = 0
+        var idleResult = true
+        val controller = ProtectionReportController(
+            store = store,
+            host = object : ProtectionReportController.Host {
+                override fun today(): Long = today
+                override fun postDelayed(action: Runnable, delayMillis: Long) { pending += action }
+                override fun removeCallbacks(action: Runnable) { pending.remove(action) }
+                override fun awaitIdle(): Boolean {
+                    awaited++
+                    return idleResult
+                }
+            },
+        )
+        controller.restore()
+        controller.record("https://a.com/", 1)
+
+        assertTrue(controller.flushAndAwait())
+        assertEquals(1, store.saves)
+        assertEquals(1, awaited)
+
+        idleResult = false
+        assertFalse(controller.flushAndAwait())
+    }
+
     private fun controller(
         store: FakeStore,
         background: ((() -> Unit) -> Unit)? = null,

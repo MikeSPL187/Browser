@@ -189,9 +189,8 @@ internal object AppDataArchiveCodec {
                     ): FileVisitResult {
                         if (directory == dataDirectory) return FileVisitResult.CONTINUE
                         val relativePath = dataDirectory.relativize(directory)
-                        if (relativePath.nameCount == 1 &&
-                            !AppDataArchiveRules.shouldExportTopLevel(relativePath.toString())
-                        ) {
+                        val relative = relativePath.toString().replace('\\', '/')
+                        if (!AppDataArchiveRules.shouldExportRelativePath(relative)) {
                             return FileVisitResult.SKIP_SUBTREE
                         }
                         rejectSymbolicLink(directory, attributes)
@@ -210,12 +209,8 @@ internal object AppDataArchiveCodec {
                         attributes: BasicFileAttributes,
                     ): FileVisitResult {
                         val relativePath = dataDirectory.relativize(file)
-                        if (relativePath.nameCount == 1 &&
-                            !AppDataArchiveRules.shouldExportTopLevel(relativePath.toString())
-                        ) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (!AppDataArchiveRules.shouldExportRelativePath(relativePath.toString())) {
+                        val relative = relativePath.toString().replace('\\', '/')
+                        if (!AppDataArchiveRules.shouldExportRelativePath(relative)) {
                             return FileVisitResult.CONTINUE
                         }
                         rejectSymbolicLink(file, attributes)
