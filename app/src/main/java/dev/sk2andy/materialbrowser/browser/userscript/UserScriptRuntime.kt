@@ -9,11 +9,13 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewOutcomeReceiver
+import dev.sk2andy.materialbrowser.browser.DEFAULT_PROFILE_ID
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.data.UserScriptValueStore
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
-import java.net.URI
 import java.util.IdentityHashMap
 import java.util.UUID
+import java.util.WeakHashMap
 import org.json.JSONTokener
 import org.json.JSONObject
 
@@ -29,13 +31,16 @@ internal class UserScriptRuntime(
         webView: WebView,
         scripts: List<UserScript>,
         isPrivate: Boolean,
+        profileId: String = DEFAULT_PROFILE_ID,
+        isolationEnabled: Boolean = false,
     ) {
         remove(webView)
         if (
             !WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
         ) return
+        val storageScope = UserScriptValueStore.storageScope(profileId, isolationEnabled)
         val registrations = UserScriptRules.selectForRegistration(scripts, isPrivate)
-            .mapNotNull { script -> registration(tabId, webView, script) }
+            .mapNotNull { script -> registration(tabId, webView, script, storageScope, isPrivate) }
         val injectedBytes = registrations.sumOf { registration ->
             registration.sources.guardSource.toByteArray(Charsets.UTF_8).size.toLong() +
                 registration.sources.userSource.toByteArray(Charsets.UTF_8).size.toLong()
@@ -119,10 +124,22 @@ internal class UserScriptRuntime(
         removed.forEach { registration ->
             remove(webView, registration)
         }
+        removed.filter(InstalledRegistration::isPrivate)
+            .map(InstalledRegistration::storageScope)
+            .distinct()
+            .forEach { scope ->
+                val stillOpen = installed.values.flatten().any { remaining ->
+                    remaining.isPrivate && remaining.storageScope == scope
+                }
+                if (!stillOpen) valueStore.clearPrivateScope(scope)
+            }
         removed.map(InstalledRegistration::tabId).distinct().forEach(::publishCommands)
     }
 
-    fun clearValues(scriptId: String) = valueStore.clear(scriptId)
+    fun clearValues(scriptId: String) {
+        valueStore.clear(scriptId)
+        broadcastValuesUpdated(scriptId = scriptId, storageScope = null, isPrivate = null, encodedSnapshot = "{}")
+    }
 
     fun clearMenuCommands(webView: WebView) {
         val registrations = installed[webView].orEmpty()
@@ -167,12 +184,14 @@ internal class UserScriptRuntime(
         tabId: String,
         webView: WebView,
         script: UserScript,
+        storageScope: String,
+        isPrivate: Boolean,
     ): InstalledRegistration? {
         val allowedOrigins = UserScriptRules.allowedOriginRules(script)
         if (allowedOrigins.isEmpty()) return null
         val sources = UserScriptInjection.sources(
             script = script,
-            encodedValues = valueStore.snapshot(script.id),
+            encodedValues = valueStore.snapshot(script.id, scope = storageScope, isPrivate = isPrivate),
         ) ?: return null
         val executionWorld = runCatching {
             WebViewCompat.getExecutionWorld(
@@ -183,6 +202,8 @@ internal class UserScriptRuntime(
         return InstalledRegistration(
             tabId = tabId,
             script = script,
+            storageScope = storageScope,
+            isPrivate = isPrivate,
             allowedOrigins = allowedOrigins,
             sources = sources,
             executionWorld = executionWorld,
@@ -218,12 +239,19 @@ internal class UserScriptRuntime(
         }
         val registrationGeneration = registration.generation
         val proxyGeneration = registration.proxyGenerations[replyProxy] ?: 0L
+        val expectedPageUrl = expectedView.url
+        if (
+            (isMainFrame || registration.script.effectiveFrameScope == ToppingFrameScope.SameOrigin) &&
+            !expectedPageUrl.isNullOrBlank() &&
+            !sameOrigin(expectedPageUrl, sourceOrigin)
+        ) return
         runCatching {
             replyProxy.executeJavaScript(
                 UserScriptInjection.frameValidationSource(registration.script.id),
                 object : WebViewOutcomeReceiver<String, JavaScriptExecutionException> {
                     override fun onResult(result: String) {
                         val frame = parseFrameValidation(result) ?: return
+                        val currentPageUrl = expectedView.url
                         if (
                             installed[sourceView]?.any { candidate ->
                                 candidate === registration
@@ -232,6 +260,9 @@ internal class UserScriptRuntime(
                             (registration.proxyGenerations[replyProxy] ?: 0L) != proxyGeneration ||
                             !frame.allowed ||
                             !sameOrigin(frame.url, sourceOrigin) ||
+                            ((isMainFrame || registration.script.effectiveFrameScope == ToppingFrameScope.SameOrigin) &&
+                                !currentPageUrl.isNullOrBlank() &&
+                                !sameOrigin(currentPageUrl, sourceOrigin)) ||
                             !UserScriptRules.matches(registration.script, frame.url)
                         ) return
                         val document = bindDocument(registration, replyProxy, frame.url)
@@ -240,16 +271,30 @@ internal class UserScriptRuntime(
                             registration.documents.remove(replyProxy)
                         }
                         request.requestId()?.let { requestId ->
+                            val encodedSnapshot = if (succeeded) {
+                                valueStore.encodedSnapshot(
+                                    scriptId = registration.script.id,
+                                    scope = registration.storageScope,
+                                    isPrivate = registration.isPrivate,
+                                )
+                            } else {
+                                null
+                            }
                             reply(
                                 replyProxy = replyProxy,
                                 requestId = requestId,
                                 succeeded = succeeded,
-                                encodedSnapshot = if (succeeded) {
-                                    valueStore.encodedSnapshot(registration.script.id)
-                                } else {
-                                    null
-                                },
+                                encodedSnapshot = encodedSnapshot,
                             )
+                            if (encodedSnapshot != null) {
+                                broadcastValuesUpdated(
+                                    scriptId = registration.script.id,
+                                    storageScope = registration.storageScope,
+                                    isPrivate = registration.isPrivate,
+                                    encodedSnapshot = encodedSnapshot,
+                                    excludeProxy = replyProxy,
+                                )
+                            }
                         }
                     }
                 },
@@ -268,11 +313,18 @@ internal class UserScriptRuntime(
                     scriptId = registration.script.id,
                     key = request.key,
                     encodedValue = request.encodedValue,
+                    scope = registration.storageScope,
+                    isPrivate = registration.isPrivate,
                 )
         }
         is UserScriptBridgeRequest.DeleteValue -> {
             UserScriptGrant.DeleteValue in registration.script.grants &&
-                valueStore.delete(registration.script.id, request.key)
+                valueStore.delete(
+                    scriptId = registration.script.id,
+                    key = request.key,
+                    scope = registration.storageScope,
+                    isPrivate = registration.isPrivate,
+                )
         }
         is UserScriptBridgeRequest.RegisterMenu -> {
             val scriptLimitReached =
@@ -375,6 +427,31 @@ internal class UserScriptRuntime(
         onMenuCommandsChanged(tabId, commands)
     }
 
+    private fun broadcastValuesUpdated(
+        scriptId: String,
+        storageScope: String?,
+        isPrivate: Boolean?,
+        encodedSnapshot: String,
+        excludeProxy: JavaScriptReplyProxy? = null,
+    ) {
+        val payload = JSONObject()
+            .put("type", "values-updated")
+            .put("snapshot", encodedSnapshot)
+            .toString()
+        installed.values.flatten().forEach { registration ->
+            if (registration.script.id != scriptId) return@forEach
+            if (storageScope != null && registration.storageScope != storageScope) return@forEach
+            if (isPrivate != null && registration.isPrivate != isPrivate) return@forEach
+            registration.documents.values.toList().forEach { document ->
+                if (document.replyProxy === excludeProxy) return@forEach
+                val delivered = runCatching { document.replyProxy.postMessage(payload) }.isSuccess
+                if (!delivered) {
+                    registration.documents.remove(document.replyProxy)
+                }
+            }
+        }
+    }
+
     private fun reply(
         replyProxy: JavaScriptReplyProxy,
         requestId: Long,
@@ -423,16 +500,14 @@ internal class UserScriptRuntime(
     }
 
     private fun sameOrigin(url: String, origin: Uri): Boolean {
-        val current = runCatching { URI(url) }.getOrNull() ?: return false
-        val scheme = current.scheme?.lowercase() ?: return false
-        val host = current.host?.lowercase() ?: return false
-        val port = current.port.takeIf { value -> value >= 0 } ?: defaultPort(scheme)
-        val originPort = origin.port.takeIf { value -> value >= 0 } ?: defaultPort(
-            origin.scheme?.lowercase(),
-        )
-        return scheme == origin.scheme?.lowercase() &&
-            host == origin.host?.lowercase() &&
-            port == originPort
+        val current = BrowserUriPolicy.parseHttpParts(url) ?: return false
+        val originScheme = origin.scheme?.lowercase() ?: return false
+        val originHost = origin.host?.let { host -> BrowserUriPolicy.parseHttpParts("$originScheme://$host")?.asciiHost }
+            ?: return false
+        val originPort = origin.port.takeIf { value -> value >= 0 } ?: defaultPort(originScheme)
+        return current.scheme == originScheme &&
+            current.asciiHost == originHost &&
+            current.effectivePort == originPort
     }
 
     private fun parseFrameValidation(result: String): FrameValidation? {
@@ -455,6 +530,8 @@ internal class UserScriptRuntime(
     private class InstalledRegistration(
         val tabId: String,
         val script: UserScript,
+        val storageScope: String,
+        val isPrivate: Boolean,
         val allowedOrigins: Set<String>,
         val sources: UserScriptInjectionSources,
         val executionWorld: JavaScriptExecutionWorld,
@@ -466,7 +543,7 @@ internal class UserScriptRuntime(
             windowMillis = OPEN_TAB_RATE_WINDOW_MILLIS,
         ),
         val documents: MutableMap<JavaScriptReplyProxy, InstalledDocument> = IdentityHashMap(),
-        val proxyGenerations: MutableMap<JavaScriptReplyProxy, Long> = IdentityHashMap(),
+        val proxyGenerations: MutableMap<JavaScriptReplyProxy, Long> = WeakHashMap(),
         var generation: Long = 0L,
         var bridgeInstalled: Boolean = false,
     )

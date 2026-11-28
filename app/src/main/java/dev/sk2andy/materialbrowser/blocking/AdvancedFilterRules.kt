@@ -467,12 +467,7 @@ internal object CandyUrlPattern {
 
 internal object CandyWindowOpenDefuserScript {
     const val script =
-        "(function(){if(window.__candyWindowOpenState)return;" +
-            "var original=window.open;window.__candyWindowOpenState={open:original};" +
-            "window.open=function(){return null}})()"
-
-    const val cleanupScript =
-        "(function clean(w){try{var s=w.__candyWindowOpenState;if(s){" +
-            "w.open=s.open;delete w.__candyWindowOpenState}" +
-            "Array.from(w.frames).forEach(clean)}catch(ignored){}})(window)"
+        "(function(){if(typeof window.open!=='function')return;" +
+            "try{Object.defineProperty(window,'open',{value:function(){return null}," +
+            "writable:false,configurable:false})}catch(_){window.open=function(){return null}}})()"
 }

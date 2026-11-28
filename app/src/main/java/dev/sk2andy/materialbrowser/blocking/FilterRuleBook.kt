@@ -41,6 +41,9 @@ internal class FilterRuleBook(
             persistentRules()
         }
 
+    fun activeRulesFor(isPrivate: Boolean, profileId: String): List<CandyRule> =
+        rulesFor(isPrivate).filter { it.active && (it.profileId == null || it.profileId == profileId) }
+
     fun subscriptionRulesFor(isPrivate: Boolean): List<CandyRule> =
         if (isPrivate) rules.filter { it.id in temporaryIds } else persistentRules()
 

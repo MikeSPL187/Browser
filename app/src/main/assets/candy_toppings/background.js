@@ -50,17 +50,20 @@ async function authorizeDocument(message, sender) {
   const authorization = {
     bindingToken: response.bindingToken,
     candyTabId: response.candyTabId,
+    storageScope: typeof response.storageScope === "string" ? response.storageScope : "default",
     geckoTabId: sender.tab.id,
     frameId: sender.frameId,
     documentId: sender.documentId,
     url: String(sender.url || ""),
     topUrl: String(sender.tab.url || ""),
   };
-  documentAuthorizations.set(key, authorization);
+  const values = typeof response.values === "string" ? response.values : undefined;
+  const record = { authorization, values };
+  documentAuthorizations.set(key, record);
   setTimeout(() => {
-    if (documentAuthorizations.get(key) === authorization) documentAuthorizations.delete(key);
+    if (documentAuthorizations.get(key) === record) documentAuthorizations.delete(key);
   }, 10000);
-  return authorization;
+  return record;
 }
 
 function notifyDocumentDisconnected(authorization, scriptId) {
@@ -89,7 +92,7 @@ function ensureListeners() {
     }
     const [scriptId] = scriptEntry;
     const authorizationKey = documentKey(port.sender, scriptId);
-    const authorization = authorizationKey && documentAuthorizations.get(authorizationKey);
+    const authorization = authorizationKey && documentAuthorizations.get(authorizationKey)?.authorization;
     if (!authorization) {
       port.disconnect();
       return;
@@ -116,13 +119,16 @@ function ensureListeners() {
     const expectedWorld = scriptWorlds.get(message.scriptId);
     if (!expectedWorld || sender.userScriptWorldId !== expectedWorld) return undefined;
     if (message.type === "private-check") {
-      let authorization;
+      let authorized;
       try {
-        authorization = await authorizeDocument(message, sender);
+        authorized = await authorizeDocument(message, sender);
       } catch (_) {
-        authorization = null;
+        authorized = null;
       }
-      return { allowed: authorization !== null };
+      return {
+        allowed: authorized !== null,
+        values: authorized?.values,
+      };
     }
     const key = documentKey(sender, message.scriptId);
     const portEntry = key && userScriptPorts.get(portKey(
@@ -210,6 +216,20 @@ function connect() {
       pendingBridgeRequests.delete(message.bridgeId);
       clearTimeout(pending.timeout);
       pending.resolve(message.response);
+    } else if (message?.type === "values-updated" && typeof message.scriptId === "string" &&
+        typeof message.values === "string") {
+      const targetScope = typeof message.storageScope === "string" && message.storageScope.length > 0
+        ? message.storageScope
+        : null;
+      for (const entry of userScriptPorts.values()) {
+        if (entry.scriptId !== message.scriptId) continue;
+        if (targetScope && entry.authorization.storageScope !== targetScope) continue;
+        entry.port.postMessage({
+          type: "values-updated",
+          scriptId: message.scriptId,
+          values: message.values,
+        });
+      }
     } else if (message?.type === "menu-invoke" && Number.isSafeInteger(message.geckoTabId) &&
         Number.isSafeInteger(message.frameId) && typeof message.documentId === "string" &&
         typeof message.scriptId === "string" && typeof message.commandId === "string") {

@@ -2888,6 +2888,8 @@ private class GeckoViewBrowserSession(
             tabId = tabId,
             isPrivate = isPrivate,
             contentKind = contentKind,
+            profileId = profileId,
+            isolationEnabled = isolationEnabled,
         )
     }
 

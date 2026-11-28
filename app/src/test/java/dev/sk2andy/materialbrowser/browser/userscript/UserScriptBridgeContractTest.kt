@@ -103,5 +103,21 @@ class UserScriptBridgeContractTest {
                 """{"type":"dispose-document","foreign":true}""",
             ),
         )
+        listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://scan/#Intent;end",
+            "content://media/external/file/1",
+        ).forEach { unsafeUrl ->
+            assertNull(
+                UserScriptBridgeContract.parse(
+                    JSONObject()
+                        .put("type", "open-tab")
+                        .put("url", unsafeUrl)
+                        .put("active", true)
+                        .toString(),
+                ),
+            )
+        }
     }
 }

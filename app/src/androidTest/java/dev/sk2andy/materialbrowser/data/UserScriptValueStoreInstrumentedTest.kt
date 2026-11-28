@@ -49,4 +49,26 @@ class UserScriptValueStoreInstrumentedTest {
         store.clear("bounded")
         assertTrue(store.snapshot("bounded").isEmpty())
     }
+
+    @Test
+    fun isolatesProfilesKeepsPrivateInMemoryAndClearsAllScopes() {
+        val store = UserScriptValueStore(context)
+        val scopeA = UserScriptValueStore.storageScope("profile-a", isolationEnabled = true)
+        val scopeB = UserScriptValueStore.storageScope("profile-b", isolationEnabled = true)
+        store.clear("scoped")
+
+        assertTrue(store.set("scoped", "k", "\"a\"", scope = scopeA))
+        assertTrue(store.snapshot("scoped", scope = scopeB).isEmpty())
+        assertEquals("\"a\"", store.snapshot("scoped", scope = scopeA)["k"])
+
+        assertTrue(store.set("scoped", "k", "\"incognito\"", scope = scopeA, isPrivate = true))
+        assertEquals("\"a\"", store.snapshot("scoped", scope = scopeA)["k"])
+        assertEquals("\"incognito\"", store.snapshot("scoped", scope = scopeA, isPrivate = true)["k"])
+
+        store.clearPrivateScope(scopeA)
+        assertTrue(store.snapshot("scoped", scope = scopeA, isPrivate = true).isEmpty())
+
+        store.clear("scoped")
+        assertTrue(store.snapshot("scoped", scope = scopeA).isEmpty())
+    }
 }

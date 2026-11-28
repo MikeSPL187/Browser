@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.userscript
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import org.json.JSONObject
 
 internal sealed interface UserScriptBridgeRequest {
@@ -68,10 +69,13 @@ internal object UserScriptBridgeContract {
         }
         if (type == "open-tab") {
             if (value.length() != 3) return null
-            val url = (value.opt("url") as? String)?.takeIf { candidate ->
-                candidate.length in 1..MAX_OPEN_TAB_URL_CHARS &&
-                    candidate.none(Char::isISOControl)
-            } ?: return null
+            val url = (value.opt("url") as? String)
+                ?.takeIf { candidate ->
+                    candidate.length in 1..MAX_OPEN_TAB_URL_CHARS &&
+                        candidate.none(Char::isISOControl)
+                }
+                ?.let(BrowserUriPolicy::normalizeHttpUrl)
+                ?: return null
             val active = value.opt("active") as? Boolean ?: return null
             return UserScriptBridgeRequest.OpenTab(url, active)
         }

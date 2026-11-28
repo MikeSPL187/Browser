@@ -30,8 +30,8 @@ class ForcedPageZoomScriptTest {
         assertTrue(script.contains("attributeFilter: ['name', 'content']"))
         assertTrue(script.contains("childList: true"))
         assertTrue(script.contains("subtree: true"))
-        assertTrue(script.contains("if (applying || stopped) return"))
-        assertTrue(script.contains("document.removeEventListener('readystatechange', startListener)"))
-        assertTrue(ForcedPageZoomScript.cleanupScript.contains("?.()"))
+        assertTrue(script.contains("if (applying) return"))
+        assertFalse(script.contains("__materialBrowser"))
+        assertFalse(script.contains("__candy"))
     }
 }

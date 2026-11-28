@@ -39,9 +39,14 @@ class HiddenDistractionsControllerTest {
     /** Runs storage work only when [runBackground] is called, as the storage thread would later. */
     private class QueueHost : HiddenDistractionsController.Host {
         val background = ArrayDeque<() -> Unit>()
+        var closed = false
 
         override fun runInBackground(task: () -> Unit) {
             background += task
+        }
+
+        override fun close() {
+            closed = true
         }
 
         fun runBackground() {
@@ -355,5 +360,29 @@ class HiddenDistractionsControllerTest {
 
         assertEquals(1, first.stops)
         assertEquals("t2", controller.pickingTabId)
+    }
+
+    @Test
+    fun `show all in regular tab preserves privateSession, www matches bare site, and close shuts down worker`() {
+        storedFor("work", "news.example", "#saved")
+        val page = FakePage()
+        pages[privateTab.id] = page
+        controller.selectorsFor(tab, tab.url)
+        host.runBackground()
+        controller.startPicking(privateTab, highlightArgb = 0)
+        page.listener!!.onHidden("www.news.example", "#private-only")
+
+        // Regular tab showAll must NOT clear privateSession.
+        controller.showAll(tab)
+        host.runBackground()
+        assertEquals(listOf("#private-only"), controller.selectorsFor(privateTab, "https://news.example/article"))
+
+        // Private tab showAll on www.news.example must hide saved rules on bare news.example too.
+        controller.showAll(privateTab.copy(url = "https://www.news.example/article"))
+        assertEquals(emptyList<String>(), controller.selectorsFor(privateTab, "https://news.example/article"))
+
+        controller.close()
+        assertTrue(host.closed)
+        assertNull(controller.pickingTabId)
     }
 }

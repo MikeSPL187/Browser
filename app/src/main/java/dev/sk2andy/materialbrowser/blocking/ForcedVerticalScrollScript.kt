@@ -1,15 +1,6 @@
 package dev.sk2andy.materialbrowser.blocking
 
 internal object ForcedVerticalScrollScript {
-    private const val CLEANUP_KEY = "__materialBrowserForceVerticalScrollCleanup"
-
-    val cleanupScript: String = """
-        (() => {
-          window.$CLEANUP_KEY?.();
-          delete window.$CLEANUP_KEY;
-        })();
-    """.trimIndent()
-
     fun create(forcedHosts: Collection<String>): String {
         val hosts = forcedHosts.asSequence()
             .mapNotNull(SiteExceptionRules::normalizedException)
@@ -27,12 +18,10 @@ internal object ForcedVerticalScrollScript {
               const host = location.hostname.toLowerCase().replace(/^\.+|\.+${'$'}/g, '');
               if (!forcedHosts.includes(host)) return;
 
-              window.$CLEANUP_KEY?.();
               let rootObserver = null;
               let bodyObserver = null;
               let observedBody = null;
               let applying = false;
-              let stopped = false;
               let startListener = null;
               const forceProperty = (element, property, value) => {
                 if (!element) return;
@@ -44,7 +33,7 @@ internal object ForcedVerticalScrollScript {
                 }
               };
               const forceScroll = () => {
-                if (applying || stopped) return;
+                if (applying) return;
                 applying = true;
                 const root = document.documentElement;
                 const body = document.body;
@@ -73,7 +62,7 @@ internal object ForcedVerticalScrollScript {
               };
               const start = () => {
                 startListener = null;
-                if (stopped || !document.documentElement) return;
+                if (!document.documentElement) return;
                 forceScroll();
                 const root = document.documentElement;
                 rootObserver = new MutationObserver(() => {
@@ -86,14 +75,6 @@ internal object ForcedVerticalScrollScript {
                   childList: true
                 });
                 observeBody();
-              };
-              window.$CLEANUP_KEY = () => {
-                stopped = true;
-                rootObserver?.disconnect();
-                bodyObserver?.disconnect();
-                if (startListener) {
-                  document.removeEventListener('readystatechange', startListener);
-                }
               };
               if (document.documentElement) start();
               else {

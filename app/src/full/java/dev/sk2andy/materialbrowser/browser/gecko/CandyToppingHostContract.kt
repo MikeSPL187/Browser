@@ -70,7 +70,7 @@ internal object CandyToppingHostCompiler {
                 unsupported[script.id] = GeckoToppingUnsupportedReason.InvalidInjection
                 return@mapNotNull null
             }
-            registration(script, sources, values)
+            registration(script, sources)
         }
         return GeckoToppingPlan(
             registrations = registrations.sortedBy(GeckoToppingRegistration::id),
@@ -81,7 +81,6 @@ internal object CandyToppingHostCompiler {
     private fun registration(
         script: UserScript,
         sources: UserScriptInjectionSources,
-        encodedValues: Map<String, String>,
     ): GeckoToppingRegistration {
         val worldSeed = buildString {
             append(script.id)
@@ -105,9 +104,63 @@ internal object CandyToppingHostCompiler {
             })
         }
         val worldId = UserScriptInjection.executionWorldName(worldSeed)
-        val registrationRevision = UserScriptInjection.executionWorldName(
-            "$worldSeed\u0000${encodedValues.toSortedMap().entries.joinToString("\u0000")}",
-        ).substringAfterLast('.').take(REGISTRATION_REVISION_CHARS)
+        // Content-addressed ID depends only on code/metadata/grants; value mutations push via bridge.
+        val registrationRevision = worldId.substringAfterLast('.').take(REGISTRATION_REVISION_CHARS)
+        val needsBridge = script.grants.any(BRIDGE_GRANTS::contains)
+        val quotedScriptId = script.id.javascriptSingleQuoted()
+        val shadowGlobalsSource = """
+            try {
+                Object.defineProperty(globalThis, 'browser', { value: undefined, configurable: false, writable: false });
+                Object.defineProperty(globalThis, 'chrome', { value: undefined, configurable: false, writable: false });
+            } catch (_) {}
+        """.trimIndent()
+        val wrapperSource = if (script.runAt == UserScriptRunAt.DocumentStart) {
+            buildString {
+                append("(() => {\n")
+                append("const __candyRuntime = globalThis.browser?.runtime || globalThis.chrome?.runtime;\n")
+                append("if (!__candyRuntime) return;\n")
+                append("if (globalThis.browser?.extension?.inIncognitoContext === true) return;\n")
+                append("const __candyAuthPromise = __candyRuntime.sendMessage({")
+                append("type: 'private-check', protocolVersion: ")
+                append(CandyToppingHostContract.PROTOCOL_VERSION)
+                append(", scriptId: '")
+                append(quotedScriptId)
+                append("'});\n")
+                append(shadowGlobalsSource)
+                append('\n')
+                if (needsBridge) {
+                    append(deferredBridgeSource(script))
+                    append('\n')
+                }
+                append("const __candyInitialValueSnapshot = undefined;\n")
+                append("{ const browser = undefined; const chrome = undefined;\n")
+                append(sources.userSource)
+                append("\n}\n})();")
+            }
+        } else {
+            buildString {
+                append("(async () => {\n")
+                append("const __candyRuntime = globalThis.browser?.runtime || globalThis.chrome?.runtime;\n")
+                append("if (!__candyRuntime) return;\n")
+                append("const __candyAccess = await __candyRuntime.sendMessage({")
+                append("type: 'private-check', protocolVersion: ")
+                append(CandyToppingHostContract.PROTOCOL_VERSION)
+                append(", scriptId: '")
+                append(quotedScriptId)
+                append("'});\n")
+                append("if (__candyAccess?.allowed !== true) return;\n")
+                append(shadowGlobalsSource)
+                append('\n')
+                if (needsBridge) {
+                    append(bridgeSource(script, "__candyRuntime"))
+                    append('\n')
+                }
+                append("const __candyInitialValueSnapshot = typeof __candyAccess.values === 'string' ? __candyAccess.values : undefined;\n")
+                append("{ const browser = undefined; const chrome = undefined;\n")
+                append(sources.userSource)
+                append("\n}\n})();")
+            }
+        }
         return GeckoToppingRegistration(
             // Firefox can retain the previous source when a dynamic registration is updated in
             // place. A content-addressed ID makes each catalog revision an atomic remove/add.
@@ -116,25 +169,7 @@ internal object CandyToppingHostCompiler {
             worldId = worldId,
             javascriptSources = listOf(
                 sources.guardSource,
-                buildString {
-                    append("(async () => {\n")
-                    append("const __candyRuntime = globalThis.browser?.runtime;\n")
-                    append("if (!__candyRuntime) return;\n")
-                    append("const __candyAccess = await __candyRuntime.sendMessage({")
-                    append("type: 'private-check', protocolVersion: ")
-                    append(CandyToppingHostContract.PROTOCOL_VERSION)
-                    append(", scriptId: '")
-                    append(script.id.javascriptSingleQuoted())
-                    append("'});\n")
-                    append("if (__candyAccess?.allowed !== true) return;\n")
-                    if (script.grants.any(BRIDGE_GRANTS::contains)) {
-                        append(bridgeSource(script))
-                        append('\n')
-                    }
-                    append("{ const browser = undefined; const chrome = undefined;\n")
-                    append(sources.userSource)
-                    append("\n}\n})();")
-                },
+                wrapperSource,
             ),
             matchPatterns = script.matchPatterns.flatMap { pattern ->
                 if (pattern == "<all_urls>") {
@@ -157,10 +192,10 @@ internal object CandyToppingHostCompiler {
         )
     }
 
-    private fun bridgeSource(script: UserScript): String = """
+    private fun bridgeSource(script: UserScript, runtimeRef: String = "__candyRuntime"): String = """
         (() => {
             "use strict";
-            const runtime = globalThis.browser?.runtime;
+            const runtime = $runtimeRef;
             if (!runtime || typeof runtime.sendMessage !== "function" ||
                 typeof runtime.connect !== "function") return;
             const scriptPort = runtime.connect({ name: "candy-topping-user-script" });
@@ -185,17 +220,86 @@ internal object CandyToppingHostCompiler {
                 configurable: false,
             });
             scriptPort.onMessage.addListener((message) => {
-                if (message?.type !== "menu-invoke" ||
-                    message?.scriptId !== "${script.id.javascriptDoubleQuoted()}") return;
-                if (typeof bridge.onmessage === "function") {
+                if (!message || message.scriptId !== "${script.id.javascriptDoubleQuoted()}") return;
+                if (message.type === "menu-invoke" && typeof bridge.onmessage === "function") {
                     bridge.onmessage({ data: JSON.stringify(message) });
+                } else if (message.type === "values-updated" && typeof message.values === "string" &&
+                    typeof bridge.onmessage === "function") {
+                    bridge.onmessage({ data: JSON.stringify({ type: "values-updated", snapshot: message.values }) });
                 }
+            });
+        })();
+    """.trimIndent()
+
+    private fun deferredBridgeSource(script: UserScript): String = """
+        (() => {
+            "use strict";
+            const runtime = __candyRuntime;
+            if (!runtime || typeof runtime.sendMessage !== "function" ||
+                typeof runtime.connect !== "function") return;
+            let authorized = false;
+            let authSettled = false;
+            const queued = [];
+            const dispatch = (raw) => {
+                Promise.resolve(runtime.sendMessage({
+                    type: "bridge",
+                    protocolVersion: ${CandyToppingHostContract.PROTOCOL_VERSION},
+                    scriptId: "${script.id.javascriptDoubleQuoted()}",
+                    payload: String(raw),
+                })).then((response) => {
+                    if (response !== undefined && typeof bridge.onmessage === "function") {
+                        bridge.onmessage({ data: JSON.stringify(response) });
+                    }
+                }).catch(() => {});
+            };
+            const bridge = {
+                onmessage: null,
+                postMessage(raw) {
+                    if (!authSettled) {
+                        queued.push(String(raw));
+                        return;
+                    }
+                    if (!authorized) return;
+                    dispatch(raw);
+                },
+            };
+            Object.defineProperty(globalThis, "${dev.sk2andy.materialbrowser.browser.userscript.UserScriptBridgeContract.BRIDGE_NAME}", {
+                value: bridge,
+                writable: false,
+                configurable: false,
+            });
+            __candyAuthPromise.then((access) => {
+                authSettled = true;
+                if (access?.allowed !== true) {
+                    queued.length = 0;
+                    return;
+                }
+                authorized = true;
+                const scriptPort = runtime.connect({ name: "candy-topping-user-script" });
+                scriptPort.onMessage.addListener((message) => {
+                    if (!message || message.scriptId !== "${script.id.javascriptDoubleQuoted()}") return;
+                    if (message.type === "menu-invoke" && typeof bridge.onmessage === "function") {
+                        bridge.onmessage({ data: JSON.stringify(message) });
+                    } else if (message.type === "values-updated" && typeof message.values === "string" &&
+                        typeof bridge.onmessage === "function") {
+                        bridge.onmessage({ data: JSON.stringify({ type: "values-updated", snapshot: message.values }) });
+                    }
+                });
+                if (typeof access.values === "string" && typeof bridge.onmessage === "function") {
+                    bridge.onmessage({ data: JSON.stringify({ type: "values-updated", snapshot: access.values }) });
+                }
+                while (queued.length > 0) dispatch(queued.shift());
+            }).catch(() => {
+                authSettled = true;
+                queued.length = 0;
             });
         })();
     """.trimIndent()
 
     private val BRIDGE_GRANTS = setOf(
         UserScriptGrant.DeleteValue,
+        UserScriptGrant.GetValue,
+        UserScriptGrant.ListValues,
         UserScriptGrant.OpenInTab,
         UserScriptGrant.RegisterMenuCommand,
         UserScriptGrant.SetValue,
@@ -280,6 +384,8 @@ internal interface GeckoToppingHostRuntime {
         tabId: String,
         isPrivate: Boolean,
         contentKind: BrowserEngineContentKind,
+        profileId: String = dev.sk2andy.materialbrowser.browser.DEFAULT_PROFILE_ID,
+        isolationEnabled: Boolean = false,
     ): GeckoToppingSessionBinding = GeckoToppingSessionBinding.None
 }
 

@@ -140,7 +140,7 @@ class CandyToppingHostCompilerTest {
     }
 
     @Test
-    fun `value mutation refreshes registration without invalidating the live world`() {
+    fun `value mutation keeps registration id and live world stable`() {
         val script = parse(
             id = "values",
             metadata = "// @match https://example.net/*\n// @grant GM_setValue",
@@ -155,8 +155,30 @@ class CandyToppingHostCompilerTest {
             encodedValues = { mapOf("theme" to "\"dark\"") },
         ).registrations.single()
 
-        assertFalse(before.id == after.id)
+        assertEquals(before.id, after.id)
         assertEquals(before.worldId, after.worldId)
+    }
+
+    @Test
+    fun `compiler shadows browser and chrome globals and runs document_start synchronously`() {
+        val script = parse(
+            id = "early",
+            metadata = """
+                // @match https://example.com/*
+                // @run-at document-start
+                // @grant GM_setValue
+            """.trimIndent(),
+            body = "globalThis.earlyRan = true;",
+        )
+
+        val source = CandyToppingHostCompiler.compile(listOf(script)).registrations.single()
+            .javascriptSources.last()
+
+        assertTrue(source.contains("Object.defineProperty(globalThis, 'browser', { value: undefined"))
+        assertTrue(source.contains("Object.defineProperty(globalThis, 'chrome', { value: undefined"))
+        assertTrue(source.contains("inIncognitoContext === true"))
+        assertFalse(source.contains("await __candyRuntime.sendMessage"))
+        assertTrue(source.contains("globalThis.earlyRan = true;"))
     }
 
     @Test

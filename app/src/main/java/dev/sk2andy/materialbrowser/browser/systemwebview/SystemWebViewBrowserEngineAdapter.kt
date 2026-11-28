@@ -384,6 +384,7 @@ private class SystemWebViewBrowserEngineSession(
 ) : AndroidBrowserEngineSessionPort {
     private val appContext = context.applicationContext
     private val profileId = profileId
+    private val isolationEnabled = isolationEnabled
     private val webView = SystemWebViewHost(context, ::onSafeAreaFallback)
     private val host = webView
     private val blobDownloadTransfer = SystemWebViewBlobDownloadTransfer(appContext, webView)
@@ -425,6 +426,7 @@ private class SystemWebViewBrowserEngineSession(
     private var privacySignalHeaderRefreshPending = false
     private var autoplayScriptHandler: ScriptHandler? = null
     private var webRtcScriptHandler: ScriptHandler? = null
+    private var proceduralCosmeticScriptHandler: ScriptHandler? = null
     private var topInsetScriptHandler: ScriptHandler? = null
     private var mediaScriptHandler: ScriptHandler? = null
     private var desktopViewportScriptHandler: ScriptHandler? = null
@@ -927,6 +929,8 @@ private class SystemWebViewBrowserEngineSession(
                 webView = webView,
                 scripts = scripts,
                 isPrivate = isPrivate || !allowsToppings,
+                profileId = profileId,
+                isolationEnabled = isolationEnabled,
             )
         }
     }
@@ -984,6 +988,7 @@ private class SystemWebViewBrowserEngineSession(
         privacySignalScriptHandler?.remove()
         autoplayScriptHandler?.remove()
         webRtcScriptHandler?.remove()
+        proceduralCosmeticScriptHandler?.remove()
         topInsetScriptHandler?.remove()
         desktopViewportScriptHandler?.remove()
         removeMediaBridge()
@@ -1637,13 +1642,28 @@ private class SystemWebViewBrowserEngineSession(
         } else {
             webView.evaluateJavascript(contentBlocker.consentRemovalScript, null)
         }
+        proceduralCosmeticScriptHandler?.remove()
+        proceduralCosmeticScriptHandler = null
         if (policy.blockAdsAndTrackers) {
-            val script = listOf(
+            val proceduralScript = contentBlocker.adProceduralDocumentStartScript(url)
+            val isolatedWorld = isolatedCosmeticWorld()
+            if (proceduralScript.isNotBlank() && isolatedWorld != null) {
+                proceduralCosmeticScriptHandler = runCatching {
+                    WebViewCompat.addJavaScriptOnEvent(
+                        webView,
+                        proceduralScript,
+                        WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                        setOf("*"),
+                        isolatedWorld,
+                    )
+                }.getOrNull()
+            }
+            val script = listOfNotNull(
                 contentBlocker.adCosmeticDocumentStartScript(
-                pageUrl = url,
-                pausedHosts = policy.pausedHosts,
+                    pageUrl = url,
+                    pausedHosts = policy.pausedHosts,
                 ),
-                contentBlocker.adProceduralDocumentStartScript(url),
+                proceduralScript.takeIf { isolatedWorld == null },
                 contentBlocker.windowOpenDefuserScript(url),
                 candyCosmeticScript(url),
             ).filter(String::isNotBlank).joinToString("\n")
@@ -1721,7 +1741,6 @@ private class SystemWebViewBrowserEngineSession(
     private fun installAutoplayPolicy() {
         autoplayScriptHandler?.remove()
         autoplayScriptHandler = null
-        webView.evaluateJavascript(VideoAutoplayBlockerScript.cleanupScript, null)
         if (
             !autoplayBlocked ||
             !supportsDocumentStartInjection()
@@ -1826,6 +1845,15 @@ private class SystemWebViewBrowserEngineSession(
     private fun pageExecutionWorld(): JavaScriptExecutionWorld? = runCatching {
         WebViewCompat.getExecutionWorld(webView, JavaScriptExecutionWorld.PAGE_WORLD_NAME)
     }.getOrNull()
+
+    private fun isolatedCosmeticWorld(): JavaScriptExecutionWorld? =
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)) {
+            runCatching {
+                WebViewCompat.getExecutionWorld(webView, "candy.content.cosmetics")
+            }.getOrNull()
+        } else {
+            null
+        }
 
     private fun supportsDocumentStartInjection(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) ||

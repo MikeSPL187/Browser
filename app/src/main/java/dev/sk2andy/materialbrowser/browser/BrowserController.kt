@@ -2000,7 +2000,13 @@ class BrowserController(
     init {
         fileChooserValidationExecutor.executeIfRunning(geckoFileUploadStager::clearOrphans)
         filterRules += StartupTimeline.section("LoadFilterRules") { candyRuleRepository.load() }
-        userScripts += StartupTimeline.section("LoadUserScripts") { userScriptRepository.load() }
+        userScriptRepository.loadAsync { loaded ->
+            mainHandler.post {
+                if (destroyed || userScriptMutationPending || userScripts.isNotEmpty() || loaded.isEmpty()) return@post
+                userScripts += loaded
+                browserEngineSessionFactory.reconcileToppings(loaded)
+            }
+        }
         browserEngineSessionFactory.setBlockThirdPartyCookies(workerSettings.blockThirdPartyCookies)
         webRtcProtectionMode = store.loadWebRtcProtectionMode()
         browserEngineSessionFactory.setWebRtcProtectionMode(webRtcProtectionMode)
@@ -9253,6 +9259,7 @@ class BrowserController(
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         clearGeckoMediaPresentation()
         essentials.destroy()
+        hiddenDistractions.close()
         protectionReport.flush()
         destroyed = true
         notifyGeckoPictureInPictureModeChanged(false)
@@ -10703,26 +10710,16 @@ class BrowserController(
             ),
             inlineMediaPlayerEnabled = isInlineMediaPlayerSupported && !tab.isIncognito,
             inlineMediaPlayerMode = inlineMediaPlayerMode.stableId,
-            inlineMediaPlayerActionLabel =
-                activity.getString(R.string.action_open_candy_player),
-            inlineMediaPlayerPlayLabel =
-                activity.getString(R.string.action_candy_player_play),
-            inlineMediaPlayerPauseLabel =
-                activity.getString(R.string.action_candy_player_pause),
-            inlineMediaPlayerSeekLabel =
-                activity.getString(R.string.action_candy_player_seek),
-            inlineMediaPlayerEnterFullscreenLabel =
-                activity.getString(R.string.cd_expand_fullscreen_video),
-            inlineMediaPlayerExitFullscreenLabel =
-                activity.getString(R.string.cd_minimize_fullscreen_video),
-            inlineMediaPlayerCloseLabel =
-                activity.getString(R.string.cd_close_fullscreen_video),
-            inlineMediaPlayerShowControlsLabel =
-                activity.getString(R.string.action_candy_player_show_controls),
-            inlineMediaPlayerHideControlsLabel =
-                activity.getString(R.string.action_candy_player_hide_controls),
-            safeAreaLayoutQuietPeriodMillis =
-                developerSettings.safeAreaLayoutQuietPeriodMillis,
+            inlineMediaPlayerActionLabel = activity.getString(R.string.action_open_candy_player),
+            inlineMediaPlayerPlayLabel = activity.getString(R.string.action_candy_player_play),
+            inlineMediaPlayerPauseLabel = activity.getString(R.string.action_candy_player_pause),
+            inlineMediaPlayerSeekLabel = activity.getString(R.string.action_candy_player_seek),
+            inlineMediaPlayerEnterFullscreenLabel = activity.getString(R.string.cd_expand_fullscreen_video),
+            inlineMediaPlayerExitFullscreenLabel = activity.getString(R.string.cd_minimize_fullscreen_video),
+            inlineMediaPlayerCloseLabel = activity.getString(R.string.cd_close_fullscreen_video),
+            inlineMediaPlayerShowControlsLabel = activity.getString(R.string.action_candy_player_show_controls),
+            inlineMediaPlayerHideControlsLabel = activity.getString(R.string.action_candy_player_hide_controls),
+            safeAreaLayoutQuietPeriodMillis = developerSettings.safeAreaLayoutQuietPeriodMillis,
             safeAreaRequiredFailureCount = developerSettings.safeAreaRequiredFailureCount,
             hiddenDistractions = hiddenDistractions.selectorsFor(tab, pageUrl),
         )
@@ -10730,7 +10727,7 @@ class BrowserController(
         return if (usesGeckoEngine && !developerSettings.volaGeckoBlocker) policy else policy.copy(
             blockAdsAndTrackers = site.blockAdsAndTrackers,
             strictBlocking = site.ignoreCompatibilityAllowLists,
-            candyRules = filterRules.filter { it.active && (it.profileId == null || it.profileId == tab.profileId) },
+            candyRules = filterBook.activeRulesFor(isPrivate = tab.isIncognito, profileId = tab.profileId),
         ).also { if (usesGeckoEngine) geckoPopupFilter.preload() }
     }
 
@@ -12810,6 +12807,9 @@ class BrowserController(
     private fun onFilterRulesChanged(persist: Boolean) {
         rebuildCandyMatcher()
         if (persist) savePersistentFilterRules()
+        if (usesGeckoEngine) {
+            browserEngineSessions.forEach { (tabId, session) -> geckoPrivacyPolicyFor(tabId)?.let(session::updatePrivacyPolicy) }
+        }
     }
 
     private fun newTabState(

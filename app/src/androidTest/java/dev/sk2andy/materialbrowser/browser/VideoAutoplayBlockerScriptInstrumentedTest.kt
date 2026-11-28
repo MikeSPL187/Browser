@@ -39,8 +39,11 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
 
         assertEquals("false", evaluate(view, "String(document.querySelector('video').autoplay)"))
         assertEquals(
-            "function",
-            evaluate(view, "typeof window.__candyVideoAutoplayBlockerCleanup"),
+            "[]",
+            evaluate(
+                view,
+                "JSON.stringify(Object.getOwnPropertyNames(window).filter(k => /candy|materialBrowser/i.test(k)))",
+            ),
         )
         evaluate(view, "window.blockedPlayReference = HTMLMediaElement.prototype.play")
 
@@ -57,13 +60,9 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
 
         assertEquals("NotAllowedError", awaitJavaScriptValue(view, "window.videoPlayResult"))
 
-        evaluate(view, VideoAutoplayBlockerScript.cleanupScript)
+        evaluate(view, "window.postMessage('__candyVideoAutoplayBlockerCleanupMessage', '*')")
         assertEquals(
-            "undefined",
-            evaluate(view, "typeof window.__candyVideoAutoplayBlockerCleanup"),
-        )
-        assertEquals(
-            "false",
+            "true",
             evaluate(
                 view,
                 "String(window.blockedPlayReference === HTMLMediaElement.prototype.play)",

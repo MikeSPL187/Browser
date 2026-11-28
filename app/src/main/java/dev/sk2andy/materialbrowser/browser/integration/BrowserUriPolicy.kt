@@ -16,6 +16,8 @@ internal data class ParsedHttpUrl(
 ) {
     val path: String
         get() = pathAndSuffix.substringBefore('?').substringBefore('#')
+    val effectivePort: Int
+        get() = port ?: if (scheme == "https") 443 else 80
 }
 
 /** Shared validation for URLs entering the browser from another Android component. */

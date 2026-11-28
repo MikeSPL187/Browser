@@ -1,15 +1,6 @@
 package dev.sk2andy.materialbrowser.blocking
 
 internal object ForcedPageZoomScript {
-    private const val CLEANUP_KEY = "__materialBrowserForcePageZoomCleanup"
-
-    val cleanupScript: String = """
-        (() => {
-          window.$CLEANUP_KEY?.();
-          delete window.$CLEANUP_KEY;
-        })();
-    """.trimIndent()
-
     fun create(forcedHosts: Collection<String>): String {
         val hosts = forcedHosts.asSequence()
             .mapNotNull(SiteExceptionRules::normalizedException)
@@ -27,13 +18,11 @@ internal object ForcedPageZoomScript {
               const host = location.hostname.toLowerCase().replace(/^\.+|\.+${'$'}/g, '');
               if (!forcedHosts.includes(host)) return;
 
-              window.$CLEANUP_KEY?.();
               let observer = null;
               let applying = false;
-              let stopped = false;
               let startListener = null;
               const forceViewport = () => {
-                if (applying || stopped) return;
+                if (applying) return;
                 applying = true;
                 document.querySelectorAll('meta[name]').forEach(viewport => {
                   if (viewport.getAttribute('name')?.toLowerCase() !== 'viewport') return;
@@ -56,7 +45,7 @@ internal object ForcedPageZoomScript {
               };
               const start = () => {
                 startListener = null;
-                if (stopped || !document.documentElement) return;
+                if (!document.documentElement) return;
                 observer = new MutationObserver(forceViewport);
                 observer.observe(document.documentElement, {
                   attributes: true,
@@ -65,13 +54,6 @@ internal object ForcedPageZoomScript {
                   subtree: true
                 });
                 forceViewport();
-              };
-              window.$CLEANUP_KEY = () => {
-                stopped = true;
-                observer?.disconnect();
-                if (startListener) {
-                  document.removeEventListener('readystatechange', startListener);
-                }
               };
               if (document.documentElement) start();
               else {

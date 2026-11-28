@@ -47,7 +47,7 @@ internal object UserScriptApi {
         if (script.grants.any(INTERACTION_GRANTS::contains)) {
             definitions += interactionApi(
                 grants = script.grants,
-                bridgeAlreadyDefined = script.grants.any(MUTATING_VALUE_GRANTS::contains),
+                bridgeAlreadyDefined = script.grants.any(VALUE_GRANTS::contains),
             )
         }
         val promiseEntries = buildList {
@@ -152,7 +152,19 @@ internal object UserScriptApi {
     ): String {
         val functions = mutableListOf<String>()
         functions += """
-            const __candyValues = Object.assign(Object.create(null), $encodedValues);
+            const __candyValues = Object.create(null);
+            const __candyApplySnapshot = (snapshot) => {
+                const parsed = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
+                if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+                    throw new TypeError("Invalid userscript value snapshot");
+                }
+                Object.keys(__candyValues).forEach((key) => delete __candyValues[key]);
+                Object.assign(__candyValues, parsed);
+            };
+            const __candyInitialRaw = typeof __candyInitialValueSnapshot === "string"
+                ? __candyInitialValueSnapshot
+                : $encodedValues;
+            try { __candyApplySnapshot(__candyInitialRaw); } catch (_) {}
             const __candyKey = (key) => {
                 const value = String(key);
                 if (!value || value.length > ${UserScriptBridgeContract.MAX_KEY_CHARS}) {
@@ -165,7 +177,8 @@ internal object UserScriptApi {
                 try { return JSON.parse(encoded); } catch (_) { return fallback; }
             };
         """.trimIndent()
-        if (grants.any(MUTATING_VALUE_GRANTS::contains)) {
+        val hasBridge = grants.any(VALUE_GRANTS::contains)
+        if (hasBridge) {
             functions += """
                 const __candyBridge = globalThis.${UserScriptBridgeContract.BRIDGE_NAME};
                 const __candyPending = new Map();
@@ -175,43 +188,52 @@ internal object UserScriptApi {
                 let __candyRateCount = 0;
                 let __candyMutationActive = false;
                 let __candyConfirmedSnapshot = JSON.stringify(__candyValues);
-                const __candyRestore = (snapshot) => {
-                    const values = JSON.parse(snapshot);
-                    if (!values || Array.isArray(values) || typeof values !== "object") {
-                        throw new TypeError("Invalid userscript value snapshot");
-                    }
-                    Object.keys(__candyValues).forEach((key) => delete __candyValues[key]);
-                    Object.assign(__candyValues, values);
-                };
+                const __candyRestore = (snapshot) => __candyApplySnapshot(snapshot);
                 const __candyRebuildVisibleValues = () => {
                     __candyRestore(__candyConfirmedSnapshot);
                     __candyMutationQueue.forEach((item) => item.mutation());
                 };
-                __candyBridge.onmessage = (event) => {
-                    let response;
-                    try { response = JSON.parse(String(event.data)); } catch (_) { return; }
-                    const pending = __candyPending.get(response.id);
-                    if (!pending) return;
-                    __candyPending.delete(response.id);
-                    clearTimeout(pending.timeout);
-                    if (response.ok === true && typeof response.snapshot === "string") {
-                        try {
-                            __candyRestore(response.snapshot);
-                            __candyConfirmedSnapshot = response.snapshot;
-                            __candyRebuildVisibleValues();
-                        }
-                        catch (_) {
-                            __candyRebuildVisibleValues();
-                            pending.reject(new Error("Invalid userscript value response"));
+                if (__candyBridge) {
+                    const __candyPrevValueBridgeOnMessage = __candyBridge.onmessage;
+                    __candyBridge.onmessage = (event) => {
+                        let response;
+                        try { response = JSON.parse(String(event.data)); } catch (_) { return; }
+                        if (response && response.type === "values-updated" && typeof response.snapshot === "string") {
+                            try {
+                                __candyRestore(response.snapshot);
+                                __candyConfirmedSnapshot = response.snapshot;
+                                __candyRebuildVisibleValues();
+                            } catch (_) {}
                             return;
                         }
-                        pending.resolve();
-                    }
-                    else {
-                        __candyRebuildVisibleValues();
-                        pending.reject(new Error("Userscript value was not persisted"));
-                    }
-                };
+                        const pending = __candyPending.get(response.id);
+                        if (!pending) {
+                            if (typeof __candyPrevValueBridgeOnMessage === "function") {
+                                __candyPrevValueBridgeOnMessage.call(__candyBridge, event);
+                            }
+                            return;
+                        }
+                        __candyPending.delete(response.id);
+                        clearTimeout(pending.timeout);
+                        if (response.ok === true && typeof response.snapshot === "string") {
+                            try {
+                                __candyRestore(response.snapshot);
+                                __candyConfirmedSnapshot = response.snapshot;
+                                __candyRebuildVisibleValues();
+                            }
+                            catch (_) {
+                                __candyRebuildVisibleValues();
+                                pending.reject(new Error("Invalid userscript value response"));
+                                return;
+                            }
+                            pending.resolve();
+                        }
+                        else {
+                            __candyRebuildVisibleValues();
+                            pending.reject(new Error("Userscript value was not persisted"));
+                        }
+                    };
+                }
                 const __candyPerformMutation = (type, key, value) => {
                     __candyRequestId = (__candyRequestId % 2147483647) + 1;
                     const id = __candyRequestId;

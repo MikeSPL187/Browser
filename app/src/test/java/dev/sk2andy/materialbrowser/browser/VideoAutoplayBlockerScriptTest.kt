@@ -29,10 +29,7 @@ class VideoAutoplayBlockerScriptTest {
         assertTrue(script.contains("/(player|video|media)/i"))
         assertTrue(!script.contains("hasBeenActive"))
         assertTrue(!script.contains("unlockAfterUserGesture"))
-        assertTrue(script.contains("removeEventListener('play'"))
-        assertTrue(script.contains("mutationObserver.disconnect()"))
-        assertTrue(script.contains("index < window.frames.length"))
-        assertTrue(script.contains("window.frames[index].postMessage"))
-        assertTrue(VideoAutoplayBlockerScript.cleanupScript.contains("?.()"))
+        assertTrue(!script.contains("__candyVideoAutoplayBlockerCleanup"))
+        assertTrue(!script.contains("postMessage"))
     }
 }
