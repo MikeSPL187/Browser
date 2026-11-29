@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.ui
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.IntOffset
 import dev.sk2andy.materialbrowser.ui.theme.v5.SmoothCornerShape
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -117,7 +120,7 @@ internal fun BrowserTabOverviewV5(
 private fun heroPreview(controller: BrowserController, tabId: String?): ImageBitmap? {
     val tab = controller.activeTabs.firstOrNull { it.id == tabId } ?: return null
     if (tab.isIncognito) return null
-    return controller.previews[tab.id]?.asImageBitmap()
+    return controller.previews[tab.id]?.takeUnless(Bitmap::isRecycled)?.asImageBitmap()
 }
 
 @Composable
@@ -143,8 +146,14 @@ private fun OverviewContent(
     var heroFades by remember { mutableStateOf(false) }
     // Set as a card is chosen: until the overview is gone, further taps do nothing.
     var exiting by remember { mutableStateOf(false) }
+    var selectJob by remember { mutableStateOf<Job?>(null) }
+    val currentVisible by rememberUpdatedState(visible)
     LaunchedEffect(visible) {
-        if (!visible) return@LaunchedEffect
+        if (!visible) {
+            selectJob?.cancel()
+            selectJob = null
+            return@LaunchedEffect
+        }
         if (exiting) {
             // Reopened while the last exit still fades out: show the overview as it is.
             exiting = false
@@ -183,8 +192,8 @@ private fun OverviewContent(
             title = displayTabTitle(tab),
             selected = tab.id == controller.selectedTabId,
             // A private tab's page is not shown in the overview, as in the current one.
-            preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito }?.asImageBitmap(),
-            favicon = controller.favicons[tab.id]?.asImageBitmap(),
+            preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito || it.isRecycled }?.asImageBitmap(),
+            favicon = controller.favicons[tab.id]?.takeUnless(Bitmap::isRecycled)?.asImageBitmap(),
             closable = TabDeletionRules.canDelete(tab),
         )
     }
@@ -238,12 +247,15 @@ private fun OverviewContent(
                     if (V5Motion.animationsEnabled && heroTabId == null &&
                         heroPreview(controller, tabId) != null && cardBounds[tabId] != null
                     ) {
-                        scope.launch {
+                        selectJob?.cancel()
+                        selectJob = scope.launch {
                             hero.snapTo(1f)
                             heroTabId = tabId
                             hero.animateTo(0f, V5Motion.overviewEnter.spec())
-                            onSelect(tabId)
-                            onClose()
+                            if (currentVisible) {
+                                onSelect(tabId)
+                                onClose()
+                            }
                         }
                     } else {
                         onSelect(tabId)

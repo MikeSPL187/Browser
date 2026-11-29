@@ -1005,7 +1005,10 @@ internal fun BrowserScreen(
                 favicon = controller.favicons[target.id],
                 previewTopInsetPx = controller.previewTopInsetPx(target.id),
             )
-            if (controller.switchToOpenTab(target.id)) {
+            if (target.id == controller.selectedTabId) {
+                controller.switchToOpenTab(target.id)
+                rootView.performConfirmHaptic()
+            } else if (controller.switchToOpenTab(target.id)) {
                 liveFrameTabId = null
                 tabHandoff = targetHandoff
                 backAnimationScope.launch { tabHandoffAlpha.snapTo(1f) }
@@ -1568,9 +1571,9 @@ internal fun BrowserScreen(
             )
         }
 
-        fun selectOverviewTab(tabId: String, forceHandoff: Boolean) {
+        fun selectOverviewTab(tabId: String) {
             val target = controller.activeTabs.firstOrNull { tab -> tab.id == tabId }
-            if (target != null && (forceHandoff || target.id != controller.selectedTabId)) {
+            if (target != null && target.id != controller.selectedTabId) {
                 liveFrameTabId = null
                 tabHandoff = TabHandoff(
                     tab = target,
@@ -1589,12 +1592,8 @@ internal fun BrowserScreen(
                 visible = tabOverviewVisible,
                 bottomBarTopPx = bottomBarTopPx,
                 onClose = closeTabOverview,
-                onSelect = { tabId ->
-                    selectOverviewTab(tabId = tabId, forceHandoff = false)
-                },
-                onSelectDismissAnchor = { tabId ->
-                    selectOverviewTab(tabId = tabId, forceHandoff = true)
-                },
+                onSelect = ::selectOverviewTab,
+                onSelectDismissAnchor = ::selectOverviewTab,
                 onNewTab = {
                     val previousTabId = controller.selectedTabId
                     openNewTabAndEdit()

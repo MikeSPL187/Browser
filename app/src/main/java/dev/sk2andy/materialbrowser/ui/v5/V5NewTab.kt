@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -319,7 +320,53 @@ private fun Pinned(
     val remove by rememberUpdatedState(onRemove)
     val scope = rememberCoroutineScope()
     Column(
-        Modifier.onGloballyPositioned { section = it },
+        Modifier
+            .onGloballyPositioned { section = it }
+            .then(
+                if (editing) {
+                    Modifier.pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { local ->
+                                val rootPoint = section?.takeIf { it.isAttached }?.localToRoot(local)
+                                    ?: return@detectDragGesturesAfterLongPress
+                                val picked = currentIds.firstOrNull { candidate ->
+                                    bounds[candidate]?.contains(rootPoint) == true
+                                } ?: return@detectDragGesturesAfterLongPress
+                                val start = bounds[picked] ?: return@detectDragGesturesAfterLongPress
+                                grab = rootPoint - start.topLeft
+                                pointer = rootPoint
+                                dragOrder = currentIds
+                                dragId = picked
+                                view.performV5Haptic(V5Haptic.DragStart)
+                            },
+                            onDrag = { change, amount ->
+                                val activeId = dragId ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                pointer += amount
+                                val under = dragOrder.firstOrNull { other ->
+                                    other != activeId && bounds[other]?.contains(pointer) == true
+                                }
+                                if (under != null) {
+                                    dragOrder = V5NewTabRules.moved(dragOrder, activeId, dragOrder.indexOf(under))
+                                    view.performV5Haptic(V5Haptic.SegmentTick)
+                                }
+                            },
+                            onDragEnd = {
+                                val activeId = dragId ?: return@detectDragGesturesAfterLongPress
+                                val to = dragOrder.indexOf(activeId)
+                                // The tile lands from where it was let go (Н-7а).
+                                landingFrom = pointer - grab
+                                landingId = activeId
+                                dragId = null
+                                if (to >= 0 && to != currentIds.indexOf(activeId)) move(activeId, to)
+                            },
+                            onDragCancel = { dragId = null },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
     ) {
         SectionHeader(
@@ -361,6 +408,7 @@ private fun Pinned(
                     when (cell) {
                         is V5NewTabRules.Cell.Site -> {
                             val id = shown[cell.index]
+                            key(id) {
                             val site = byId[id]
                             if (site == null) {
                                 Spacer(cellModifier)
@@ -390,7 +438,7 @@ private fun Pinned(
                                     onClick = {
                                         if (!editing) onOpen(id) else if (removingId == null) removingId = id
                                     },
-                                    // While editing a long press lifts the tile (below); taking it here
+                                    // While editing a long press lifts the tile (parent Column); taking it here
                                     // keeps its release from counting as a tap that would unpin.
                                     onLongClick = if (editing) {
                                         {}
@@ -414,44 +462,6 @@ private fun Pinned(
                                                 }
                                             }
                                         }
-                                        .then(
-                                            if (editing) {
-                                                Modifier.pointerInput(id) {
-                                                    detectDragGesturesAfterLongPress(
-                                                        onDragStart = { local ->
-                                                            val start = bounds[id] ?: return@detectDragGesturesAfterLongPress
-                                                            grab = local
-                                                            pointer = start.topLeft + local
-                                                            dragOrder = currentIds
-                                                            dragId = id
-                                                            view.performV5Haptic(V5Haptic.DragStart)
-                                                        },
-                                                        onDrag = { change, amount ->
-                                                            change.consume()
-                                                            pointer += amount
-                                                            val under = dragOrder.firstOrNull { other ->
-                                                                other != id && bounds[other]?.contains(pointer) == true
-                                                            }
-                                                            if (under != null) {
-                                                                dragOrder = V5NewTabRules.moved(dragOrder, id, dragOrder.indexOf(under))
-                                                                view.performV5Haptic(V5Haptic.SegmentTick)
-                                                            }
-                                                        },
-                                                        onDragEnd = {
-                                                            val to = dragOrder.indexOf(id)
-                                                            // The tile lands from where it was let go (Н-7а).
-                                                            landingFrom = pointer - grab
-                                                            landingId = id
-                                                            dragId = null
-                                                            if (to >= 0 && to != currentIds.indexOf(id)) move(id, to)
-                                                        },
-                                                        onDragCancel = { dragId = null },
-                                                    )
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
                                         .graphicsLayer {
                                             val base = bounds[id]
                                             alpha = fade.value
@@ -478,6 +488,7 @@ private fun Pinned(
                                             }
                                         },
                                 )
+                            }
                             }
                         }
                         V5NewTabRules.Cell.Add -> AddTile(onAdd, cellModifier, inviting = state.fresh != null)

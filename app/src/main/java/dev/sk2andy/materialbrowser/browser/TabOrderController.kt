@@ -65,12 +65,12 @@ class TabOrderController internal constructor(
         return move(tabId, requestedIndex)
     }
 
-    /** Swaps one workspace's tabs for [orderedTabs], where that workspace's tabs were. */
+    /** Swaps one workspace's tabs for [orderedTabs], preserving ephemeral popup tabs in that profile. */
     fun replaceProfileTabs(profileId: String, orderedTabs: List<BrowserTab>) {
-        val insertionIndex = tabs.indexOfFirst { it.profileId == profileId }
+        val insertionIndex = tabs.indexOfFirst { it.profileId == profileId && !isEphemeral(it.id) }
             .takeIf { it >= 0 }
             ?: tabs.size
-        tabs.removeAll { it.profileId == profileId }
+        tabs.removeAll { it.profileId == profileId && !isEphemeral(it.id) }
         tabs.addAll(insertionIndex.coerceAtMost(tabs.size), orderedTabs)
     }
 }

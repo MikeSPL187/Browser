@@ -240,8 +240,14 @@ internal object GeckoHttpsOnlyErrorPage {
 
     private val SCRIPT = """
         const back = document.getElementById("back");
-        if (history.length < 2) back.hidden = true;
-        back.addEventListener("click", () => history.back());
+        back.addEventListener("click", () => {
+          if (history.length >= 2) {
+            history.back();
+          } else {
+            window.close();
+            location.replace("about:blank");
+          }
+        });
         document.getElementById("continue").addEventListener("click", () => {
           document.reloadWithHttpsOnlyException();
         });

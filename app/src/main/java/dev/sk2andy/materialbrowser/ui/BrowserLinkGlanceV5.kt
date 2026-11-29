@@ -94,8 +94,12 @@ private fun LinkGlance(controller: BrowserController, url: String, canDownloadIm
                 view.performV5Haptic(V5Haptic.Confirm)
                 V5Feedback.show(view.context, openedInBackground)
             }
+            dismiss()
         },
-        onOpenInNewTab = { controller.openLinkPreviewInNewTab(page, committedUrl, foreground = true) },
+        onOpenInNewTab = {
+            controller.openLinkPreviewInNewTab(page, committedUrl, foreground = true)
+            dismiss()
+        },
         // The link as it was pressed, as its long-press menu does, not where its redirects ended (LG-03).
         onOpenInPrivate = { controller.openLinkInPrivate(url) },
         onCopy = {

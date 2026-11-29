@@ -1824,7 +1824,7 @@ class BrowserController(
             fileChooserValidationExecutor.executeIfRunning {
                 val safeUris = FileChooserRules.sanitizedUris(parsed, pending.allowMultiple)
                     .map(Uri::parse)
-                    .filter { uri -> isSafeFileChooserResult(uri, pending.acceptTypes) }
+                    .filter { uri -> isSafeFileChooserResult(uri, pending.acceptTypes, pending.captureOutput?.uri) }
                     .toTypedArray()
                     .takeIf(Array<Uri>::isNotEmpty)
                 val stagedUpload = if (shouldStageForGecko && safeUris != null) {
@@ -3856,15 +3856,8 @@ class BrowserController(
     }
 
     fun openExternalLinkPreviewFindInPage(sessionId: Long): Boolean {
-        val runtime = externalLinkPreviewRuntime
-            ?.takeIf { it.sessionId == sessionId }
-            ?: return false
-        findInPage.open(
-            runtime.policyTab.id,
-            runtime.geckoBinding.session,
-            runtime.generation,
-            resetOptions = false,
-        )
+        val runtime = externalLinkPreviewRuntime?.takeIf { it.sessionId == sessionId } ?: return false
+        findInPage.open(runtime.policyTab.id, runtime.geckoBinding.session, runtime.generation, resetOptions = false, rememberQuery = !runtime.policyTab.isIncognito)
         return true
     }
 
@@ -4625,19 +4618,25 @@ class BrowserController(
 
     /** «Back to safety» on the warning: the page the engine still shows, or no tab without one. */
     fun backToSafety(tabId: String) {
+        val tab = tabs.firstOrNull { it.id == tabId }
         val page = when (val next = dangerousSites.backToSafety(tabId)) {
             BackToSafety.CloseTab -> return closeTab(tabId)
             is BackToSafety.ShowPage -> next.url
-            null -> return
+            null -> {
+                if (tab?.failureKind != dev.sk2andy.materialbrowser.shared.browser.BrowserEngineFailureKind.DangerousSite) return
+                val hasSafePage = (tab.url.startsWith("https://") || tab.url.startsWith("http://")) && tab.url != tab.error
+                if (!hasSafePage) return closeTab(tabId)
+                updateTab(tabId) { it.copy(isLoading = false, error = null, failureKind = null, httpStatusCode = null) }
+                persist()
+                return
+            }
         }
-        if (tabs.firstOrNull { tab -> tab.id == tabId }?.url == page) return
+        if (tab?.url == page) return
         // A typed address took the tab before the engine was asked; the engine never left [page].
         pageUrls[tabId] = page
         syncOutbox.pendingLocalNavigationUrls.remove(tabId)
         updateProtectionRequestContext(tabId, page)
-        updateTab(tabId) { tab ->
-            tab.copy(url = page, isLoading = false, progress = 100, error = null, failureKind = null)
-        }
+        updateTab(tabId) { it.copy(url = page, isLoading = false, progress = 100, error = null, failureKind = null, httpStatusCode = null) }
         persist()
     }
 
@@ -7030,7 +7029,7 @@ class BrowserController(
         if (tab.url == BLANK_URL) return false
         val session = browserEngineSessions[tab.id] ?: return false
         val generation = navigationGenerations.getOrDefault(tab.id, 0)
-        findInPage.open(tab.id, session, generation, resetOptions = true)
+        findInPage.open(tab.id, session, generation, resetOptions = true, rememberQuery = !tab.isIncognito)
         return true
     }
 
@@ -8906,8 +8905,6 @@ class BrowserController(
         dismissFirefoxExtensionPopup()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         destroyLinkPeekPreviewSessions()
-        geckoSessionStateStore.clear()
-        webViewStateRepository.clear()
         browserEngineSessionFactory.clearAllData { cleared ->
             if (destroyed) return@clearAllData
             if (!cleared) {
@@ -9011,6 +9008,7 @@ class BrowserController(
         suppressedCandyTrailTabIds += tabs.map(BrowserTab::id)
         candyTrails.clear()
         candyTrailRepository.clear()
+        closeFindInPage(); findInPage.clearHistory()
         geckoSessionStateStore.clear()
         webViewStateRepository.clear()
     }
@@ -9035,12 +9033,9 @@ class BrowserController(
         // Gecko active state represents visibility, while System WebView maps this call to
         // WebView.onPause(). A paused Activity can remain visible behind Android Sharesheet.
         if (!usesGeckoEngine) {
-            if (
-                geckoMediaPresentation == null &&
-                !pictureInPictureTransitionPending &&
-                !isInPictureInPicture
-            ) {
+            if (geckoMediaPresentation == null && !pictureInPictureTransitionPending && !isInPictureInPicture) {
                 browserEngineSessions[selectedTabId]?.setActive(false)
+                setSplitCompanionActive(false)
             }
             externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
         }
@@ -9148,6 +9143,7 @@ class BrowserController(
         if (usesGeckoEngine && !keepsPictureInPictureMedia && !keepsBackgroundMedia) {
             browserEngineSessions[selectedTabId]?.setActive(false)
         }
+        if (usesGeckoEngine && !keepsPictureInPictureMedia && splitView.companionTabId != playingTabId) setSplitCompanionActive(false)
         externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
         if (!keepsPictureInPictureMedia && !keepsBackgroundMedia) {
             stopPictureInPictureMedia()
@@ -10181,7 +10177,7 @@ class BrowserController(
         ) {
             clearGeckoMediaPresentation()
         }
-        castMediaCandidate = geckoCastMediaCandidate(tabId, state)
+        if (tabId == selectedTabId) castMediaCandidate = geckoCastMediaCandidate(tabId, state)
         notifyMediaStateChanged()
     }
 
@@ -11283,13 +11279,7 @@ class BrowserController(
                 removeBrowserEngineSession(event.tabId)
                 reconcileInlineVideoGestureHapticOwner()
                 updateTab(event.tabId) { tab ->
-                    tab.copy(
-                        isLoading = false,
-                        canGoBack = event.canGoBack,
-                        canGoForward = event.canGoForward,
-                        error = event.failureDescription,
-                        httpStatusCode = null,
-                    )
+                    tab.copy(isLoading = false, canGoBack = event.canGoBack, canGoForward = event.canGoForward, error = event.failureDescription, failureKind = event.failureKind, httpStatusCode = null)
                 }
             }
             BrowserEngineEventType.Closed -> {
@@ -11710,10 +11700,12 @@ class BrowserController(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
 
-    private fun isSafeFileChooserResult(uri: Uri, acceptTypes: Array<String>): Boolean {
-        val authority = uri.authority?.lowercase() ?: return false
-        val ownPackage = activity.packageName.lowercase()
-        if (authority == ownPackage || authority.startsWith("$ownPackage.")) return false
+    private fun isSafeFileChooserResult(uri: Uri, acceptTypes: Array<String>, allowedCaptureUri: Uri? = null): Boolean {
+        if (uri != allowedCaptureUri) {
+            val authority = uri.authority?.lowercase() ?: return false
+            val ownPackage = activity.packageName.lowercase()
+            if (authority == ownPackage || authority.startsWith("$ownPackage.")) return false
+        }
         val resolver = activity.contentResolver
         val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
         if (!FileChooserRules.acceptsMimeType(mimeType, acceptTypes)) return false
@@ -12943,7 +12935,7 @@ class BrowserController(
         pageUrls.remove(tabId)
         historyVisits.remove(tabId)
         extensionTabMuteOverrides.remove(tabId)
-        addressBar.forgetTab(tabId)
+        addressBar.forgetTab(tabId); findInPage.forgetTab(tabId)
         browserChromeScrollStates.remove(tabId)
         candyTrailHistoryBindings.remove(tabId)
         pendingCandyTrailTargets.remove(tabId)

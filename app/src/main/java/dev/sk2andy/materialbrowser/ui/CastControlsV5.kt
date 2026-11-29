@@ -16,8 +16,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -127,8 +129,14 @@ internal fun CastExpandedControllerV5(
 ) {
     val colors = V5Theme.colors
     val duration = state.durationMillis?.coerceAtLeast(0L) ?: 0L
-    var seekPosition by remember(state.positionMillis, duration) {
+    var draggingSeek by remember { mutableStateOf(false) }
+    var seekPosition by remember {
         mutableFloatStateOf(state.positionMillis.coerceIn(0L, duration.coerceAtLeast(1L)).toFloat())
+    }
+    LaunchedEffect(state.positionMillis, duration, draggingSeek) {
+        if (!draggingSeek) {
+            seekPosition = state.positionMillis.coerceIn(0L, duration.coerceAtLeast(1L)).toFloat()
+        }
     }
     var volume by remember(state.deviceVolume) { mutableFloatStateOf(state.deviceVolume.coerceIn(0f, 1f)) }
     val title = castTitle(state)
@@ -150,9 +158,15 @@ internal fun CastExpandedControllerV5(
             )
             V5Slider(
                 value = seekPosition,
-                onValueChange = { seekPosition = it },
+                onValueChange = {
+                    draggingSeek = true
+                    seekPosition = it
+                },
                 valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                onValueChangeFinished = { onSeek(seekPosition.toLong()) },
+                onValueChangeFinished = {
+                    draggingSeek = false
+                    onSeek(seekPosition.toLong())
+                },
                 enabled = duration > 0L,
                 modifier = Modifier.testTag(CastControlsTestTags.Seek),
             )

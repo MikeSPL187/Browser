@@ -64,6 +64,8 @@ class GeckoHttpsOnlyErrorPageTest {
         assertTrue(html.contains("id=\"back\" class=\"primary\">Go back</button>"))
         assertTrue(html.contains("id=\"continue\" class=\"plate\">Continue to HTTP site</button>"))
         assertTrue(html.contains("document.reloadWithHttpsOnlyException()"))
+        assertFalse(html.contains("back.hidden = true"))
+        assertTrue(html.contains("window.close()"))
         assertFalse(html.contains("<script>alert"))
     }
 
