@@ -348,13 +348,23 @@ class BrowserTabsController {
                 selectedTabId = remoteTabs.firstOrNull { it.profileId == remote.id }?.id,
             )
         }
-        val tabs = localTabs + remoteTabs
-        val activeProfileId = state.activeProfileId.takeIf { id -> profiles.any { it.id == id } }
+        var tabs = localTabs + remoteTabs
+        var activeProfileId = state.activeProfileId.takeIf { id -> profiles.any { it.id == id } }
             ?: localProfiles.first().id
+        if (tabs.none { it.profileId == activeProfileId }) {
+            val isRemoteActive = localProfiles.none { it.id == activeProfileId }
+            if (isRemoteActive) {
+                activeProfileId = localProfiles.firstOrNull { local ->
+                    tabs.any { it.profileId == local.id }
+                }?.id ?: localProfiles.first().id
+            }
+            if (tabs.none { it.profileId == activeProfileId }) {
+                tabs = tabs + blankTab(activeProfileId)
+            }
+        }
         val selectedTabId = state.selectedTabId.takeIf { id ->
             tabs.any { it.id == id && it.profileId == activeProfileId }
-        } ?: tabs.firstOrNull { it.profileId == activeProfileId }?.id
-            ?: return state
+        } ?: tabs.first { it.profileId == activeProfileId }.id
         return update(
             state.copy(
                 tabs = tabs,

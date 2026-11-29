@@ -15,6 +15,12 @@ import org.junit.Test
 
 class SyncHttpClientTest {
     @Test
+    fun `webSocketClient disables HTTP and HTTPS redirects to prevent ticket leakage`() {
+        assertEquals(false, SyncHttpClient.webSocketClient.followRedirects)
+        assertEquals(false, SyncHttpClient.webSocketClient.followSslRedirects)
+    }
+
+    @Test
     fun `remote HTTP never sends credentials before discovery approval`() {
         val client = SyncHttpClient("http://sync.example/")
         val error = runCatching {

@@ -370,14 +370,16 @@ class SyncHttpClient(endpoint: String) : SyncTransport {
         .decode(java.nio.ByteBuffer.wrap(this))
         .toString()
 
-    private companion object {
-        const val TIMEOUT_MILLIS = 10_000
-        const val MAX_REQUEST_BYTES = 1_048_576
-        const val MAX_RESPONSE_BYTES = 1_048_576
-        const val MAX_ERROR_BYTES = 16_384
-        val IDENTIFIER = Regex("[A-Za-z0-9_-]+")
-        val webSocketClient = OkHttpClient.Builder()
+    internal companion object {
+        private const val TIMEOUT_MILLIS = 10_000
+        private const val MAX_REQUEST_BYTES = 1_048_576
+        private const val MAX_RESPONSE_BYTES = 1_048_576
+        private const val MAX_ERROR_BYTES = 16_384
+        private val IDENTIFIER = Regex("[A-Za-z0-9_-]+")
+        internal val webSocketClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
             .build()
     }

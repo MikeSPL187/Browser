@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -29,6 +30,7 @@ type Config struct {
 	MaxBodyBytes   int64
 	MaxBatch       int
 	ClientIPHeader string
+	TrustedProxies []net.IP
 }
 
 func Load() (Config, error) {
@@ -83,6 +85,19 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.ClientIPHeader != "" && cfg.ClientIPHeader != "X-Forwarded-For" && cfg.ClientIPHeader != "X-Real-IP" {
 		return Config{}, errors.New("CANDY_SYNC_CLIENT_IP_HEADER must be empty, X-Forwarded-For, or X-Real-IP")
+	}
+	if raw, ok := lookup("CANDY_SYNC_TRUSTED_PROXIES"); ok && strings.TrimSpace(raw) != "" {
+		for _, item := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			parsed := net.ParseIP(trimmed)
+			if parsed == nil {
+				return Config{}, fmt.Errorf("CANDY_SYNC_TRUSTED_PROXIES contains invalid IP %q", trimmed)
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, parsed)
+		}
 	}
 
 	if raw, ok := lookup("CANDY_SYNC_PUBLIC_URL"); ok && raw != "" {

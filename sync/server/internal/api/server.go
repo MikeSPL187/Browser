@@ -139,15 +139,44 @@ func (s *Server) rateLimitPeer(r *http.Request) string {
 	if s.cfg.ClientIPHeader == "" {
 		return peer
 	}
-	forwarded := r.Header.Get(s.cfg.ClientIPHeader)
-	if s.cfg.ClientIPHeader == "X-Forwarded-For" {
-		parts := strings.Split(forwarded, ",")
-		forwarded = strings.TrimSpace(parts[len(parts)-1])
+	if len(s.cfg.TrustedProxies) > 0 && !s.isTrustedProxy(peer) {
+		return peer
 	}
-	if parsed := net.ParseIP(strings.TrimSpace(forwarded)); parsed != nil {
+	values := r.Header.Values(s.cfg.ClientIPHeader)
+	if len(values) == 0 {
+		return peer
+	}
+	var candidate string
+	if s.cfg.ClientIPHeader == "X-Forwarded-For" {
+		joined := strings.Join(values, ",")
+		parts := strings.Split(joined, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			trimmed := strings.TrimSpace(parts[i])
+			if trimmed != "" {
+				candidate = trimmed
+				break
+			}
+		}
+	} else {
+		candidate = strings.TrimSpace(values[len(values)-1])
+	}
+	if parsed := net.ParseIP(candidate); parsed != nil {
 		return parsed.String()
 	}
 	return peer
+}
+
+func (s *Server) isTrustedProxy(peer string) bool {
+	peerIP := net.ParseIP(strings.TrimSpace(peer))
+	if peerIP == nil {
+		return false
+	}
+	for _, trusted := range s.cfg.TrustedProxies {
+		if trusted.Equal(peerIP) {
+			return true
+		}
+	}
+	return false
 }
 
 type deviceHandler func(http.ResponseWriter, *http.Request, store.AuthContext)
@@ -169,6 +198,7 @@ func (s *Server) requireBearer(next deviceHandler) http.HandlerFunc {
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 			return
 		}
+		_ = s.store.TouchDeviceLastSeen(r.Context(), token.DeviceID)
 		next(w, r, store.AuthContext{AccountID: token.AccountID, WorkspaceID: token.WorkspaceID, DeviceID: token.DeviceID})
 	}
 }
@@ -366,8 +396,8 @@ type deviceResponse struct {
 	LastSeenAt         string             `json:"lastSeenAt"`
 }
 
-func (s *Server) listDevices(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
-	values, err := s.store.ListDevices(r.Context())
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	values, err := s.store.ListDevicesForWorkspace(r.Context(), authenticated.WorkspaceID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -408,7 +438,12 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	err := s.store.RevokeDevice(r.Context(), deviceID)
+	defaultAuth, err := s.store.DefaultAuthContext(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	err = s.store.RevokeDeviceForWorkspace(r.Context(), defaultAuth.WorkspaceID, deviceID)
 	if errors.Is(err, store.ErrDeviceNotFound) {
 		writeProblem(w, r, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -493,7 +528,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, authenticated stor
 	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "revisions": revisions})
 }
 
-func (s *Server) pull(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
+func (s *Server) pull(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
 	epoch, after, err := parseCursor(r.URL.Query().Get("after"))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_cursor", err.Error())
@@ -508,7 +543,7 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request, _ store.AuthContex
 		}
 		limit = value
 	}
-	result, err := s.store.Pull(r.Context(), epoch, after, limit)
+	result, err := s.store.PullForWorkspace(r.Context(), authenticated.WorkspaceID, epoch, after, limit)
 	if errors.Is(err, store.ErrResponseTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "response_too_large", "stored change exceeds the v1 response limit")
 		return
@@ -558,8 +593,8 @@ func (s *Server) ack(w http.ResponseWriter, r *http.Request, authenticated store
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
-	value, err := s.store.Snapshot(r.Context())
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	value, err := s.store.SnapshotForWorkspace(r.Context(), authenticated.WorkspaceID)
 	if errors.Is(err, store.ErrSnapshotTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "snapshot_too_large", "snapshot exceeds the v1 response limit; use paginated pull")
 		return

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -593,5 +594,23 @@ func TestRateLimitPeerUsesRightmostTrustedProxyAddress(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "not-an-ip")
 	if peer := server.rateLimitPeer(request); peer != "10.0.0.2" {
 		t.Fatalf("fallback peer = %q", peer)
+	}
+
+	// Multiple X-Forwarded-For headers must still resolve the rightmost proxy-appended IP.
+	multi := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	multi.RemoteAddr = "10.0.0.2:1234"
+	multi.Header.Add("X-Forwarded-For", "198.51.100.1")
+	multi.Header.Add("X-Forwarded-For", "198.51.100.2, 203.0.113.55")
+	if peer := server.rateLimitPeer(multi); peer != "203.0.113.55" {
+		t.Fatalf("multi-header peer = %q", peer)
+	}
+
+	// Untrusted RemoteAddr must ignore ClientIPHeader when TrustedProxies is configured.
+	strictServer := &Server{cfg: config.Config{
+		ClientIPHeader: "X-Forwarded-For",
+		TrustedProxies: []net.IP{net.ParseIP("10.0.0.99")},
+	}}
+	if peer := strictServer.rateLimitPeer(multi); peer != "10.0.0.2" {
+		t.Fatalf("untrusted proxy peer = %q", peer)
 	}
 }

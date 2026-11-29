@@ -44,6 +44,7 @@ class CandySyncRepository(
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "candy-sync-realtime").apply { isDaemon = true }
         },
+    deferInitialLoad: Boolean = false,
 ) : AutoCloseable {
     private val repository = SharedCandySyncRepository(
         settingsStore = settingsStore,
@@ -69,6 +70,7 @@ class CandySyncRepository(
                 )
             }
         },
+        deferInitialLoad = deferInitialLoad,
     )
 
     fun currentState(): SyncRepositoryState = repository.currentState()

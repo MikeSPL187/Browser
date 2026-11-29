@@ -1176,7 +1176,7 @@ class BrowserController(
         settingsStore = AndroidSyncSettingsStore(activity),
         vaultStore = AndroidSyncVaultStore(activity),
         cacheStore = AndroidSyncCacheStore(activity),
-        iconCatalog = syncIconCatalog,
+        iconCatalog = syncIconCatalog, deferInitialLoad = true,
     )
     var syncState by mutableStateOf(syncRepository.currentState())
         private set
@@ -8027,7 +8027,7 @@ class BrowserController(
         val closeIds = confirmedTabIds.filter(currentlyClosable::contains)
         if (closeIds.isEmpty()) return 0
         val removedIncognitoTab = tabs.any { it.id in closeIds && it.isIncognito }
-        closeIds.forEach(::removeTabResources)
+        tabs.filter { it.id in closeIds }.forEach(syncOutbox::enqueueClose); closeIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in closeIds }
         if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) clearIncognitoProfile()
         reconcileCandyTrailForks(System.currentTimeMillis())

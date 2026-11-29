@@ -52,7 +52,9 @@ object SyncMutationCodec {
             })
             "navigate" -> {
                 value.requireExactKeys("schemaVersion", "mutationId", "targetDeviceId", "type", "candyId", "title", "url")
-                SyncPendingMutation.Navigate(mutationId, target, value.candyIdentifier("candyId"), value.strictString("title", 0, SyncTabRules.MAX_TITLE_LENGTH), value.strictString("url", 1, SyncTabRules.MAX_URL_LENGTH))
+                val normalizedUrl = requireNotNull(BrowserUrlRules.normalizeHttpUrl(value.strictString("url", 1, SyncTabRules.MAX_URL_LENGTH))?.value)
+                require(normalizedUrl.length <= SyncTabRules.MAX_URL_LENGTH)
+                SyncPendingMutation.Navigate(mutationId, target, value.candyIdentifier("candyId"), value.strictString("title", 0, SyncTabRules.MAX_TITLE_LENGTH), normalizedUrl)
             }
             "close" -> {
                 value.requireExactKeys("schemaVersion", "mutationId", "targetDeviceId", "type", "candyId")
@@ -70,7 +72,6 @@ object SyncMutationCodec {
             }
             else -> throw IllegalArgumentException("Unknown tab mutation")
         }
-        require(encode(mutation) == raw)
         return mutation
     }
 

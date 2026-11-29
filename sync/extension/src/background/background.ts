@@ -17,7 +17,7 @@ import { extensionApi } from "../platform/webextension.js";
 import { ApiError, CandySyncApiClient, type DiscoveryResponse } from "../protocol/api-client.js";
 import { CandySyncRealtimeClient, type RealtimeChangeFrame } from "../realtime/realtime-client.js";
 import {
-  loadSessionSecrets, loadSettings, loadTabDeltaOutbox, loadTabMutationState,
+  clearSessionSecrets, loadSessionSecrets, loadSettings, loadTabDeltaOutbox, loadTabMutationState,
   saveSettings, saveSettingsAndTabDeltaOutbox, saveStatus, saveTabDeltaOutbox, saveTabMutationState,
 } from "../storage/stores.js";
 
@@ -319,10 +319,16 @@ async function synchronizeV1(
   }
 }
 
+function stopRealtime(): void {
+  realtime?.stop();
+  realtime = null;
+  realtimeIdentity = "";
+}
+
 function ensureRealtime(api: CandySyncApiClient, settings: StoredSettings, secrets: VaultSecrets): void {
   const identity = `${settings.endpoint}\n${settings.workspaceId}\n${settings.deviceId}\n${secrets.deviceToken}`;
   if (realtime && realtimeIdentity === identity) return;
-  realtime?.stop(); realtimeIdentity = identity;
+  stopRealtime(); realtimeIdentity = identity;
   realtime = new CandySyncRealtimeClient(api, secrets.deviceToken, handleRealtimeChange);
   realtime.start();
 }
@@ -348,11 +354,11 @@ async function handleRealtimeChange(frame: RealtimeChangeFrame): Promise<void> {
 
 export async function synchronizeTabsOnce(): Promise<void> {
   let settings = await loadSettings();
-  if (!settings) { await saveStatus(status("unconfigured", "Candy Sync is not configured yet.")); return; }
+  if (!settings) { stopRealtime(); await saveStatus(status("unconfigured", "Candy Sync is not configured yet.")); return; }
   const secrets = await loadSessionSecrets();
-  if (!secrets) { await saveStatus(status("locked", "Passphrase required to unlock sync.")); return; }
+  if (!secrets) { stopRealtime(); await saveStatus(status("locked", "Passphrase required to unlock sync.")); return; }
   if (!settings.selection.tabs) {
-    realtime?.stop(); realtime = null; realtimeIdentity = "";
+    stopRealtime();
     await saveStatus(status("ready", "Tab sync is disabled."));
     return;
   }
@@ -368,7 +374,26 @@ export async function synchronizeTabsOnce(): Promise<void> {
     if (supportsV2(discovery)) await synchronizeV2(api, settings, secrets, workspaceKey);
     else await synchronizeV1(api, settings, secrets, workspaceKey);
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409) syncRequested = true;
+    if (error instanceof ApiError && error.status === 401) {
+      stopRealtime();
+      await clearSessionSecrets();
+      await saveStatus(status("auth-error", error.message || "Device authentication failed."));
+      return;
+    }
+    if (error instanceof ApiError && error.status === 410) {
+      const latest = await loadSettings();
+      if (latest && latest.deviceId === settings.deviceId) {
+        await saveSettings({
+          ...latest,
+          cursor: "",
+          v2Cursor: "",
+          ...(latest.protocolVersion === 2 ? { v2ReconciliationPending: true } : {}),
+        });
+      }
+      syncRequested = true;
+    } else if (error instanceof ApiError && error.status === 409) {
+      syncRequested = true;
+    }
     const message = error instanceof Error ? error.message : "Unknown sync error";
     const outbox = await loadTabDeltaOutbox();
     await saveStatus(status("offline", message, { pendingChanges: outbox.items.length || (settings.pendingTabChange ? 1 : 0) }));
@@ -393,8 +418,16 @@ export async function synchronizeTabs(): Promise<void> {
 async function handleLocalMutations(mutations: readonly TabMutationDraft[]): Promise<void> {
   if (applyingRemoteChange || mutations.length === 0) return;
   const settings = await loadSettings();
+  if (!settings || !settings.selection.tabs) return;
   const secrets = await loadSessionSecrets();
-  if (!settings || !secrets || !settings.selection.tabs) return;
+  if (!secrets) {
+    if (settings.protocolVersion === 2 && !settings.v2ReconciliationPending) {
+      await saveSettings({ ...settings, v2ReconciliationPending: true });
+    } else if (settings.protocolVersion !== 2) {
+      localTabsDirty = true;
+    }
+    return;
+  }
   if (settings.protocolVersion !== 2) {
     localTabsDirty = true;
     void synchronizeTabs();
@@ -461,8 +494,23 @@ export function startBackground(): void {
   const permissionChanged = () => { localTabsDirty = true; void synchronizeTabs(); };
   api.permissions.onAdded.addListener(permissionChanged);
   api.permissions.onRemoved.addListener(permissionChanged);
+  api.storage.onChanged.addListener((_changes, area) => {
+    if (area === "session") {
+      void loadSessionSecrets().then((secrets) => {
+        if (!secrets) stopRealtime();
+      }).catch(() => undefined);
+    }
+  });
   api.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     const typed = message && typeof message === "object" ? message as { type?: unknown; selection?: unknown } : null;
+    if (typed?.type === "LOCK") {
+      stopRealtime();
+      syncRequested = false;
+      void clearSessionSecrets()
+        .then(() => saveStatus(status("locked", "Local keys were removed from session storage.")))
+        .then(() => sendResponse({ ok: true }), (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Lock failed" }));
+      return true;
+    }
     if (typed?.type === "SYNC_NOW") {
       void synchronizeTabs().then(() => sendResponse({ ok: true }), (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Sync failed" }));
       return true;
