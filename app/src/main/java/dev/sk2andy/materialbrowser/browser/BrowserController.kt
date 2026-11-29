@@ -5555,10 +5555,9 @@ class BrowserController(
     private fun resumeUnlockedSelectedTab() {
         engineViewRevision++
         if (!isActivityResumed || isSelectedContentLocked) return
-        if (externalLinkPreviewState == null) {
-            browserEngineSessions[selectedTabId]?.setActive(true)
-        }
+        if (externalLinkPreviewState == null) browserEngineSessions[selectedTabId]?.setActive(true)
         externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(true)
+        if (isActivityStarted) VolaRemoteSync.attach(activity, this)
         retryExternalNavigationRollbackAfterResume()
     }
 
@@ -9109,11 +9108,11 @@ class BrowserController(
 
     fun onStart() {
         isActivityStarted = true
-        if (usesGeckoEngine && !isSelectedContentLocked) {
-            if (externalLinkPreviewState == null) {
-                browserEngineSessions[selectedTabId]?.setActive(true)
+        if (!isSelectedContentLocked) {
+            if (usesGeckoEngine) {
+                if (externalLinkPreviewState == null) browserEngineSessions[selectedTabId]?.setActive(true)
+                externalLinkPreviewRuntime?.geckoBinding?.takeIf { it.view.isAttachedToWindow }?.session?.setActive(true)
             }
-            externalLinkPreviewRuntime?.geckoBinding?.takeIf { it.view.isAttachedToWindow }?.session?.setActive(true)
             VolaRemoteSync.attach(activity, this)
         }
         syncRepository.startRealtime()

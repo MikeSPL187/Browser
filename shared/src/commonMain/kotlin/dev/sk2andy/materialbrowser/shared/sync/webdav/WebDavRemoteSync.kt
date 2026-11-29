@@ -53,6 +53,9 @@ class WebDavRemoteSync(
     private var memory = WebDavSyncMemory()
     private var syncAgain = false
     private var busy = false
+    private var initialized = false
+    private var pendingSyncAfterInit = false
+    private var disconnectInFlight = false
     private var retries = 0
 
     /** The typed values of a connect that answered [RemoteSyncFailure.PhraseMismatch], for [startOver]. */
@@ -66,10 +69,15 @@ class WebDavRemoteSync(
             val account = store.loadAccount()
             val remembered = store.loadMemory() ?: WebDavSyncMemory()
             runner.main {
-                if (stored == null && !busy) {
+                initialized = true
+                if (stored == null && !busy && !disconnectInFlight) {
                     stored = account
                     memory = remembered
                     if (account != null) update(state.copy(server = account.account.host, devices = summaries(remembered)))
+                }
+                if (pendingSyncAfterInit) {
+                    pendingSyncAfterInit = false
+                    if (stored != null && !disconnectInFlight) syncNow()
                 }
             }
         }
@@ -113,6 +121,11 @@ class WebDavRemoteSync(
     }
 
     override fun syncNow() {
+        if (disconnectInFlight) return
+        if (!initialized) {
+            pendingSyncAfterInit = true
+            return
+        }
         val account = stored ?: return
         val library = library ?: return
         if (busy) {
@@ -129,7 +142,7 @@ class WebDavRemoteSync(
             runner.main {
                 if (stored !== account) return@main done()
                 when (pulled) {
-                    is WebDavPullOutcome.Failed -> finishSync(pulled.reason, devices = state.devices)
+                    is WebDavPullOutcome.Failed -> finishSync(pulled.reason, devices = state.devices, markSynced = false)
                     is WebDavPullOutcome.Pulled -> {
                         val applied = library.apply(account.scope, pulled.plan.changes)
                         runner.background {
@@ -140,8 +153,18 @@ class WebDavRemoteSync(
                                 // Saved from the main thread's side, so a disconnect queued meanwhile clears it after.
                                 runner.background { store.saveMemory(pushed.memory) }
                                 retries = if (pushed.again) retries + 1 else 0
-                                if (pushed.again && retries <= MAX_RETRIES) syncAgain = true
-                                finishSync(pushed.failure, devices = summaries(pushed.memory))
+                                val willRetry = pushed.again && retries <= MAX_RETRIES
+                                if (willRetry) syncAgain = true
+                                val failure = when {
+                                    pushed.failure != null -> pushed.failure
+                                    pushed.again && !willRetry -> RemoteSyncFailure.ServerBusy
+                                    else -> null
+                                }
+                                finishSync(
+                                    failure = failure,
+                                    devices = summaries(pushed.memory),
+                                    markSynced = failure == null && !pushed.again,
+                                )
                             }
                         }
                     }
@@ -155,6 +178,13 @@ class WebDavRemoteSync(
         .orEmpty()
 
     override fun disconnect(deleteServerData: Boolean, onDone: (Boolean) -> Unit) {
+        if (disconnectInFlight) {
+            onDone(false)
+            return
+        }
+        disconnectInFlight = true
+        busy = true
+        pendingSyncAfterInit = false
         mismatched = null
         val account = stored
         val keptMemory = memory
@@ -163,6 +193,7 @@ class WebDavRemoteSync(
         stored = null
         memory = WebDavSyncMemory()
         syncAgain = false
+        retries = 0
         val keepUntilDeleted = deleteServerData && account != null
         update(if (keepUntilDeleted) keptState.copy(syncing = true) else RemoteSyncState())
         runner.background {
@@ -170,6 +201,8 @@ class WebDavRemoteSync(
             val forget = removed || !deleteServerData
             if (forget) store.clear()
             runner.main {
+                disconnectInFlight = false
+                busy = false
                 if (keepUntilDeleted) {
                     if (forget) {
                         update(RemoteSyncState())
@@ -248,13 +281,17 @@ class WebDavRemoteSync(
         }
     }
 
-    private fun finishSync(failure: RemoteSyncFailure?, devices: List<RemoteSyncDevice>) {
+    private fun finishSync(
+        failure: RemoteSyncFailure?,
+        devices: List<RemoteSyncDevice>,
+        markSynced: Boolean = failure == null,
+    ) {
         busy = false
         update(
             state.copy(
                 syncing = false,
                 lastError = failure,
-                lastSyncedAtMillis = if (failure == null) nowMillis() else state.lastSyncedAtMillis,
+                lastSyncedAtMillis = if (markSynced) nowMillis() else state.lastSyncedAtMillis,
                 devices = devices,
             ),
         )
@@ -262,6 +299,7 @@ class WebDavRemoteSync(
     }
 
     private fun done() {
+        if (disconnectInFlight) return
         busy = false
         if (state.syncing) update(state.copy(syncing = false))
     }
