@@ -160,8 +160,9 @@ object PermissionRequestRules {
             state.profileId == identity.profileId &&
             state.navigationGeneration == identity.navigationGeneration &&
             state.isPrivate == identity.isPrivate &&
+            state.topLevelOrigin == identity.origin &&
             PermissionOrigin.isPotentiallyTrustworthy(identity.origin) &&
-            state.topLevelOrigin?.let(PermissionOrigin::isPotentiallyTrustworthy) == true
+            state.topLevelOrigin.let(PermissionOrigin::isPotentiallyTrustworthy)
 
     fun decisions(
         permissions: Set<SitePermission>,

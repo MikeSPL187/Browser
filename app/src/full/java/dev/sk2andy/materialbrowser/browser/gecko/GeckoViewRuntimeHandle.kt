@@ -715,6 +715,7 @@ internal class GeckoViewExtensionRuntime(
     ),
 ) : GeckoExtensionRuntime {
     private var chrome: GeckoViewExtensionChrome? = null
+    private val chromeListGate = GeckoExtensionListGate()
     private val defaultExtensionStartup: GeckoDefaultExtensionStartup
     private val userInstallsInFlight = AtomicInteger()
 
@@ -747,14 +748,19 @@ internal class GeckoViewExtensionRuntime(
     @UiThread
     @SuppressLint("WrongThread") // GeckoResult is explicitly rebound to the main Handler below.
     override fun setChromeHost(host: GeckoExtensionChromeHost?) {
+        val generation = chromeListGate.nextGeneration()
         chrome?.close()
         chrome = host?.let {
             GeckoViewExtensionChrome(runtime, controller, it, downloadTransfers)
         }
         if (host == null) return
         controller.list().withHandler(Handler(Looper.getMainLooper())).accept(
-            { installed -> chrome?.reconcile(installed.orEmpty()) },
-            { chrome?.reconcile(emptyList()) },
+            { installed ->
+                if (chromeListGate.isCurrent(generation)) {
+                    chrome?.reconcile(installed.orEmpty())
+                }
+            },
+            { /* Preserve bound delegates and actions on transient list error (VOLA-012). */ },
         )
     }
 
@@ -905,12 +911,19 @@ internal class GeckoViewExtensionRuntime(
 
     @SuppressLint("WrongThread") // GeckoResult is explicitly rebound to the main Handler below.
     private fun notifyChanged() {
+        val generation = chromeListGate.nextGeneration()
         controller.list().withHandler(Handler(Looper.getMainLooper())).accept(
             { installed ->
-                chrome?.reconcile(installed.orEmpty())
-                callbackScope.launch { changeListener.onChanged() }
+                if (chromeListGate.isCurrent(generation)) {
+                    chrome?.reconcile(installed.orEmpty())
+                    callbackScope.launch { changeListener.onChanged() }
+                }
             },
-            { callbackScope.launch { changeListener.onChanged() } },
+            {
+                if (chromeListGate.isCurrent(generation)) {
+                    callbackScope.launch { changeListener.onChanged() }
+                }
+            },
         )
     }
 
@@ -1169,6 +1182,7 @@ private class GeckoViewBrowserSession(
     private val startedNavigationAttempts = ArrayDeque<CookieNavigationAttempt>()
     private var privacyPolicy = initialPrivacyPolicy
     private var currentPageUrl: String? = null
+    private var bootstrapNavigationActive = false
     private var trackingPermission: GeckoSession.PermissionDelegate.ContentPermission? = null
     private var notificationPermissionDecisionProvider: ((String) -> SitePermissionDecision)? = null
     private val notificationPermissionRevisions = mutableMapOf<String, Int>()
@@ -1208,8 +1222,11 @@ private class GeckoViewBrowserSession(
                 fullscreenStateListener?.onStateChanged(fullScreen)
             }
 
-            override fun onTitleChange(session: GeckoSession, title: String?) =
-                updateState { current -> current.copy(title = title) }
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(title = title) }
+                }
+            }
 
             override fun onContextMenu(
                 session: GeckoSession,
@@ -1384,7 +1401,11 @@ private class GeckoViewBrowserSession(
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
-                if (privacyHost.isBootstrapNavigation(session, url)) return
+                if (privacyHost.isBootstrapNavigation(session, url) || GeckoBootstrapNavigationRules.isInternalBootstrapUrl(url)) {
+                    bootstrapNavigationActive = true
+                    return
+                }
+                bootstrapNavigationActive = false
                 invalidateDomProbe()
                 currentPageUrl = url
                 if (!isPrivate) {
@@ -1434,21 +1455,27 @@ private class GeckoViewBrowserSession(
                 }
             }
 
-            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) =
-                updateState { current -> current.copy(canGoBack = canGoBack) }
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(canGoBack = canGoBack) }
+                }
+            }
 
-            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) =
-                updateState { current -> current.copy(canGoForward = canGoForward) }
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(canGoForward = canGoForward) }
+                }
+            }
         }
         session.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onHistoryStateChange(
                 session: GeckoSession,
                 historyList: GeckoSession.HistoryDelegate.HistoryList,
             ) {
+                val updated = historyList.toBrowserHistoryState() ?: return
                 (historyList as? GeckoSession.SessionState)?.let { nativeState ->
                     latestSessionState = GeckoSession.SessionState(nativeState)
                 }
-                val updated = historyList.toBrowserHistoryState()
                 historyState = updated
                 if (updated.matches(pendingRestoredHistoryState)) {
                     finishRestoredHistoryWait()
@@ -2045,7 +2072,11 @@ private class GeckoViewBrowserSession(
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                if (privacyHost.isBootstrapNavigation(session, url)) return
+                if (privacyHost.isBootstrapNavigation(session, url) || GeckoBootstrapNavigationRules.isInternalBootstrapUrl(url)) {
+                    bootstrapNavigationActive = true
+                    return
+                }
+                bootstrapNavigationActive = false
                 if (navigationTargetUrl == null) beginNavigation(url)
                 markNavigationStarted(url)
                 invalidateDomProbe()
@@ -2077,8 +2108,11 @@ private class GeckoViewBrowserSession(
                 }
             }
 
-            override fun onProgressChange(session: GeckoSession, progress: Int) =
-                updateState { current -> current.copy(progress = progress.coerceIn(0, 100)) }
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(progress = progress.coerceIn(0, 100)) }
+                }
+            }
 
             override fun onSecurityChange(
                 session: GeckoSession,
@@ -2092,6 +2126,10 @@ private class GeckoViewBrowserSession(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (bootstrapNavigationActive) {
+                    bootstrapNavigationActive = false
+                    return
+                }
                 finishStartedNavigation()
                 updateState { current ->
                     current.copy(
@@ -2870,6 +2908,7 @@ private class GeckoViewBrowserSession(
             profileId = profileId,
             isPrivate = isPrivate,
             generation = generation,
+            isolationEnabled = isolationEnabled,
         )
         extensionIdentity = identity
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
@@ -3517,11 +3556,14 @@ private class GeckoViewBrowserSession(
 
     private fun GeckoBrowserHistoryState.currentUrl(): String? = urls.getOrNull(currentIndex)
 
-    private fun GeckoSession.HistoryDelegate.HistoryList.toBrowserHistoryState(): GeckoBrowserHistoryState {
+    private fun GeckoSession.HistoryDelegate.HistoryList.toBrowserHistoryState(): GeckoBrowserHistoryState? {
         val selectedIndex = currentIndex
+        val rawUrls = map { item -> item.uri.orEmpty() }
+        val (filteredUrls, mappedIndex) = GeckoBootstrapNavigationRules.filterHistory(rawUrls, selectedIndex)
+            ?: return null
         return GeckoBrowserHistoryState(
-            urls = map { item -> item.uri.orEmpty() },
-            currentIndex = selectedIndex,
+            urls = filteredUrls,
+            currentIndex = mappedIndex,
             currentTitle = getOrNull(selectedIndex)?.title,
         )
     }

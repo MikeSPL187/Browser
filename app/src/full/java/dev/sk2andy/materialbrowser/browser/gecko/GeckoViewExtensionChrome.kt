@@ -418,7 +418,9 @@ internal class GeckoViewExtensionChrome(
                     }
                 }
             },
-        ) ?: return
+        ) ?: return result.completeExceptionally(
+            IllegalStateException("Failed to start extension download"),
+        )
         val activeCancellation = cancellation
         result.setCancellationDelegate(object : GeckoResult.CancellationDelegate {
             override fun cancel(): GeckoResult<Boolean> {

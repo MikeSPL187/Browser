@@ -44,7 +44,7 @@ class PermissionRequestRulesTest {
     }
 
     @Test
-    fun navigationRaceInvalidatesPendingRequestButSecureEmbeddedOriginIsAllowed() {
+    fun navigationRaceAndOriginChangeInvalidatePendingRequest() {
         assertTrue(PermissionRequestRules.isCurrent(identity, currentState()))
         assertFalse(
             PermissionRequestRules.isCurrent(
@@ -52,7 +52,7 @@ class PermissionRequestRulesTest {
                 currentState().copy(navigationGeneration = 8),
             ),
         )
-        assertTrue(
+        assertFalse(
             PermissionRequestRules.isCurrent(
                 identity,
                 currentState().copy(topLevelOrigin = "https://embedder.example"),

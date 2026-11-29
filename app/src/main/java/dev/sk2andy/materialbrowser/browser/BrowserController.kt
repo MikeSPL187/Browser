@@ -2048,9 +2048,8 @@ class BrowserController(
                         if (tabId in existingTabIds) return null
                         if (request.pinned) this@BrowserController.tabOrder.setPinned(tabId, true)
                         if (
-                            request.index?.let { index ->
-                                !this@BrowserController.tabOrder.positionCreatedTab(tabId, index)
-                            } == true
+                            !this@BrowserController.automaticTabSortingEnabled &&
+                            request.index?.let { index -> !this@BrowserController.tabOrder.positionCreatedTab(tabId, index) } == true
                         ) {
                             this@BrowserController.closeTab(tabId)
                             return null

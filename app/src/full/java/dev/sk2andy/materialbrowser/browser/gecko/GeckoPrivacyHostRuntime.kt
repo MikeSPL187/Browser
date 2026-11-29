@@ -457,6 +457,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 }
                 cancelTimeout(binding)
                 val readerResult = clearReaderRequest(binding)
+                val policyCallbacks = binding.policyReadyCallbacks.toList()
                 binding.policyReadyCallbacks.clear()
                 binding.bound = null
                 binding.failed = null
@@ -473,6 +474,7 @@ internal class GeckoViewPrivacyHostRuntime(
                         .put("protocolVersion", CandyPrivacyHostContract.PROTOCOL_VERSION)
                         .put("token", token),
                 )
+                policyCallbacks.forEach { callback -> callback() }
                 readerResult?.invoke(null)
             }
         }
@@ -1403,6 +1405,7 @@ internal class GeckoViewPrivacyHostRuntime(
         if (failureDescription != null) return
         mainHandler.removeCallbacks(initializationTimeout)
         pendingUntilReady.clear()
+        val webRtcCallbacks = webRtcPolicyReadyCallbacks.toList()
         webRtcPolicyReadyCallbacks.clear()
         val description = error.message
             ?.takeIf(String::isNotBlank)
@@ -1416,20 +1419,25 @@ internal class GeckoViewPrivacyHostRuntime(
         val callbacks = initializationCallbacks.toList()
         initializationCallbacks.clear()
         callbacks.forEach { callback -> callback(false) }
+        val policyCallbacks = mutableListOf<() -> Unit>()
         val readerResults = bindings.values.mapNotNull { binding ->
             cancelPendingInlineVideoOpen(binding)
             binding.domProbe.cancel()
             binding.textInputOcclusionProbe.cancel()
             cancelTimeout(binding)
             clearPictureInPicturePreparationRequest(binding)?.invoke(null)
+            clearPictureInPictureRestorationRequest(binding)?.invoke(false)
             clearInlineVideoPresentationRequest(binding)?.invoke(false)
             clearDeferredInlineVideoPresentationResult(binding)?.invoke(false)
             val readerResult = clearReaderRequest(binding)
+            policyCallbacks += binding.policyReadyCallbacks
             binding.policyReadyCallbacks.clear()
             binding.bound = null
             binding.failed?.invoke(description)
             readerResult
         }
+        webRtcCallbacks.forEach { callback -> callback() }
+        policyCallbacks.forEach { callback -> callback() }
         readerResults.forEach { result -> result(null) }
         Log.e(TAG, "Candy Privacy host unavailable", error)
     }
@@ -1552,4 +1560,44 @@ private fun closedBinding(): GeckoPrivacyBinding = object : GeckoPrivacyBinding 
     ) = onResult(false)
 
     override fun close() = Unit
+}
+
+internal object GeckoBootstrapNavigationRules {
+    fun isInternalBootstrapUrl(url: String?): Boolean {
+        val candidate = url?.trim() ?: return false
+        val schemeEnd = candidate.indexOf("://")
+        if (schemeEnd <= 0) return false
+        if (!candidate.substring(0, schemeEnd).equals("moz-extension", ignoreCase = true)) {
+            return false
+        }
+        val path = candidate.substring(schemeEnd + 3)
+            .substringAfter('/', missingDelimiterValue = "")
+            .substringBefore('?')
+            .substringBefore('#')
+        return path.equals("bootstrap.html", ignoreCase = true) ||
+            path.endsWith("/bootstrap.html", ignoreCase = true)
+    }
+
+    fun filterHistory(urls: List<String>, currentIndex: Int): Pair<List<String>, Int>? {
+        if (urls.isEmpty()) return null
+        if (currentIndex in urls.indices && isInternalBootstrapUrl(urls[currentIndex])) return null
+        val kept = mutableListOf<String>()
+        var mappedIndex = -1
+        urls.forEachIndexed { index, url ->
+            if (!isInternalBootstrapUrl(url)) {
+                if (index <= currentIndex) mappedIndex = kept.size
+                kept += url
+            }
+        }
+        if (kept.isEmpty()) return null
+        return kept to mappedIndex.coerceAtLeast(0)
+    }
+}
+
+internal class GeckoExtensionListGate {
+    private var generation = 0L
+
+    fun nextGeneration(): Long = ++generation
+
+    fun isCurrent(candidate: Long): Boolean = candidate == generation
 }
