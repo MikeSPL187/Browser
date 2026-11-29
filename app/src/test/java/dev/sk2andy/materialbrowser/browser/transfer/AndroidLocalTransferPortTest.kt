@@ -115,9 +115,35 @@ class AndroidLocalTransferPortTest {
         repeat(LocalTransferOffer.MAX_WRONG_REQUESTS - 2) { offer.answer(LocalTransferHttp.Request("POST", path, "{}")) }
         assertEquals(LocalTransferOffer.Outcome.Open, offer.outcome)
         val last = offer.answer(LocalTransferHttp.Request("POST", path, "{}"))
+        assertEquals(429, last.status)
         assertEquals(LocalTransferOffer.Outcome.TooManyAttempts, last.outcome)
         val proven = LocalTransferProtocol.request(pairing, AndroidLocalTransferCrypto).body
         assertEquals(410, offer.answer(LocalTransferHttp.Request("POST", path, proven)).status)
+    }
+
+    @Test
+    fun selectPhysicalLocalNetworkSkipsActiveVpnAndPicksPhysicalWifi() {
+        val vpnOverWifi = LocalNetworkCandidate(
+            network = "vpn-active",
+            hasWifiOrEthernet = true,
+            hasVpnTransport = true,
+            hasNotVpnCapability = false,
+            hasLocalIpv4 = true,
+        )
+        val physicalWifi = LocalNetworkCandidate(
+            network = "wifi-physical",
+            hasWifiOrEthernet = true,
+            hasVpnTransport = false,
+            hasNotVpnCapability = true,
+            hasLocalIpv4 = true,
+        )
+        assertEquals(
+            "wifi-physical",
+            LocalTransferNetworkRules.selectPhysicalLocalNetwork(vpnOverWifi, listOf(vpnOverWifi, physicalWifi)),
+        )
+        assertNull(
+            LocalTransferNetworkRules.selectPhysicalLocalNetwork(vpnOverWifi, listOf(vpnOverWifi)),
+        )
     }
 
     @Test
@@ -144,11 +170,14 @@ class AndroidLocalTransferPortTest {
     fun aPayloadMovesBetweenTwoPortsOverTheNetwork() {
         val port = loopbackPort()
         val states = CopyOnWriteArrayList<LocalTransferOfferState>()
+        val waitingReady = CountDownLatch(1)
         val sent = CountDownLatch(1)
         val handle = port.offer(payload) { state ->
             states += state
-            if (state !is LocalTransferOfferState.Waiting) sent.countDown()
+            if (state is LocalTransferOfferState.Waiting) waitingReady.countDown()
+            else sent.countDown()
         }
+        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
         val waiting = states.first() as LocalTransferOfferState.Waiting
         assertTrue(waiting.code.startsWith("vola-pair:v1?h=192.168.1.20&"))
 
@@ -167,7 +196,12 @@ class AndroidLocalTransferPortTest {
     fun aSlowClientCannotHoldTheOfferPastItsBudget() {
         val port = loopbackPort(requestBudgetMillis = 500)
         val states = CopyOnWriteArrayList<LocalTransferOfferState>()
-        val handle = port.offer(payload) { states += it }
+        val waitingReady = CountDownLatch(1)
+        val handle = port.offer(payload) {
+            states += it
+            if (it is LocalTransferOfferState.Waiting) waitingReady.countDown()
+        }
+        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
         val waiting = states.first() as LocalTransferOfferState.Waiting
         val pairing = LocalTransferPairingRules.parse(waiting.code, NOW)!!
         // Another device on the Wi-Fi opens a connection first and sends one byte every 100 ms: every
@@ -202,7 +236,15 @@ class AndroidLocalTransferPortTest {
     fun aCancelledOfferIsUnreachable() {
         val port = loopbackPort()
         var code = ""
-        port.offer(payload) { state -> if (state is LocalTransferOfferState.Waiting) code = state.code }.cancel()
+        val waitingReady = CountDownLatch(1)
+        val handle = port.offer(payload) { state ->
+            if (state is LocalTransferOfferState.Waiting) {
+                code = state.code
+                waitingReady.countDown()
+            }
+        }
+        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+        handle.cancel()
 
         val received = CountDownLatch(1)
         var result: LocalTransferReceiveResult? = null
@@ -217,12 +259,17 @@ class AndroidLocalTransferPortTest {
         val code = LocalTransferPairingRules.format(pairing())
         var result: LocalTransferReceiveResult? = null
         var state: LocalTransferOfferState? = null
+        val failed = CountDownLatch(1)
 
         loopbackPort(now = NOW + 600).receive(code) { result = it }
         assertEquals(LocalTransferReceiveResult.Failed(LocalTransferFailure.Expired), result)
         loopbackPort().receive("https://example.com") { result = it }
         assertEquals(LocalTransferReceiveResult.Failed(LocalTransferFailure.InvalidCode), result)
-        AndroidLocalTransferPort(localAddress = { null }, postToMain = { it() }).offer(payload) { state = it }
+        AndroidLocalTransferPort(localAddress = { null }, postToMain = { it() }).offer(payload) {
+            state = it
+            failed.countDown()
+        }
+        assertTrue(failed.await(5, TimeUnit.SECONDS))
         assertEquals(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable), state)
     }
 
