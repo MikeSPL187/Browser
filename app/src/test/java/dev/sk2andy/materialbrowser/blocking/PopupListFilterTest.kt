@@ -65,7 +65,7 @@ class PopupListFilterTest {
     fun popupsOfBankAndPaymentSitesAreLetThrough() {
         val withSites = PopupListFilter(
             loadWaitMillis = 30_000,
-            loadExemptSites = { File("src/blocking/gecko/${PopupListFilter.EXEMPT_SITES_ASSET}").readText() },
+            loadExemptSites = { File("src/blocking/assets/${PopupListFilter.EXEMPT_SITES_ASSET}").readText() },
         ) {
             File("src/blocking/assets/${PopupListFilter.ASSET}").readText()
         }

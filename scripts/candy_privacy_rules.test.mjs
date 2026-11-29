@@ -1290,3 +1290,181 @@ test("privacy host allows extension/background requests, keeps fail-closed for u
   assert.equal(await currentPolicyPageHost(), "next.example");
   assert.equal((await openVideoRequest()).forwarded, false);
 });
+
+test("network_filters rejects excessive wildcards and bounds long URL matching time (VOLA-051)", () => {
+  const ctx = vm.createContext({
+    URL,
+    Map,
+    Set,
+    Array,
+    RegExp,
+    Math,
+    String,
+    Number,
+    Boolean,
+  });
+  vm.runInContext(
+    fs.readFileSync(
+      new URL("../app/src/gecko/assets/candy_privacy/network_filters.js", import.meta.url),
+      "utf8",
+    ),
+    ctx,
+  );
+  const redosPattern = "a*a*a*a*a*a*a*a*a*a*b";
+  assert.equal(ctx.CandyNetworkFilters.patternToRegExp(redosPattern), null);
+  const text = [
+    "candy-network-filter:2",
+    "# Rules: 2",
+    `B\t-\t${redosPattern}\t*\t-\t-\t*`,
+    "B\tbanner\t||ads.example/banner*pixel^\t*\t-\t-\t*",
+  ].join("\n");
+  const decide = ctx.CandyNetworkFilters.index(
+    ctx.CandyNetworkFilters.parse(text),
+    {
+      hostMatches: (host, expected) => host === expected,
+      registrableDomain: (host) => host,
+    },
+  );
+  const longUrl = `https://example.com/${"a".repeat(32768)}c`;
+  const start = Date.now();
+  assert.equal(decide(longUrl, "script", "example.com", "news.example"), null);
+  const elapsedMs = Date.now() - start;
+  assert.ok(elapsedMs < 200, `expected bounded matching time, got ${elapsedMs}ms`);
+  assert.equal(
+    decide("https://ads.example/banner/123pixel", "script", "ads.example", "news.example"),
+    "B",
+  );
+});
+
+test("background ensureCookieRules recovers after transient fetch failure and cleans up mainFrameRequestsById (VOLA-051)", async () => {
+  let fetchAttempt = 0;
+  let beforeRequestListener;
+  let completedListener;
+  let errorOccurredListener;
+  let nativeMessageListener;
+  const runtimeMessageListeners = [];
+  const backgroundContext = vm.createContext({
+    URL,
+    Map,
+    Set,
+    Array,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    setTimeout,
+    clearTimeout,
+    CandyPrivacyRules: {
+      parseCandyDefaults: (text) => (text ? [{ site: "news.example", selector: ".cookie" }] : []),
+      parseSiteList: () => () => false,
+      hostMatches: (host, expected) => host === expected,
+      cosmeticPayload: (rules) => ({ selectors: rules.candyDefaults.map((r) => r.selector), procedural: [] }),
+    },
+    CandyNetworkBlocker: {
+      load: async () => ({
+        decide: () => null,
+        defusesWindowOpen: () => false,
+      }),
+    },
+    CandyPrivacySignals: {
+      registrationCode: () => "",
+      requestHeaders: (headers) => headers || [],
+    },
+    CandyAnimationPolicy: { registrationCode: () => "", stylesheet: "" },
+    fetch: (url) => {
+      if (String(url).includes("candy_default_rules.txt")) {
+        fetchAttempt += 1;
+        if (fetchAttempt === 1) {
+          return Promise.reject(new Error("transient asset error"));
+        }
+        return Promise.resolve({ ok: true, text: () => Promise.resolve("news.example##.cookie") });
+      }
+      return Promise.resolve({ ok: true, text: () => Promise.resolve("") });
+    },
+    browser: {
+      runtime: {
+        getURL: (path) => path,
+        connectNative: () => ({
+          postMessage: () => {},
+          onMessage: { addListener: (listener) => { nativeMessageListener = listener; } },
+          onDisconnect: { addListener: () => {} },
+        }),
+        onMessage: { addListener: (listener) => runtimeMessageListeners.push(listener) },
+      },
+      tabs: { sendMessage: () => Promise.resolve(), onRemoved: { addListener: () => {} } },
+      contentScripts: { register: async () => ({ unregister: async () => {} }) },
+      webNavigation: { onCommitted: { addListener: () => {} } },
+      webRequest: {
+        onBeforeRequest: { addListener: (listener) => { beforeRequestListener = listener; } },
+        onBeforeSendHeaders: { addListener: () => {} },
+        onHeadersReceived: { addListener: () => {} },
+        onCompleted: { addListener: (listener) => { completedListener = listener; } },
+        onErrorOccurred: { addListener: (listener) => { errorOccurredListener = listener; } },
+      },
+    },
+  });
+  vm.runInContext(
+    fs.readFileSync(
+      new URL("../app/src/gecko/assets/candy_privacy/background.js", import.meta.url),
+      "utf8",
+    ),
+    backgroundContext,
+  );
+  const sendRuntimeMessage = async (message, sender) => {
+    for (const listener of runtimeMessageListeners) {
+      const result = listener(message, sender);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  };
+  nativeMessageListener({
+    type: "policy",
+    protocolVersion: 2,
+    token: "tok",
+    revision: 1,
+    privacySignalRevision: 1,
+    animationPolicyRevision: 1,
+    animationsEnabled: true,
+    navigationGeneration: 1,
+    hideConsent: true,
+    blockAds: false,
+    pageHost: "news.example",
+    pausedHosts: [],
+  });
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  // First attempt fails during policy warmup and resets cookieRulesPromise; next policy retries and succeeds.
+  assert.equal(fetchAttempt, 1);
+  nativeMessageListener({
+    type: "policy",
+    protocolVersion: 2,
+    token: "tok",
+    revision: 2,
+    privacySignalRevision: 1,
+    animationPolicyRevision: 1,
+    animationsEnabled: true,
+    navigationGeneration: 1,
+    hideConsent: true,
+    blockAds: false,
+    pageHost: "news.example",
+    pausedHosts: [],
+  });
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  await sendRuntimeMessage({ type: "bind", token: "tok" }, { tab: { id: 1 } });
+  const recovered = await sendRuntimeMessage(
+    { type: "cosmetics", url: "https://news.example/" },
+    { tab: { id: 1 }, url: "https://news.example/" },
+  );
+  assert.equal(fetchAttempt, 2);
+  assert.deepEqual(Array.from(recovered.selectors), [".cookie"]);
+
+  // mainFrameRequestsById cleans up on onCompleted / onErrorOccurred and caps at 512.
+  beforeRequestListener({ tabId: 1, type: "main_frame", requestId: "req-ok", url: "https://news.example/1" });
+  completedListener({ tabId: 1, type: "main_frame", requestId: "req-ok" });
+  beforeRequestListener({ tabId: 1, type: "main_frame", requestId: "req-err", url: "https://news.example/2" });
+  errorOccurredListener({ tabId: 1, type: "main_frame", requestId: "req-err" });
+  for (let i = 0; i < 600; i++) {
+    beforeRequestListener({ tabId: 1, type: "main_frame", requestId: `req-${i}`, url: `https://news.example/${i}` });
+  }
+  const mapSize = vm.runInContext("mainFrameRequestsById.size", backgroundContext);
+  assert.ok(mapSize <= 512, `expected mainFrameRequestsById.size <= 512, got ${mapSize}`);
+});

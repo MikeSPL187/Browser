@@ -61,7 +61,11 @@ internal class RequestBlocker(
         return shouldBlockHosts(requestHost, pageHost)
     }
 
-    fun shouldBlockHosts(requestHost: String?, pageHost: String?): Boolean {
+    fun shouldBlockHosts(
+        requestHost: String?,
+        pageHost: String?,
+        strictBlocking: Boolean = false,
+    ): Boolean {
         val normalizedRequestHost = requestHost?.lowercase()?.trim('.')
             ?.takeIf { it.isHostRule() } ?: return false
         val normalizedPageHost = pageHost?.lowercase()?.trim('.')?.takeIf { it.isHostRule() }
@@ -72,8 +76,8 @@ internal class RequestBlocker(
         if (normalizedPageHost != null &&
             isSameHostOrSubdomain(normalizedRequestHost, normalizedPageHost)
         ) return false
-        if (isAllowedByFilterException(normalizedRequestHost, normalizedPageHost)) return false
-        if (isAllowedByFirstPartyFamily(normalizedRequestHost, normalizedPageHost)) return false
+        if (!strictBlocking && isAllowedByFilterException(normalizedRequestHost, normalizedPageHost)) return false
+        if (!strictBlocking && isAllowedByFirstPartyFamily(normalizedRequestHost, normalizedPageHost)) return false
         if (isBlockedByFilterPair(normalizedRequestHost, normalizedPageHost)) return true
 
         var candidate = normalizedRequestHost

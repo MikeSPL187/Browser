@@ -273,6 +273,9 @@ function ensureCookieRules() {
     cookieRulesPromise = loadCookieRules().then((rules) => {
       cookieRules = rules;
       return rules;
+    }, (error) => {
+      cookieRulesPromise = null;
+      throw error;
     });
   }
   return cookieRulesPromise;
@@ -706,19 +709,30 @@ browser.webNavigation?.onCommitted?.addListener((details) => {
   }
 });
 
+const MAX_TRACKED_REQUESTS = 512;
+
+function trackMainFrameRequest(requestId, entry) {
+  if (typeof requestId !== "string") return;
+  if (mainFrameRequestsById.has(requestId)) mainFrameRequestsById.delete(requestId);
+  while (mainFrameRequestsById.size >= MAX_TRACKED_REQUESTS) {
+    const oldestKey = mainFrameRequestsById.keys().next().value;
+    if (oldestKey === undefined) break;
+    mainFrameRequestsById.delete(oldestKey);
+  }
+  mainFrameRequestsById.set(requestId, entry);
+}
+
 browser.webRequest.onBeforeRequest.addListener((details) => {
   if (!Number.isInteger(details?.tabId) || details.tabId < 0) return {};
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (details.type === "main_frame") {
     if (policy) {
-      if (typeof details.requestId === "string") {
-        mainFrameRequestsById.set(details.requestId, {
-          token,
-          revision: policy.revision,
-          navigationGeneration: policy.navigationGeneration,
-        });
-      }
+      trackMainFrameRequest(details.requestId, {
+        token,
+        revision: policy.revision,
+        navigationGeneration: policy.navigationGeneration,
+      });
       scheduleContentPolicy(details.tabId);
     }
     return {};
@@ -793,6 +807,10 @@ browser.webRequest.onHeadersReceived.addListener((details) => {
     ...(cloudflareChallenge ? { cloudflareChallenge: true } : {}),
   });
 }, { urls: ["http://*/*", "https://*/*"] }, ["responseHeaders"]);
+
+browser.webRequest.onCompleted?.addListener((details) => {
+  if (details.type === "main_frame") mainFrameRequestsById.delete(details.requestId);
+}, { urls: ["http://*/*", "https://*/*"] });
 
 browser.webRequest.onErrorOccurred.addListener((details) => {
   if (details.type === "main_frame") mainFrameRequestsById.delete(details.requestId);

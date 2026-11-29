@@ -84,6 +84,32 @@ class PopunderNavigationRulesTest {
         )
     }
 
+    @Test
+    fun `registerPending tracks opener popup pair and removes on timeout`() {
+        val map = mutableMapOf<String, PendingPopunderNavigation>()
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        var trimmed = 0
+
+        val registered = PopunderNavigationRules.registerPending(
+            pendingByOpener = map,
+            openerTabId = "opener",
+            popupTabId = "child",
+            originalOpenerUrl = "https://movies.example/watch",
+            createdAtMillis = 1_000L,
+            sitePaused = false,
+            scheduleExpiry = { delay, action -> scheduled += delay to action },
+            onExpired = { trimmed += 1 },
+        )
+
+        assertEquals(registered, map["opener"])
+        assertEquals(1, scheduled.size)
+        assertEquals(PopunderNavigationRules.WINDOW_MILLIS, scheduled.single().first)
+
+        scheduled.single().second.invoke()
+        assertEquals(null, map["opener"])
+        assertEquals(1, trimmed)
+    }
+
     private fun decide(
         value: PendingPopunderNavigation,
         nowMillis: Long = 2_000L,

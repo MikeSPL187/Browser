@@ -8,6 +8,7 @@ internal data class BundledBlockingSnapshot(
     val requestBlocker: RequestBlocker,
     val advancedRules: AdvancedFilterRules,
     val proceduralRules: ProceduralCosmeticRules,
+    val exemptSites: ExemptSites = ExemptSites.None,
 )
 
 internal class BundledBlockingSnapshotProvider private constructor(context: Context) {
@@ -56,17 +57,26 @@ internal class BundledBlockingSnapshotProvider private constructor(context: Cont
             ProceduralCosmeticRules.parse(readAssetOrEmpty(PROCEDURAL_ASSET))
         }.getOrDefault(ProceduralCosmeticRules.Empty)
     }
+    private val exemptSitesFuture = CompletableFuture.supplyAsync {
+        runCatching {
+            ExemptSites.parse(readAssetOrEmpty(EXEMPT_SITES_ASSET))
+        }.getOrDefault(ExemptSites.None)
+    }
     @Volatile
     private var readySnapshot: BundledBlockingSnapshot? = null
     private val snapshotFuture = advancedRulesFuture
         .thenCombine(proceduralRulesFuture) { advancedRules, proceduralRules ->
             advancedRules to proceduralRules
         }
-        .thenCombine(requestBlockerFuture) { (advancedRules, proceduralRules), requestBlocker ->
+        .thenCombine(exemptSitesFuture) { (advancedRules, proceduralRules), exemptSites ->
+            Triple(advancedRules, proceduralRules, exemptSites)
+        }
+        .thenCombine(requestBlockerFuture) { (advancedRules, proceduralRules, exemptSites), requestBlocker ->
             BundledBlockingSnapshot(
                 requestBlocker = requestBlocker,
                 advancedRules = advancedRules,
                 proceduralRules = proceduralRules,
+                exemptSites = exemptSites,
             )
         }
         .exceptionally { EMPTY_SNAPSHOT }
@@ -103,10 +113,12 @@ internal class BundledBlockingSnapshotProvider private constructor(context: Cont
     companion object {
         private const val ADVANCED_ASSET = "uassets_advanced_filters.txt"
         private const val PROCEDURAL_ASSET = "uassets_procedural_cosmetic_rules.txt"
+        private const val EXEMPT_SITES_ASSET = "financial_sites.txt"
         private val EMPTY_SNAPSHOT = BundledBlockingSnapshot(
             requestBlocker = RequestBlocker(emptySequence()),
             advancedRules = AdvancedFilterRules.Empty,
             proceduralRules = ProceduralCosmeticRules.Empty,
+            exemptSites = ExemptSites.None,
         )
 
         @Volatile

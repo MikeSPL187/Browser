@@ -97,6 +97,18 @@ internal data class GeckoPrivacyPolicy(
     /** The page site's hidden distracting items (v5 V20), as selectors `hide_distractions.js` hides. */
     val hiddenDistractions: List<String> = emptyList(),
 ) {
+    fun isPausedFor(hostOrUrl: String?): Boolean {
+        if (pausedHosts.isEmpty() || hostOrUrl.isNullOrBlank()) return false
+        val host = dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.webHost(hostOrUrl)
+            ?: dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.canonicalHost(hostOrUrl)
+            ?: return false
+        return pausedHosts.any { paused ->
+            val normalized = dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.canonicalHost(paused)
+                ?: return@any false
+            host == normalized || host.endsWith(".$normalized")
+        }
+    }
+
     companion object {
         val Disabled = GeckoPrivacyPolicy(
             pageHost = null,

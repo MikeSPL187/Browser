@@ -7,6 +7,8 @@
   const HEADER = "candy-network-filter:2";
   const TOKEN_RUN = /[a-z0-9%]+/g;
   const SEPARATOR = "(?:[^a-z0-9_.%-]|$)";
+  const MAX_FILTER_URL_LENGTH = 8192;
+  const MAX_WILDCARDS = 8;
   // Shared by the 12 000 filters without page conditions instead of two empty arrays each.
   const NO_PAGES = Object.freeze([]);
 
@@ -37,6 +39,10 @@
     // An unanchored edge that is only `*` matches anyway: no `.*` to scan.
     if (!prefix) body = body.replace(/^\*+/, "");
     if (!suffix) body = body.replace(/\*+$/, "");
+    let wildcardCount = 0;
+    for (let index = 0; index < body.length; index++) {
+      if (body[index] === "*" && ++wildcardCount > MAX_WILDCARDS) return null;
+    }
     const source = Array.from(body, (character) => {
       if (character === "*") return ".*";
       if (character === "^") return SEPARATOR;
@@ -96,14 +102,15 @@
         const thirdParty = registrableDomain(requestHost) !== registrableDomain(pageHost);
         if (filter.party === "3" ? !thirdParty : thirdParty) return false;
       }
-      if (filter.regExp === null) filter.regExp = patternToRegExp(filter.pattern);
+      if (filter.regExp === null) filter.regExp = patternToRegExp(filter.pattern) || false;
+      if (!filter.regExp) return false;
       return filter.regExp.test(url);
     }
 
     // "A" when an exception matches, "B" when only a block does, null otherwise; `strict` skips the
     // lists' exceptions like the rest of the Strict level.
     return function decide(rawUrl, type, requestHost, pageHost, { strict = false } = {}) {
-      const url = String(rawUrl).toLowerCase();
+      const url = String(rawUrl).slice(0, MAX_FILTER_URL_LENGTH).toLowerCase();
       const seen = new Set();
       let blocked = false;
       const visit = (bucket) => {

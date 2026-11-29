@@ -9774,28 +9774,17 @@ class BrowserController(
         val openerUrl = pageUrls[openerTabId] ?: opener.url
         val sitePaused = isSiteProtectionPaused(openerTabId, openerUrl)
         if (isAlwaysBlockPopupsEnabled(opener, openerUrl)) return false
-        val popupTabId = createBackgroundTab(
-            initialUrl = BLANK_URL,
-            openerTabId = openerTabId,
-            isIncognito = opener.isIncognito,
-            transientPopup = true,
-        ) ?: return false
+        val popupTabId = createBackgroundTab(BLANK_URL, openerTabId, opener.isIncognito, transientPopup = true) ?: return false
         if (!browserEngineSessionFactory.prepareSession(popupTabId, preparedSession)) {
             closeTab(popupTabId)
             return false
         }
-        if (isFederatedLoginCompatibilityEnabled(opener, openerUrl)) {
-            federatedLoginCompatibilityTabIds += popupTabId
-        }
-        val pending = PendingPopupNavigation(
-            openerTabId = openerTabId,
-            openerUrl = openerUrl,
-            profileId = opener.profileId,
-            isIncognito = opener.isIncognito,
-            sitePaused = sitePaused,
-            hadUserGesture = true,
-        )
+        if (isFederatedLoginCompatibilityEnabled(opener, openerUrl)) federatedLoginCompatibilityTabIds += popupTabId
+        val pending = PendingPopupNavigation(openerTabId, openerUrl, opener.profileId, opener.isIncognito, sitePaused, hadUserGesture = true)
         pendingPopupNavigations[popupTabId] = pending
+        if (geckoBlocksPopups(openerTabId, openerUrl)) {
+            PopunderNavigationRules.registerPending(pendingPopunderNavigations, openerTabId, popupTabId, openerUrl, SystemClock.elapsedRealtime(), sitePaused, { d, a -> mainHandler.postDelayed(a, d) }, ::scheduleResidentSessionTrim)
+        }
         browserEngineSessionFor(popupTabId)
         mainHandler.postDelayed({
             if (pendingPopupNavigations[popupTabId] === pending) {

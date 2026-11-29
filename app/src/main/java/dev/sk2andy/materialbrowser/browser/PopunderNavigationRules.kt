@@ -2,7 +2,7 @@ package dev.sk2andy.materialbrowser.browser
 
 import dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer
 import dev.sk2andy.materialbrowser.blocking.CandyPublicSuffixRules
-import java.net.URI
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 
 internal data class PendingPopunderNavigation(
     val openerTabId: String,
@@ -18,6 +18,33 @@ internal enum class PopunderNavigationDecision { KeepPending, Allow, Block }
 
 internal object PopunderNavigationRules {
     const val WINDOW_MILLIS = 5_000L
+
+    fun registerPending(
+        pendingByOpener: MutableMap<String, PendingPopunderNavigation>,
+        openerTabId: String,
+        popupTabId: String,
+        originalOpenerUrl: String,
+        createdAtMillis: Long,
+        sitePaused: Boolean,
+        scheduleExpiry: (delayMillis: Long, action: () -> Unit) -> Unit,
+        onExpired: () -> Unit,
+    ): PendingPopunderNavigation {
+        val pending = PendingPopunderNavigation(
+            openerTabId = openerTabId,
+            popupTabId = popupTabId,
+            originalOpenerUrl = originalOpenerUrl,
+            createdAtMillis = createdAtMillis,
+            sitePaused = sitePaused,
+        )
+        pendingByOpener[openerTabId] = pending
+        scheduleExpiry(WINDOW_MILLIS) {
+            if (pendingByOpener[openerTabId]?.popupTabId == popupTabId) {
+                pendingByOpener.remove(openerTabId)
+                onExpired()
+            }
+        }
+        return pending
+    }
 
     fun withChildUrl(
         pending: PendingPopunderNavigation,
@@ -60,9 +87,6 @@ internal object PopunderNavigationRules {
         return originalSite != targetSite
     }
 
-    private fun webHost(value: String): String? {
-        val uri = runCatching { URI(value) }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
-        return CandyHostCanonicalizer.canonicalHost(uri.host)
-    }
+    private fun webHost(value: String): String? =
+        BrowserUriPolicy.parseHttpParts(value)?.asciiHost?.let(CandyHostCanonicalizer::canonicalHost)
 }

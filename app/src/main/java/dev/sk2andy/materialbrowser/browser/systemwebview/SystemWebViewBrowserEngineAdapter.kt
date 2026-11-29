@@ -1132,7 +1132,8 @@ private class SystemWebViewBrowserEngineSession(
                 lastMainFrameHttpResponse = null
                 return null
             }
-            val candyDecision = if (policy.blockAdsAndTrackers) {
+            val sitePaused = policy.isPausedFor(currentPageUrl ?: policy.pageHost)
+            val candyDecision = if (policy.blockAdsAndTrackers && !sitePaused) {
                 requestState.candyMatcher.decide(
                     requestUrl = url,
                     pageUrl = currentPageUrl,
@@ -1149,12 +1150,15 @@ private class SystemWebViewBrowserEngineSession(
                     isForMainFrame = false,
                     cookieBannerRemovalEnabled = policy.hideCookieConsent &&
                         !policy.cookieBannerRemovalDisabled,
-                    sitePaused = false,
+                    sitePaused = sitePaused,
                     requestHost = request.url.host,
-                ) || (
-                    policy.blockAdsAndTrackers &&
-                        contentBlocker.shouldBlock(url, currentPageUrl)
-                    )
+                ) || contentBlocker.shouldBlock(
+                    requestUrl = url,
+                    pageUrl = currentPageUrl,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
+                    strictBlocking = policy.strictBlocking,
+                )
             }
             if (!blocked) return null
             privacyEventSink.onEvent(
@@ -1373,7 +1377,14 @@ private class SystemWebViewBrowserEngineSession(
                 ): Boolean {
                     if (!popupHandled.compareAndSet(false, true)) return true
                     val targetUrl = request.url.toString()
-                    if (!contentBlocker.shouldBlockPopup(targetUrl, currentPageUrl)) {
+                    val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
+                    if (!contentBlocker.shouldBlockPopup(
+                            targetUrl = targetUrl,
+                            openerUrl = currentPageUrl,
+                            sitePaused = sitePaused,
+                            blockerEnabled = privacyPolicy.blockAdsAndTrackers,
+                        )
+                    ) {
                         if (SystemWebViewBlobDownloadRules.isPopupBlobDownload(
                                 blobUrl = targetUrl,
                                 pageUrl = webView.url.orEmpty(),
@@ -1410,10 +1421,16 @@ private class SystemWebViewBrowserEngineSession(
                 }
             }
             popup.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
                 if (
                     popupHandled.compareAndSet(false, true) &&
                     isUserGesture &&
-                    !contentBlocker.shouldBlockPopup(url, currentPageUrl)
+                    !contentBlocker.shouldBlockPopup(
+                        targetUrl = url,
+                        openerUrl = currentPageUrl,
+                        sitePaused = sitePaused,
+                        blockerEnabled = privacyPolicy.blockAdsAndTrackers,
+                    )
                 ) {
                     dispatchDownloadResponse(url, contentDisposition, mimeType)
                 }
@@ -1644,8 +1661,13 @@ private class SystemWebViewBrowserEngineSession(
         }
         proceduralCosmeticScriptHandler?.remove()
         proceduralCosmeticScriptHandler = null
-        if (policy.blockAdsAndTrackers) {
-            val proceduralScript = contentBlocker.adProceduralDocumentStartScript(url)
+        val sitePaused = policy.isPausedFor(url ?: policy.pageHost)
+        if (policy.blockAdsAndTrackers && !sitePaused) {
+            val proceduralScript = contentBlocker.adProceduralDocumentStartScript(
+                pageUrl = url,
+                sitePaused = sitePaused,
+                blockerEnabled = policy.blockAdsAndTrackers,
+            )
             val isolatedWorld = isolatedCosmeticWorld()
             if (proceduralScript.isNotBlank() && isolatedWorld != null) {
                 proceduralCosmeticScriptHandler = runCatching {
@@ -1662,9 +1684,15 @@ private class SystemWebViewBrowserEngineSession(
                 contentBlocker.adCosmeticDocumentStartScript(
                     pageUrl = url,
                     pausedHosts = policy.pausedHosts,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
                 ),
                 proceduralScript.takeIf { isolatedWorld == null },
-                contentBlocker.windowOpenDefuserScript(url),
+                contentBlocker.windowOpenDefuserScript(
+                    pageUrl = url,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
+                ),
                 candyCosmeticScript(url),
             ).filter(String::isNotBlank).joinToString("\n")
             if (script.isNotBlank()) webView.evaluateJavascript(script, null)
