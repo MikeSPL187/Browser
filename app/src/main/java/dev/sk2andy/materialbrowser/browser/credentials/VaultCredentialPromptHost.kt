@@ -20,7 +20,9 @@ import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginHint
 import dev.sk2andy.materialbrowser.ui.passwords.PasswordsRules
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -76,6 +78,47 @@ internal object VaultPromptRules {
 }
 
 /**
+ * Pure lifecycle coordinator for vault unlock and close races (VOLA-023), testable without Android.
+ * Ensures:
+ * - [unlock] runs on [ioDispatcher] inside [NonCancellable],
+ * - if [isClosed] became true while unlocking, [lockOnClosed] runs immediately so the vault never
+ *   stays open after the host closes,
+ * - [onOpened] / [onFailed] is delivered at most once, even under coroutine cancellation.
+ */
+internal object VaultUnlockCoordinator {
+    suspend fun executeUnlock(
+        isClosed: () -> Boolean,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        unlock: () -> VaultOpenResult,
+        lockOnClosed: () -> Unit,
+        touchSession: () -> Unit,
+        finished: AtomicBoolean,
+        onOpened: () -> Unit,
+        onFailed: (VaultOpenResult?) -> Unit,
+    ) {
+        var outcome: VaultOpenResult? = null
+        try {
+            outcome = withContext(NonCancellable + ioDispatcher) {
+                val result = unlock()
+                if (result == VaultOpenResult.Opened && isClosed()) {
+                    lockOnClosed()
+                }
+                result
+            }
+        } finally {
+            if (finished.compareAndSet(false, true)) {
+                if (outcome == VaultOpenResult.Opened && !isClosed()) {
+                    touchSession()
+                    onOpened()
+                } else {
+                    onFailed(outcome)
+                }
+            }
+        }
+    }
+}
+
+/**
  * Logins from Vola's own vault, shown in Vola's own sheets. Until the vault is set up on this phone
  * every request goes to [fallback], the system Credential Manager, so nothing changes for people
  * who never turned Passwords on. Identity (FedCM) prompts always go to [fallback].
@@ -95,6 +138,9 @@ internal class VaultCredentialPromptHost(
 ) : CredentialPromptHost {
     private val windowId = System.identityHashCode(activity)
     private var pendingRequestId: Long? = null
+    private var activeBiometricPrompt: BiometricPrompt? = null
+    private val pendingClosers = LinkedHashSet<() -> Unit>()
+    @Volatile
     private var closed = false
 
     override fun saveLogin(prompt: CredentialLoginSavePrompt, onComplete: (Boolean) -> Unit) {
@@ -113,29 +159,40 @@ internal class VaultCredentialPromptHost(
             onComplete(true)
             return
         }
-        val question = VaultPromptRules.saveQuestion(
-            hints = vault.loginHints(),
-            openLogins = vault.loginsFor(origin).takeIf { CredentialVaultSession.isOpen(vault) },
-            origin = origin,
-            login = prompt.login,
-        )
-        if (question == VaultPromptRules.SaveQuestion.None) {
-            onComplete(false)
-            return
-        }
-        val done = once(onComplete)
-        val request = VaultLoginRequest.Save(
-            id = VaultLoginPrompts.nextRequestId(),
-            windowId = windowId,
-            site = VaultPromptRules.displaySite(origin),
-            username = prompt.login.username,
-            update = question == VaultPromptRules.SaveQuestion.Update,
-        )
-        show(request) { answer ->
-            if (answer == VaultLoginAnswer.Save) {
-                openVault(onOpened = { done(true) }, onFailed = { done(false) })
-            } else {
-                done(false)
+        val done = registerCompletion(onComplete, false)
+        activity.lifecycleScope.launch {
+            var dispatched = false
+            try {
+                val (hints, openLogins) = withContext(Dispatchers.IO) {
+                    val loadedHints = vault.loginHints()
+                    val loadedOpen = vault.loginsFor(origin).takeIf { CredentialVaultSession.isOpen(vault) }
+                    loadedHints to loadedOpen
+                }
+                if (closed) return@launch
+                val question = VaultPromptRules.saveQuestion(
+                    hints = hints,
+                    openLogins = openLogins,
+                    origin = origin,
+                    login = prompt.login,
+                )
+                if (question == VaultPromptRules.SaveQuestion.None) return@launch
+                val request = VaultLoginRequest.Save(
+                    id = VaultLoginPrompts.nextRequestId(),
+                    windowId = windowId,
+                    site = VaultPromptRules.displaySite(origin),
+                    username = prompt.login.username,
+                    update = question == VaultPromptRules.SaveQuestion.Update,
+                )
+                dispatched = true
+                show(request) { answer ->
+                    if (answer == VaultLoginAnswer.Save) {
+                        openVault(onOpened = { done(true) }, onFailed = { done(false) })
+                    } else {
+                        done(false)
+                    }
+                }
+            } finally {
+                if (!dispatched) done(false)
             }
         }
     }
@@ -146,26 +203,37 @@ internal class VaultCredentialPromptHost(
             return
         }
         val origin = CredentialPromptRules.canonicalHttpsOrigin(prompt.identity.origin)
-        val accounts = origin?.let { VaultPromptRules.accounts(vault.loginHints(), it, prompt.allowedUserIds) }
-        if (closed || origin == null || accounts.isNullOrEmpty()) {
+        if (closed || origin == null) {
             onComplete(null)
             return
         }
-        val done = once(onComplete)
-        val request = VaultLoginRequest.Select(
-            id = VaultLoginPrompts.nextRequestId(),
-            windowId = windowId,
-            site = VaultPromptRules.displaySite(origin),
-            accounts = accounts,
-        )
-        show(request) { answer ->
-            if (answer is VaultLoginAnswer.Pick) {
-                openVault(
-                    onOpened = { done(fill(origin, answer.username)) },
-                    onFailed = { done(null) },
+        val done = registerCompletion(onComplete, null)
+        activity.lifecycleScope.launch {
+            var dispatched = false
+            try {
+                val hints = withContext(Dispatchers.IO) { vault.loginHints() }
+                if (closed) return@launch
+                val accounts = VaultPromptRules.accounts(hints, origin, prompt.allowedUserIds)
+                if (accounts.isEmpty()) return@launch
+                val request = VaultLoginRequest.Select(
+                    id = VaultLoginPrompts.nextRequestId(),
+                    windowId = windowId,
+                    site = VaultPromptRules.displaySite(origin),
+                    accounts = accounts,
                 )
-            } else {
-                done(null)
+                dispatched = true
+                show(request) { answer ->
+                    if (answer is VaultLoginAnswer.Pick) {
+                        openVault(
+                            onOpened = { done(fill(origin, answer.username)) },
+                            onFailed = { done(null) },
+                        )
+                    } else {
+                        done(null)
+                    }
+                }
+            } finally {
+                if (!dispatched) done(null)
             }
         }
     }
@@ -182,7 +250,7 @@ internal class VaultCredentialPromptHost(
             return
         }
         val canSave = vault.exists
-        val done = once(onComplete)
+        val done = registerCompletion(onComplete, null)
         val request = VaultLoginRequest.Generate(
             id = VaultLoginPrompts.nextRequestId(),
             windowId = windowId,
@@ -241,8 +309,14 @@ internal class VaultCredentialPromptHost(
     override fun close() {
         if (closed) return
         closed = true
+        activeBiometricPrompt?.let { prompt -> runCatching { prompt.cancelAuthentication() } }
+        activeBiometricPrompt = null
         pendingRequestId?.let { id -> VaultLoginPrompts.answer(id, VaultLoginAnswer.Dismiss) }
         pendingRequestId = null
+        val closers = synchronized(pendingClosers) {
+            pendingClosers.toList().also { pendingClosers.clear() }
+        }
+        closers.forEach { it() }
         fallback?.close()
     }
 
@@ -286,25 +360,35 @@ internal class VaultCredentialPromptHost(
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    activeBiometricPrompt = null
                     activity.lifecycleScope.launch {
-                        val outcome = withContext(Dispatchers.IO) { vault.unlock(KeystoreVaultKeyWrapper()) }
-                        if (!finished.compareAndSet(false, true)) return@launch
-                        if (outcome == VaultOpenResult.Opened && !closed) {
-                            CredentialVaultSession.touch(vault)
-                            onOpened()
-                        } else {
-                            // The Passwords screen says the same; here the sheet is gone, so a toast says it.
-                            when (outcome) {
-                                VaultOpenResult.Opened, VaultOpenResult.Superseded -> Unit
-                                VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
-                                else -> tell(R.string.passwords_failed)
-                            }
-                            onFailed()
-                        }
+                        VaultUnlockCoordinator.executeUnlock(
+                            isClosed = { closed },
+                            unlock = { vault.unlock(KeystoreVaultKeyWrapper()) },
+                            lockOnClosed = {
+                                CredentialVaultSession.lockNow()
+                                vault.lock()
+                            },
+                            touchSession = { CredentialVaultSession.touch(vault) },
+                            finished = finished,
+                            onOpened = onOpened,
+                            onFailed = { outcome ->
+                                if (outcome != null && !closed) {
+                                    // The Passwords screen says the same; here the sheet is gone, so a toast says it.
+                                    when (outcome) {
+                                        VaultOpenResult.Opened, VaultOpenResult.Superseded -> Unit
+                                        VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
+                                        else -> tell(R.string.passwords_failed)
+                                    }
+                                }
+                                onFailed()
+                            },
+                        )
                     }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    activeBiometricPrompt = null
                     if (!finished.compareAndSet(false, true)) return
                     // A lockout closes the prompt at once: say why the sign-in did nothing.
                     PasswordsRules.authenticationError(errorCode)?.let(::tell)
@@ -312,6 +396,8 @@ internal class VaultCredentialPromptHost(
                 }
             },
         )
+        activeBiometricPrompt?.let { previous -> runCatching { previous.cancelAuthentication() } }
+        activeBiometricPrompt = prompt
         runCatching {
             prompt.authenticate(
                 BiometricPrompt.PromptInfo.Builder()
@@ -320,7 +406,10 @@ internal class VaultCredentialPromptHost(
                     .setAllowedAuthenticators(authenticators)
                     .build(),
             )
-        }.onFailure { if (finished.compareAndSet(false, true)) onFailed() }
+        }.onFailure {
+            if (activeBiometricPrompt === prompt) activeBiometricPrompt = null
+            if (finished.compareAndSet(false, true)) onFailed()
+        }
     }
 
     /** Why picking an account or saving did nothing: without it the page would just stay empty. */
@@ -328,9 +417,17 @@ internal class VaultCredentialPromptHost(
         if (!closed) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
 
-    private fun <T> once(onComplete: (T) -> Unit): (T) -> Unit {
+    private fun <T> registerCompletion(onComplete: (T) -> Unit, fallbackValue: T): (T) -> Unit {
         val completed = AtomicBoolean(false)
-        return { value -> if (completed.compareAndSet(false, true)) onComplete(value) }
+        lateinit var closer: () -> Unit
+        val deliver: (T) -> Unit = { value ->
+            synchronized(pendingClosers) { pendingClosers.remove(closer) }
+            if (completed.compareAndSet(false, true)) onComplete(value)
+        }
+        closer = { deliver(fallbackValue) }
+        synchronized(pendingClosers) { pendingClosers.add(closer) }
+        if (closed) closer()
+        return deliver
     }
 
     companion object {

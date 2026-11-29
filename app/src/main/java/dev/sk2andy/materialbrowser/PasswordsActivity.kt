@@ -622,21 +622,23 @@ class PasswordsActivity : FragmentActivity() {
     /** After the phrase opened the vault, a fresh device key replaces the lost one. */
     private fun rebindDevice() {
         if (!canAuthenticate()) return
+        val state = model
+        val vaultRef = vault
         authenticate {
-            lifecycleScope.launch {
+            state.viewModelScope.launch {
                 val device = KeystoreVaultKeyWrapper()
                 val result = withContext(Dispatchers.IO) {
                     device.deleteKey()
-                    vault.replaceSlot(device)
+                    vaultRef.replaceSlot(device)
                 }
-                if (result == VaultOpenResult.Opened) model.deviceKeyLost = false
+                if (result == VaultOpenResult.Opened) state.deviceKeyLost = false
             }
         }
     }
 
     private fun opened() {
         CredentialVaultSession.touch(vault)
-        window.decorView.performV5Haptic(V5Haptic.Confirm)
+        if (!isDestroyed) runCatching { window.decorView.performV5Haptic(V5Haptic.Confirm) }
         model.message = null
         model.revision++
         val pending = model.pendingImport
@@ -761,29 +763,55 @@ class PasswordsActivity : FragmentActivity() {
     /** The user takes the file's passwords for the logins Vola kept its own for (E18-04). */
     private fun useFilePasswords(route: PasswordsRoute.ImportDone) = use {
         if (route.conflictState == PasswordImportConflictState.Replacing) return@use
-        model.route = route.copy(conflictState = PasswordImportConflictState.Replacing)
-        lifecycleScope.launch {
-            val now = System.currentTimeMillis()
-            val replaced = withContext(Dispatchers.IO) { vault.replacePasswords(route.report.conflicts, now) }
-            if (replaced) model.revision++
-            val current = model.route as? PasswordsRoute.ImportDone ?: return@launch
-            model.route = current.copy(
-                conflictState = if (replaced) PasswordImportConflictState.Replaced else PasswordImportConflictState.Failed,
-            )
+        val state = model
+        val vaultRef = vault
+        val conflicts = route.report.conflicts
+        state.route = route.copy(conflictState = PasswordImportConflictState.Replacing)
+        state.viewModelScope.launch {
+            var replaced = false
+            try {
+                val now = System.currentTimeMillis()
+                replaced = withContext(Dispatchers.IO) { vaultRef.replacePasswords(conflicts, now) }
+                if (replaced) state.revision++
+            } finally {
+                val current = state.route as? PasswordsRoute.ImportDone
+                if (current != null && current.conflictState == PasswordImportConflictState.Replacing) {
+                    state.route = current.copy(
+                        conflictState = if (replaced) {
+                            PasswordImportConflictState.Replaced
+                        } else {
+                            PasswordImportConflictState.Failed
+                        },
+                    )
+                }
+            }
         }
     }
 
     private fun deleteExport(route: PasswordsRoute.ImportDone) {
         if (route.fileState != PasswordImportFileState.Present) return
-        model.route = route.copy(fileState = PasswordImportFileState.Deleting)
-        lifecycleScope.launch {
-            val deleted = withContext(Dispatchers.IO) {
-                route.files.map { file -> PasswordImportFiles.delete(contentResolver, file) }.all { it }
+        val state = model
+        val resolver = applicationContext.contentResolver
+        val files = route.files
+        state.route = route.copy(fileState = PasswordImportFileState.Deleting)
+        state.viewModelScope.launch {
+            var deleted = false
+            try {
+                deleted = withContext(Dispatchers.IO) {
+                    files.map { file -> PasswordImportFiles.delete(resolver, file) }.all { it }
+                }
+            } finally {
+                val current = state.route as? PasswordsRoute.ImportDone
+                if (current != null && current.fileState == PasswordImportFileState.Deleting) {
+                    state.route = current.copy(
+                        fileState = if (deleted) {
+                            PasswordImportFileState.Deleted
+                        } else {
+                            PasswordImportFileState.DeleteFailed
+                        },
+                    )
+                }
             }
-            val current = model.route as? PasswordsRoute.ImportDone ?: return@launch
-            model.route = current.copy(
-                fileState = if (deleted) PasswordImportFileState.Deleted else PasswordImportFileState.DeleteFailed,
-            )
         }
     }
 
@@ -833,22 +861,24 @@ class PasswordsActivity : FragmentActivity() {
         }
         CredentialVaultSession.touch(vault)
         val logins = vault.allLogins()
+        val appContext = applicationContext
+        val resolver = appContext.contentResolver
         runBusy {
             val written = withContext(Dispatchers.IO) {
                 runCatching {
                     val csv = PasswordExportRules.csv(logins) { login -> PasswordsRules.displaySite(login.origin) }
-                    contentResolver.openOutputStream(target, "wt")?.use { output ->
+                    resolver.openOutputStream(target, "wt")?.use { output ->
                         output.write(csv.toByteArray(Charsets.UTF_8))
                         true
                     } ?: false
                 }.getOrDefault(false)
             }
             val text = if (written) {
-                resources.getQuantityString(R.plurals.passwords_exported, logins.size, logins.size)
+                appContext.resources.getQuantityString(R.plurals.passwords_exported, logins.size, logins.size)
             } else {
-                getString(R.string.passwords_export_failed)
+                appContext.getString(R.string.passwords_export_failed)
             }
-            Toast.makeText(this@PasswordsActivity, text, Toast.LENGTH_LONG).show()
+            Toast.makeText(appContext, text, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -866,12 +896,13 @@ class PasswordsActivity : FragmentActivity() {
     }
 
     private fun delete(id: String) = use {
+        val appContext = applicationContext
         runBusy {
             if (withContext(Dispatchers.IO) { vault.delete(id) }) {
                 model.revision++
                 model.route = PasswordsRoute.Logins
             } else {
-                Toast.makeText(this@PasswordsActivity, R.string.passwords_failed, Toast.LENGTH_SHORT).show()
+                Toast.makeText(appContext, R.string.passwords_failed, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -884,10 +915,11 @@ class PasswordsActivity : FragmentActivity() {
     }
 
     private fun writeTotp(id: String, totp: String?) = use {
+        val appContext = applicationContext
         runBusy {
             val now = System.currentTimeMillis()
             if (!withContext(Dispatchers.IO) { vault.setTotp(id, totp, now) }) {
-                Toast.makeText(this@PasswordsActivity, R.string.passwords_failed, Toast.LENGTH_SHORT).show()
+                Toast.makeText(appContext, R.string.passwords_failed, Toast.LENGTH_SHORT).show()
             }
             model.revision++
         }
@@ -938,13 +970,14 @@ class PasswordsActivity : FragmentActivity() {
     }
 
     private fun runBusy(block: suspend () -> Unit) {
-        if (model.busy) return
-        model.busy = true
-        lifecycleScope.launch {
+        val state = model
+        if (state.busy) return
+        state.busy = true
+        state.viewModelScope.launch {
             try {
                 block()
             } finally {
-                model.busy = false
+                state.busy = false
             }
         }
     }
