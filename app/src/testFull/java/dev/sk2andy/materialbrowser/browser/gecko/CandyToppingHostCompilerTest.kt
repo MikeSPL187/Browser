@@ -300,6 +300,31 @@ class CandyToppingHostCompilerTest {
         )
     }
 
+    @Test
+    fun `initialization gate recovers after reconnect while still ignoring late ready`() {
+        val gate = GeckoToppingInitializationGate()
+        val states = mutableListOf<GeckoToppingHostState>()
+        gate.setStateListener(states::add)
+
+        gate.complete(GeckoToppingHostState.Unavailable)
+        gate.complete(GeckoToppingHostState.Ready)
+        assertEquals(GeckoToppingHostState.Unavailable, gate.state)
+
+        assertTrue(gate.resetForReconnect())
+        assertEquals(GeckoToppingHostState.Initializing, gate.state)
+        gate.complete(GeckoToppingHostState.Ready)
+        assertEquals(GeckoToppingHostState.Ready, gate.state)
+        assertEquals(
+            listOf(
+                GeckoToppingHostState.Initializing,
+                GeckoToppingHostState.Unavailable,
+                GeckoToppingHostState.Initializing,
+                GeckoToppingHostState.Ready,
+            ),
+            states,
+        )
+    }
+
     private fun parse(
         id: String,
         metadata: String,

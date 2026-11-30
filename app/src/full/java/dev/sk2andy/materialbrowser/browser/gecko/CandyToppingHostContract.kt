@@ -245,6 +245,14 @@ internal class GeckoToppingInitializationGate {
         return true
     }
 
+    /** Reopens the gate only when the extension background page establishes a fresh port. */
+    fun resetForReconnect(): Boolean {
+        if (state != GeckoToppingHostState.Unavailable) return false
+        state = GeckoToppingHostState.Initializing
+        stateListener(state)
+        return true
+    }
+
     fun complete(nextState: GeckoToppingHostState) {
         require(nextState != GeckoToppingHostState.Initializing)
         // A failure is terminal. In particular, a late extension ACK must never revive a host

@@ -2,6 +2,8 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -10,6 +12,7 @@ class TabWebViewStateRepository private constructor(context: Context) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "tab-webview-state-io")
     }
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val revisionLock = Any()
     private val tabRevisions = mutableMapOf<String, Long>()
     private var epoch = 0L
@@ -17,6 +20,15 @@ class TabWebViewStateRepository private constructor(context: Context) {
     fun load(tabId: String): Bundle? = runCatching {
         executor.submit<Bundle?> { store.load(tabId) }.get()
     }.getOrNull()
+
+    fun loadAsync(tabId: String, onLoaded: (Bundle?) -> Unit) {
+        val expected = currentRevision(tabId)
+        executor.execute {
+            val loaded = if (isCurrent(tabId, expected)) store.load(tabId) else null
+            val stillCurrent = isCurrent(tabId, expected)
+            mainHandler.post { onLoaded(if (stillCurrent) loaded else null) }
+        }
+    }
 
     fun save(tabId: String, state: Bundle) {
         val revision = nextRevision(tabId)
@@ -48,6 +60,10 @@ class TabWebViewStateRepository private constructor(context: Context) {
         executor.submit {}.get()
         true
     }.getOrDefault(false)
+
+    private fun currentRevision(tabId: String): Pair<Long, Long> = synchronized(revisionLock) {
+        epoch to tabRevisions.getOrDefault(tabId, 0L)
+    }
 
     private fun nextRevision(tabId: String): Pair<Long, Long> = synchronized(revisionLock) {
         val revision = tabRevisions.getOrDefault(tabId, 0L) + 1L

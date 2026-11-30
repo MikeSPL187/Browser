@@ -173,6 +173,35 @@ class BrowserUriPolicyTest {
     }
 
     @Test
+    fun `committed main frame clears user grant so later script scheme launch is rejected`() {
+        val grant = requireNotNull(
+            ExternalNavigationGrantRules.start(
+                url = "https://evil.example/landing",
+                nowElapsedRealtime = 1_000L,
+            ),
+        )
+        assertTrue(
+            ExternalNavigationGrantRules.shouldClearForMainFrameCallback(
+                grant = grant,
+                callbackUrl = "https://evil.example/landing",
+                currentBrowserUrl = "https://evil.example/landing",
+                nowElapsedRealtime = 2_000L,
+            ),
+        )
+        listOf("intent", "tel").forEach { scheme ->
+            assertFalse(
+                ExternalNavigationPolicy.shouldAttemptExternalLaunch(
+                    scheme = scheme,
+                    isForMainFrame = true,
+                    hasGesture = false,
+                    isRedirect = false,
+                    hasUserNavigationGrant = false,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun `web redirect accepts recent user navigation grant only`() {
         assertTrue(
             ExternalNavigationPolicy.shouldAttemptExternalLaunch(

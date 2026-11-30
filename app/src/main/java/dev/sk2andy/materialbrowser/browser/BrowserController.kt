@@ -149,7 +149,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicyRules
-import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateRestoreDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshotRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingInteractionDelegate
@@ -252,7 +251,7 @@ import dev.sk2andy.materialbrowser.data.TabPreviewCaptureRules
 import dev.sk2andy.materialbrowser.data.TabPreviewQuality
 import dev.sk2andy.materialbrowser.data.TabRetentionRules
 import dev.sk2andy.materialbrowser.data.TabOverviewMode
-import dev.sk2andy.materialbrowser.data.GeckoSessionStateStore
+import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRefreshResult
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRepository
 import dev.sk2andy.materialbrowser.data.UserScriptRepository
@@ -970,6 +969,7 @@ class BrowserController(
     }
 
     private val browserEngineSessions = mutableMapOf<String, AndroidBrowserEngineSessionPort>()
+    private val crashedTabs = TabCrashState()
     private val pendingInitialBrowserEngineNavigations =
         mutableMapOf<String, PendingInitialBrowserEngineNavigation>()
     private val browserEngineMediaSessionIds = GeckoMediaSessionIdentityRegistry()
@@ -1457,7 +1457,7 @@ class BrowserController(
     private val favoriteFaviconRepository = FavoriteFaviconRepository.get(activity)
     private val favoriteFolderIconStore = FavoriteFolderIconStore(activity.applicationContext)
     private val candyTrailRepository = CandyTrailRepository.get(activity)
-    private val geckoSessionStateStore = GeckoSessionStateStore(activity.applicationContext)
+    private val geckoSessionStateStore = GeckoSessionStateRepository.get(activity.applicationContext)
     private val webViewStateRepository = TabWebViewStateRepository.get(activity)
     private val capsuleLibrary = SiteCapsuleLibrary(
         capsules = siteCapsules,
@@ -2447,6 +2447,7 @@ class BrowserController(
         } else {
             selectedTabId
         }
+        if (crashedTabs.isCrashed(tabId)) return null.also { detachBrowserEngineView(container) }
         val selectedSessionIsBeingReleased =
             browserEngineSessions[tabId] in geckoViewSessionsBeingReleased
         if (isGeckoViewBindingMutationInProgress || selectedSessionIsBeingReleased) {
@@ -3595,15 +3596,14 @@ class BrowserController(
                     }
                     BrowserEngineEventType.NavigationCommitted,
                     BrowserEngineEventType.NavigationFailed,
+                    BrowserEngineEventType.Crashed,
+                    BrowserEngineEventType.Closed,
                     -> {
                         binding?.isLoading = false
                         binding?.progress = 100
                         onProgressChanged(100)
                     }
-                    BrowserEngineEventType.StateChanged,
-                    BrowserEngineEventType.Crashed,
-                    BrowserEngineEventType.Closed,
-                    -> Unit
+                    BrowserEngineEventType.StateChanged -> Unit
                 }
             },
         )
@@ -3641,6 +3641,7 @@ class BrowserController(
         restoredAppHandoffExpirationElapsedRealtime: Long? = null,
     ): Boolean {
         val safeUrl = ExternalLinkPreviewRules.safeCurrentUrl(url) ?: return false
+        if (dangerousSites.check(safeUrl) != null) return false
         val nowElapsedRealtime = SystemClock.elapsedRealtime()
         val appHandoffExpiration = restoredAppHandoffExpirationElapsedRealtime
             ?.takeIf { expiration -> expiration >= nowElapsedRealtime }
@@ -3650,10 +3651,7 @@ class BrowserController(
                 null
             }
         val targetProfileId = ExternalLinkPreviewRules.targetProfileId(
-            profiles = localBrowserProfiles,
-            profilesEnabled = profilesEnabled,
-            requestedProfileId = null,
-            activeProfileId = activeProfileId,
+            localBrowserProfiles, profilesEnabled, requestedProfileId = null, activeProfileId, lockedProfileIds,
         ) ?: return false
         closeFindInPage()
         contentActions.dismiss()
@@ -3678,6 +3676,7 @@ class BrowserController(
         }
         val state = externalLinkPreviewState?.takeIf { it.sessionId == sessionId }
             ?: return false
+        if (state.targetProfileId in lockedProfileIds) return false
         createExternalLinkPreviewRuntime(state)
         return true
     }
@@ -3686,10 +3685,7 @@ class BrowserController(
         val current = externalLinkPreviewState?.takeIf { it.sessionId == sessionId }
             ?: return false
         val targetProfileId = ExternalLinkPreviewRules.targetProfileId(
-            profiles = localBrowserProfiles,
-            profilesEnabled = profilesEnabled,
-            requestedProfileId = profileId,
-            activeProfileId = activeProfileId,
+            localBrowserProfiles, profilesEnabled, requestedProfileId = profileId, activeProfileId, lockedProfileIds,
         ) ?: return false
         if (targetProfileId == current.targetProfileId) return false
         val safeUrl = ExternalLinkPreviewRules.safeCurrentUrl(current.currentUrl) ?: return false
@@ -3704,10 +3700,7 @@ class BrowserController(
             canGoBack = false,
             isContentReady = false,
         )
-        if (true) {
-            createExternalLinkPreviewRuntime(updatedState)
-        }
-        else externalLinkPreviewState = updatedState
+        createExternalLinkPreviewRuntime(updatedState)
         return true
     }
 
@@ -3722,19 +3715,17 @@ class BrowserController(
         val runtime = externalLinkPreviewRuntime
             ?.takeIf { it.sessionId == sessionId }
             ?: return false
-        runtime.geckoBinding.let { binding ->
-            if (externalLinkPreviewState?.canGoBack != true) return false
-            runtime.downloadGrant = null
-            externalNavigationGrants.remove(runtime.policyTab.id)
-            clearExternalLinkPreviewAppHandoff(sessionId)
-            binding.session.historyUrlAtOffset(-1)?.let { targetUrl ->
-                binding.session.setDesktopMode(isDesktopView(runtime.policyTab, targetUrl))
-            }
-            binding.session.execute(BrowserEngineCommands.stop())
-            binding.session.execute(BrowserEngineCommands.back())
-            return true
+        if (externalLinkPreviewState?.canGoBack != true) return false
+        val binding = runtime.geckoBinding
+        runtime.downloadGrant = null
+        externalNavigationGrants.remove(runtime.policyTab.id)
+        clearExternalLinkPreviewAppHandoff(sessionId)
+        binding.session.historyUrlAtOffset(-1)?.let { targetUrl ->
+            binding.session.setDesktopMode(isDesktopView(runtime.policyTab, targetUrl))
         }
-        return false
+        binding.session.execute(BrowserEngineCommands.stop())
+        binding.session.execute(BrowserEngineCommands.back())
+        return true
     }
 
     fun commitExternalLinkPreview(
@@ -4113,12 +4104,10 @@ class BrowserController(
             )
             BrowserEngineEventType.Crashed,
             BrowserEngineEventType.Closed,
-            -> state.copy(
-                progress = 100,
-                isLoading = false,
-                isContentReady = false,
-                canGoBack = false,
-            )
+            -> {
+                releaseExternalLinkPreviewRuntime(resumeSelectedTab = false, clearState = false)
+                state.copy(progress = 100, isLoading = false, isContentReady = false, canGoBack = false)
+            }
         }
         if (
             event.type == BrowserEngineEventType.NavigationCommitted ||
@@ -4126,7 +4115,7 @@ class BrowserController(
         ) {
             completeExternalNavigationRollback(runtime.policyTab.id)
         }
-        if (wasSafeAreaForced != isExternalLinkPreviewSafeAreaForced(runtime.binding.view)) {
+        if (externalLinkPreviewRuntime === runtime && wasSafeAreaForced != isExternalLinkPreviewSafeAreaForced(runtime.binding.view)) {
             dispatchCurrentWindowInsets(runtime.binding.view, tabId = null)
         }
     }
@@ -4137,12 +4126,12 @@ class BrowserController(
         session: AndroidBrowserEngineSessionPort,
         request: GeckoMainFrameNavigationRequest,
     ): GeckoNavigationRequestDecision {
-        val runtime = currentExternalLinkPreviewGeckoRuntime(
-            sessionId = sessionId,
-            generation = generation,
-            session = session,
-        ) ?: return GeckoNavigationRequestDecision.Deny
+        val runtime = currentExternalLinkPreviewGeckoRuntime(sessionId, generation, session)
+            ?: return GeckoNavigationRequestDecision.Deny
         val safeHttpUrl = ExternalLinkPreviewRules.safeCurrentUrl(request.url)
+        if (safeHttpUrl != null && dangerousSites.check(safeHttpUrl) != null) {
+            return GeckoNavigationRequestDecision.Deny
+        }
         if (safeHttpUrl != null && runtime.pendingInternalNavigationUrl == safeHttpUrl) {
             runtime.pendingInternalNavigationUrl = null
             return GeckoNavigationRequestDecision.Allow
@@ -4359,7 +4348,7 @@ class BrowserController(
         }
     }
 
-    private fun releaseExternalLinkPreviewRuntime(resumeSelectedTab: Boolean) {
+    private fun releaseExternalLinkPreviewRuntime(resumeSelectedTab: Boolean, clearState: Boolean = true) {
         val runtime = externalLinkPreviewRuntime
         if (
             pendingExternalAppPrompt?.source is ExternalAppHandoffSource.Preview &&
@@ -4370,7 +4359,7 @@ class BrowserController(
         }
         if (findInPage.engineSession === runtime?.geckoBinding?.session) closeFindInPage()
         externalLinkPreviewRuntime = null
-        externalLinkPreviewState = null
+        if (clearState) externalLinkPreviewState = null
         runtime?.policyTab?.id?.let { policyTabId ->
             externalNavigationGrants.remove(policyTabId)
             if (pendingExternalNavigationRollback?.tabId == policyTabId) {
@@ -4863,6 +4852,7 @@ class BrowserController(
     }
 
     fun openNormalHome(): Boolean {
+        if (isActiveProfileLocked) return false
         leaveSiteCapsule()
         StartupHomeRules.reusableBlankTabId(activeTabs)?.let { tabId ->
             if (selectedTabId != tabId) selectTab(tabId)
@@ -7898,7 +7888,6 @@ class BrowserController(
             existingSession.execute(command)
         }
         return true
-
     }
 
     fun stopLoading() {
@@ -9048,21 +9037,25 @@ class BrowserController(
 
     fun prepareForAppDataTransfer(onReady: (Boolean) -> Unit) {
         ReaderLibraryRepository.get(activity).awaitIdle {
+            if (destroyed) {
+                onReady(false)
+                return@awaitIdle
+            }
             externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
             browserEngineSessions.forEach(::persistBrowserEngineSessionState)
             persist()
-            val persistentWritersReady = listOf(
-                previewRepository.flush(),
-                faviconRepository.flush(),
-                candyTrailRepository.flush(),
-                candyRuleRepository.flush(),
-                userScriptRepository.flush(),
-                store.flush(),
-                permissionStore.flush(),
-                webViewStateRepository.flush(),
-            ).all { ready -> ready }
-            if (!persistentWritersReady) resumeEngineSessionsAfterTransferPreparationFailure()
-            onReady(persistentWritersReady)
+            historyMutationExecutor.executeIfRunning {
+                val ready = listOf(
+                    previewRepository.flush(), faviconRepository.flush(), candyTrailRepository.flush(),
+                    candyRuleRepository.flush(), userScriptRepository.flush(), store.flush(),
+                    permissionStore.flush(), webViewStateRepository.flush(),
+                    geckoSessionStateStore.flush(), historyRepository.flush(),
+                ).all { it }
+                mainHandler.post {
+                    if (!ready) resumeEngineSessionsAfterTransferPreparationFailure()
+                    onReady(ready)
+                }
+            }
         }
     }
 
@@ -9281,6 +9274,7 @@ class BrowserController(
         federatedLoginOffers.clear()
         captchaOffers.clear()
         pageTranslation.clear()
+        crashedTabs.clearAll()
         permissionAccess.cancelPending()
         pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
         pendingGeckoAndroidPermissionRequest = null
@@ -9315,7 +9309,6 @@ class BrowserController(
         if (tabs.any(BrowserTab::isIncognito)) prepareIncognitoProfileForRemoval()
         geckoViewBindings.keys.toList().forEach(::detachBrowserEngineView)
         browserEngineSessions.keys.toList().forEach(::closeBrowserEngineSession)
-        webViewStateRepository.flush()
         browserEngineSessionFactory.shutdown()
         residentSessionAccess.close()
         castMediaCandidate = null
@@ -9354,13 +9347,18 @@ class BrowserController(
     private fun browserEngineSessionFor(
         tabId: String,
         commandOnCreate: BrowserEngineCommand? = null,
-    ): AndroidBrowserEngineSessionPort =
-        browserEngineSessions.getOrPut(tabId) {
-            val tab = tabs.first { candidate -> candidate.id == tabId }
-            BrowserInputDiagnostics.engineCreated(tab.id, browserEngineKind.stableId)
-            navigationGenerations.putIfAbsent(tab.id, 0)
-            updateProtectionRequestContext(tab.id, tab.url)
-            browserEngineSessionFactory.create(
+    ): AndroidBrowserEngineSessionPort {
+        if (crashedTabs.clear(tabId)) engineViewRevision++
+        browserEngineSessions[tabId]?.let { existing ->
+            residentSessionAccess.markAccess(tabId)
+            scheduleResidentSessionTrim()
+            return existing
+        }
+        val tab = tabs.first { candidate -> candidate.id == tabId }
+        BrowserInputDiagnostics.engineCreated(tab.id, browserEngineKind.stableId)
+        navigationGenerations.putIfAbsent(tab.id, 0)
+        updateProtectionRequestContext(tab.id, tab.url)
+        val session = browserEngineSessionFactory.create(
                 tabId = tab.id,
                 profileId = tab.profileId,
                 isolationEnabled = profileForId(tab.profileId)?.isolationEnabled == true,
@@ -9470,70 +9468,50 @@ class BrowserController(
                 )
                 val replacesInitialAmpUrl = isAutoDeAmpEnabled &&
                     AutoDeAmpRules.publisherUrlFor(tab.url) != null
-                val restored = if (replacesInitialAmpUrl) {
-                    false
-                } else if (usesGeckoEngine) {
-                    val restoreDecision = GeckoSessionStateSnapshotRules.restoreDecision(
-                        snapshot = geckoSessionStateStore.load(tab.id),
-                        tabId = tab.id,
-                        profileId = tab.profileId,
-                        isPrivate = tab.isIncognito || isSessionEphemeralTab(tab.id),
-                    )
-                    (restoreDecision as? GeckoSessionStateRestoreDecision.Restore)
-                        ?.snapshot
-                        ?.let { snapshot -> session.restoreSessionState(snapshot.encodedState) }
-                        ?: false
-                } else {
-                    transientPlatformViewStates.remove(tab.id)?.let { state ->
-                        session.restoreTransientPlatformViewState(state, tab.url)
-                    } ?: if (
-                        tab.url != BLANK_URL &&
-                        !tab.isIncognito &&
-                        !isSessionEphemeralTab(tab.id) &&
-                        !isSyncedProfile(tab.profileId)
-                    ) {
-                        webViewStateRepository.load(tab.id)?.let { state ->
-                            session.restorePlatformViewState(state, tab.url)
-                        } ?: false
-                    } else {
-                        false
-                    }
-                }
-                if (!restored && tab.url != BLANK_URL) {
-                    if (usesGeckoEngine && !tab.isIncognito) {
-                        geckoSessionStateStore.delete(tab.id)
-                    } else if (!usesGeckoEngine) {
-                        webViewStateRepository.delete(tab.id)
-                    }
-                }
-                val initialCommand = commandOnCreate
-                    ?: if (!restored && tab.url != BLANK_URL) {
-                        BrowserEngineCommands.load(tab.url)
-                    } else {
-                        null
-                    }
-                if (initialCommand != null) {
-                    val effectiveCommand = autoDeAmpLoadCommand(tab.id, initialCommand)
-                    val waitsForViewport = usesGeckoEngine &&
-                        tab.id == selectedTabId &&
-                        geckoViewBindings.values.none { binding -> binding.session === session }
-                    if (waitsForViewport) {
-                        setPendingInitialBrowserEngineNavigation(
-                            tab.id,
-                            PendingInitialBrowserEngineNavigation(
-                                session = session,
-                                command = effectiveCommand,
-                            ),
-                        )
-                    } else {
-                        session.execute(effectiveCommand)
+                browserEngineSessions[tabId] = session
+                val restoreGeneration = navigationGenerations[tab.id]
+                val canRestorePersisted = !replacesInitialAmpUrl && tab.url != BLANK_URL &&
+                    !tab.isIncognito && !isSessionEphemeralTab(tab.id) && !isSyncedProfile(tab.profileId)
+                TabSessionStateRestorer(
+                    usesGeckoEngine = usesGeckoEngine,
+                    geckoStateRepository = geckoSessionStateStore,
+                    webViewStateRepository = webViewStateRepository,
+                ).restoreOrLoad(
+                    tabId = tab.id,
+                    profileId = tab.profileId,
+                    url = tab.url,
+                    isIncognito = tab.isIncognito,
+                    canRestorePersisted = canRestorePersisted,
+                    replacesInitialAmpUrl = replacesInitialAmpUrl,
+                    transientPlatformState = transientPlatformViewStates.remove(tab.id),
+                    session = session,
+                    canApplyAsync = {
+                        !destroyed && browserEngineSessions[tab.id] === session &&
+                            navigationGenerations[tab.id] == restoreGeneration &&
+                            tabs.firstOrNull { it.id == tab.id }?.url == tab.url
+                    },
+                ) { restored ->
+                    val initialCommand = commandOnCreate
+                        ?: if (!restored && tab.url != BLANK_URL) BrowserEngineCommands.load(tab.url) else null
+                    if (initialCommand != null) {
+                        val effectiveCommand = autoDeAmpLoadCommand(tab.id, initialCommand)
+                        val waitsForViewport = usesGeckoEngine && tab.id == selectedTabId &&
+                            geckoViewBindings.values.none { binding -> binding.session === session }
+                        if (waitsForViewport) {
+                            setPendingInitialBrowserEngineNavigation(
+                                tab.id,
+                                PendingInitialBrowserEngineNavigation(session = session, command = effectiveCommand),
+                            )
+                        } else {
+                            session.execute(effectiveCommand)
+                        }
                     }
                 }
             }
-        }.also {
-            residentSessionAccess.markAccess(tabId)
-            scheduleResidentSessionTrim()
-        }
+        residentSessionAccess.markAccess(tabId)
+        scheduleResidentSessionTrim()
+        return session
+    }
 
     private fun connectBrowserEngineScrollListener(
         tabId: String,
@@ -9709,18 +9687,16 @@ class BrowserController(
                 )
             } ?: ExternalAppNavigationHandling.Unavailable
             if (appNavigationHandling == ExternalAppNavigationHandling.Prompted) {
+                if (safeHttpUrl == null) externalNavigationGrants.remove(tabId)
                 rememberExternalAppNavigationRecovery(tabId, session, request.url)
                 return GeckoNavigationRequestDecision.Deny
             }
             if (appNavigationHandling == ExternalAppNavigationHandling.Automatic) {
+                if (safeHttpUrl == null) externalNavigationGrants.remove(tabId)
                 rememberExternalAppNavigationRecovery(tabId, session, request.url)
                 postAutomaticExternalAppLaunch(
-                    requestUrl = request.url,
-                    safeHttpUrl = safeHttpUrl,
-                    webTargetUrl = webTargetUrl,
-                    source = requireNotNull(source),
-                    grant = handoffGrant,
-                    isRedirect = request.isRedirect,
+                    requestUrl = request.url, safeHttpUrl = safeHttpUrl, webTargetUrl = webTargetUrl,
+                    source = requireNotNull(source), grant = handoffGrant, isRedirect = request.isRedirect,
                 )
                 return GeckoNavigationRequestDecision.Deny
             }
@@ -11193,6 +11169,7 @@ class BrowserController(
                 }
                 val committedUrl = event.address ?: currentTab?.url
                 if (committedUrl != null) {
+                    clearExternalNavigationGrantForCallback(event.tabId, committedUrl, committedUrl)
                     val committedTitle = event.title.orEmpty()
                         .ifBlank { currentTab?.title.orEmpty() }
                     if (recordHistory(event.tabId, committedUrl, committedTitle)) captureRecall(event.tabId)
@@ -11218,6 +11195,7 @@ class BrowserController(
                     return
                 }
                 navigationSourceTabs.remove(event.tabId)
+                externalNavigationGrants.remove(event.tabId)
                 syncOutbox.forgetNavigation(event.tabId)
                 connectivityMonitor.refresh()
                 updateTab(event.tabId) { tab ->
@@ -11285,6 +11263,8 @@ class BrowserController(
                 }
             }
             BrowserEngineEventType.Crashed -> {
+                crashedTabs.markCrashed(event.tabId)
+                externalNavigationGrants.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
                 cancelPendingGeckoPreviewCapture(event.tabId)
@@ -11316,6 +11296,7 @@ class BrowserController(
             }
             BrowserEngineEventType.Closed -> {
                 navigationSourceTabs.remove(event.tabId)
+                externalNavigationGrants.remove(event.tabId)
                 externalAppNavigationRecoveries.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
@@ -11411,6 +11392,7 @@ class BrowserController(
     }
 
     private fun closeBrowserEngineSession(tabId: String) {
+        crashedTabs.clear(tabId)
         removePendingInitialBrowserEngineNavigation(tabId)
         autoDeAmp.forget(tabId)
         dangerousSites.forgetTab(tabId)

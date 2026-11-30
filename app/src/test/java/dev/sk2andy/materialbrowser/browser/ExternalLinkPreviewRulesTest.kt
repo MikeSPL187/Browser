@@ -87,4 +87,37 @@ class ExternalLinkPreviewRulesTest {
         assertFalse(ExternalLinkPreviewRules.isCurrent(state, sessionId = 7, generation = 4))
         assertFalse(ExternalLinkPreviewRules.isCurrent(null, sessionId = 7, generation = 3))
     }
+
+    @Test
+    fun `target profile skips locked active and requested profiles`() {
+        assertEquals(
+            "default",
+            ExternalLinkPreviewRules.targetProfileId(
+                profiles = profiles,
+                profilesEnabled = true,
+                requestedProfileId = null,
+                activeProfileId = "work",
+                lockedProfileIds = setOf("work"),
+            ),
+        )
+        assertEquals(
+            "default",
+            ExternalLinkPreviewRules.targetProfileId(
+                profiles = profiles,
+                profilesEnabled = true,
+                requestedProfileId = "work",
+                activeProfileId = "work",
+                lockedProfileIds = setOf("work"),
+            ),
+        )
+        assertNull(
+            ExternalLinkPreviewRules.targetProfileId(
+                profiles = profiles,
+                profilesEnabled = true,
+                requestedProfileId = null,
+                activeProfileId = "default",
+                lockedProfileIds = setOf("default", "work"),
+            ),
+        )
+    }
 }

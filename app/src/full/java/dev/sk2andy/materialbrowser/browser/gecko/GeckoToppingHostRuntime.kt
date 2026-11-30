@@ -35,6 +35,8 @@ internal class GeckoViewToppingHostRuntime(
     private var plan = GeckoToppingPlan(emptyList(), emptyMap())
     private var revision = 0L
     private var hostInstalled = false
+    private var hasEverBeenReady = false
+    private var pendingPublish = false
     private var extension: WebExtension? = null
     private var port: WebExtension.Port? = null
     private var scriptsById: Map<String, UserScript> = emptyMap()
@@ -69,10 +71,27 @@ internal class GeckoViewToppingHostRuntime(
         menuCommands.keys.removeAll { key -> key.scriptId !in retainedIds }
         affectedTabs.forEach(::publishCommands)
         revision += 1
+        if (port == null && hostInstalled && hasEverBeenReady) {
+            // Event page is currently suspended/reconnecting; defer publish until onConnect
+            // instead of arming a fatal initialization timeout while disconnected.
+            pendingPublish = true
+            return
+        }
         if (!gate.beginRevision()) return
         mainHandler.removeCallbacks(timeout)
         mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
         publishPlanIfReady()
+    }
+
+    @UiThread
+    private fun reconcileValuesOnly() {
+        plan = CandyToppingHostCompiler.compile(scriptsById.values.toList(), valueStore::snapshot)
+        revision += 1
+        if (hostInstalled && port != null) {
+            publishPlanIfReady()
+        } else if (hostInstalled) {
+            pendingPublish = true
+        }
     }
 
     override fun runAfterInitialization(action: () -> Unit) {
@@ -224,6 +243,8 @@ internal class GeckoViewToppingHostRuntime(
         when (value.optString("type")) {
             "ready" -> {
                 mainHandler.removeCallbacks(timeout)
+                hasEverBeenReady = true
+                pendingPublish = false
                 gate.complete(GeckoToppingHostState.Ready)
             }
             "failed" -> fail(
@@ -296,14 +317,14 @@ internal class GeckoViewToppingHostRuntime(
                 encodedValue = request.encodedValue,
             )
             valueResponse(request.requestId, script.id, succeeded).also {
-                if (succeeded) reconcile(scriptsById.values.toList())
+                if (succeeded) reconcileValuesOnly()
             }
         }
         is UserScriptBridgeRequest.DeleteValue -> {
             val succeeded = UserScriptGrant.DeleteValue in script.grants &&
                 valueStore.delete(script.id, request.key)
             valueResponse(request.requestId, script.id, succeeded).also {
-                if (succeeded) reconcile(scriptsById.values.toList())
+                if (succeeded) reconcileValuesOnly()
             }
         }
         is UserScriptBridgeRequest.RegisterMenu -> {
@@ -444,10 +465,25 @@ internal class GeckoViewToppingHostRuntime(
                     }
 
                     override fun onDisconnect(sourcePort: WebExtension.Port) {
-                        if (port === sourcePort) port = null
+                        if (port === sourcePort) {
+                            port = null
+                            if (hasEverBeenReady && gate.state == GeckoToppingHostState.Initializing) {
+                                mainHandler.removeCallbacks(timeout)
+                                pendingPublish = true
+                                gate.complete(GeckoToppingHostState.Ready)
+                            }
+                        }
                     }
                 },
             )
+            if (hostInstalled && gate.state == GeckoToppingHostState.Unavailable) {
+                revision += 1
+                if (gate.resetForReconnect()) {
+                    mainHandler.removeCallbacks(timeout)
+                    mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
+                }
+            }
+            pendingPublish = false
             publishPlanIfReady()
         }
     }
