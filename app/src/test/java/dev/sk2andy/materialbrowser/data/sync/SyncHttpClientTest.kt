@@ -15,8 +15,11 @@ import org.junit.Test
 
 class SyncHttpClientTest {
     @Test
-    fun `remote HTTP never sends credentials before discovery approval`() {
-        val client = SyncHttpClient("http://sync.example/")
+    fun `remote HTTP is rejected by default and never sends credentials before discovery approval`() {
+        val defaultError = runCatching { SyncHttpClient("http://sync.example/") }.exceptionOrNull()
+        assertTrue(defaultError is IllegalArgumentException)
+
+        val client = SyncHttpClient("http://sync.example/", allowRemoteHttp = true)
         val error = runCatching {
             client.bootstrap("candy", "password".toByteArray())
         }.exceptionOrNull()

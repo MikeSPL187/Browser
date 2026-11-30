@@ -7,10 +7,18 @@
 }
 
 http://:7070 {
-	reverse_proxy candy-sync:8080
+	@allowed path /healthz /readyz /.well-known/candy-sync
+	handle @allowed {
+		reverse_proxy candy-sync:8080
+	}
+	handle {
+		respond "HTTPS required" 426
+	}
 }
 
 https://{$CANDY_SYNC_TLS_HOST:localhost}:7443 {
 	tls internal
-	reverse_proxy candy-sync:8080
+	reverse_proxy candy-sync:8080 {
+		header_up X-Forwarded-Proto https
+	}
 }

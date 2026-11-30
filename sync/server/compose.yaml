@@ -37,7 +37,7 @@ services:
     environment:
       CANDY_SYNC_TLS_HOST: ${CANDY_SYNC_TLS_HOST:-localhost}
     ports:
-      - "${CANDY_SYNC_BIND_ADDRESS:-127.0.0.1}:${CANDY_SYNC_PORT:-8080}:7070"
+      - "127.0.0.1:${CANDY_SYNC_PORT:-8080}:7070"
       - "${CANDY_SYNC_BIND_ADDRESS:-127.0.0.1}:${CANDY_SYNC_TLS_PORT:-8443}:7443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

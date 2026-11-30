@@ -62,19 +62,19 @@ func New(cfg config.Config, repository store.Repository, logger *slog.Logger) ht
 	mux.HandleFunc("GET /.well-known/candy-sync", server.discovery)
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.ready)
-	mux.HandleFunc("GET /v1/bootstrap", server.requireBasic(server.bootstrap))
-	mux.HandleFunc("POST /v1/devices", server.requireBasic(server.enrollDevice))
-	mux.HandleFunc("GET /v1/devices", server.requireBearer(server.listDevices))
-	mux.HandleFunc("DELETE /v1/devices/{deviceId}", server.requireBasic(server.revokeDevice))
-	mux.HandleFunc("POST /v1/sync/push", server.requireBearer(server.push))
-	mux.HandleFunc("GET /v1/sync/pull", server.requireBearer(server.pull))
-	mux.HandleFunc("POST /v1/sync/ack", server.requireBearer(server.ack))
-	mux.HandleFunc("GET /v1/sync/snapshot", server.requireBearer(server.snapshot))
-	mux.HandleFunc("PUT /v1/devices/{deviceId}/tabs", server.requireBearer(server.putTabs))
-	mux.HandleFunc("POST /v2/sync/push", server.requireBearer(server.pushDelta))
-	mux.HandleFunc("GET /v2/sync/pull", server.requireBearer(server.pullDeltas))
-	mux.HandleFunc("POST /v2/realtime/tickets", server.requireBearer(server.createRealtimeTicket))
-	mux.HandleFunc("GET /v2/realtime", server.realtime)
+	mux.HandleFunc("GET /v1/bootstrap", server.requireTransportSecurity(server.requireBasic(server.bootstrap)))
+	mux.HandleFunc("POST /v1/devices", server.requireTransportSecurity(server.requireBasic(server.enrollDevice)))
+	mux.HandleFunc("GET /v1/devices", server.requireTransportSecurity(server.requireBearer(server.listDevices)))
+	mux.HandleFunc("DELETE /v1/devices/{deviceId}", server.requireTransportSecurity(server.requireBasic(server.revokeDevice)))
+	mux.HandleFunc("POST /v1/sync/push", server.requireTransportSecurity(server.requireBearer(server.push)))
+	mux.HandleFunc("GET /v1/sync/pull", server.requireTransportSecurity(server.requireBearer(server.pull)))
+	mux.HandleFunc("POST /v1/sync/ack", server.requireTransportSecurity(server.requireBearer(server.ack)))
+	mux.HandleFunc("GET /v1/sync/snapshot", server.requireTransportSecurity(server.requireBearer(server.snapshot)))
+	mux.HandleFunc("PUT /v1/devices/{deviceId}/tabs", server.requireTransportSecurity(server.requireBearer(server.putTabs)))
+	mux.HandleFunc("POST /v2/sync/push", server.requireTransportSecurity(server.requireBearer(server.pushDelta)))
+	mux.HandleFunc("GET /v2/sync/pull", server.requireTransportSecurity(server.requireBearer(server.pullDeltas)))
+	mux.HandleFunc("POST /v2/realtime/tickets", server.requireTransportSecurity(server.requireBearer(server.createRealtimeTicket)))
+	mux.HandleFunc("GET /v2/realtime", server.requireTransportSecurity(server.realtime))
 	return server.requestMiddleware(mux)
 }
 
@@ -131,6 +131,44 @@ func (s *Server) requireBasic(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) requireTransportSecurity(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.isSecureOrAllowedHTTP(r) {
+			writeProblem(w, r, http.StatusUpgradeRequired, "https_required", "HTTPS is required for sync API endpoints")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) isSecureOrAllowedHTTP(r *http.Request) bool {
+	if s.cfg.AllowHTTP || r.TLS != nil {
+		return true
+	}
+	if s.cfg.ClientIPHeader != "" && forwardedProtoIsHTTPS(r.Header.Values("X-Forwarded-Proto")) {
+		return true
+	}
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	ip := net.ParseIP(strings.TrimSpace(peer))
+	return ip != nil && ip.IsLoopback()
+}
+
+func forwardedProtoIsHTTPS(values []string) bool {
+	if len(values) == 0 {
+		return false
+	}
+	parts := strings.Split(values[len(values)-1], ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if candidate := strings.TrimSpace(parts[i]); candidate != "" {
+			return strings.EqualFold(candidate, "https")
+		}
+	}
+	return false
+}
+
 func (s *Server) rateLimitPeer(r *http.Request) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
@@ -139,10 +177,20 @@ func (s *Server) rateLimitPeer(r *http.Request) string {
 	if s.cfg.ClientIPHeader == "" {
 		return peer
 	}
-	forwarded := r.Header.Get(s.cfg.ClientIPHeader)
-	if s.cfg.ClientIPHeader == "X-Forwarded-For" {
+	values := r.Header.Values(s.cfg.ClientIPHeader)
+	if len(values) == 0 {
+		return peer
+	}
+	forwarded := values[len(values)-1]
+	if strings.EqualFold(s.cfg.ClientIPHeader, "X-Forwarded-For") {
 		parts := strings.Split(forwarded, ",")
-		forwarded = strings.TrimSpace(parts[len(parts)-1])
+		forwarded = ""
+		for i := len(parts) - 1; i >= 0; i-- {
+			if candidate := strings.TrimSpace(parts[i]); candidate != "" {
+				forwarded = candidate
+				break
+			}
+		}
 	}
 	if parsed := net.ParseIP(strings.TrimSpace(forwarded)); parsed != nil {
 		return parsed.String()

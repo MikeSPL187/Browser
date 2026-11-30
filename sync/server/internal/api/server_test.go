@@ -590,8 +590,82 @@ func TestRateLimitPeerUsesRightmostTrustedProxyAddress(t *testing.T) {
 	if peer := server.rateLimitPeer(request); peer != "203.0.113.7" {
 		t.Fatalf("peer = %q", peer)
 	}
+	request.Header.Add("X-Forwarded-For", "198.51.100.42")
+	if peer := server.rateLimitPeer(request); peer != "198.51.100.42" {
+		t.Fatalf("multi-header peer = %q", peer)
+	}
 	request.Header.Set("X-Forwarded-For", "not-an-ip")
 	if peer := server.rateLimitPeer(request); peer != "10.0.0.2" {
 		t.Fatalf("fallback peer = %q", peer)
+	}
+}
+
+func TestRequireTransportSecurityRejectsRemotePlainHTTP(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "sync.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	baseCfg := config.Config{
+		Username:     testUsername,
+		Password:     testPassword,
+		MaxBodyBytes: 1 << 20,
+		MaxBatch:     250,
+	}
+
+	handler := New(baseCfg, repo, logger)
+	request := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	request.RemoteAddr = "198.51.100.20:1234"
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.SetBasicAuth(testUsername, testPassword)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUpgradeRequired {
+		t.Fatalf("untrusted proxy status = %d, want 426", recorder.Code)
+	}
+	var value problem
+	if err := json.NewDecoder(recorder.Body).Decode(&value); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if value.Code != "https_required" {
+		t.Fatalf("problem code = %q, want https_required", value.Code)
+	}
+
+	proxiedCfg := baseCfg
+	proxiedCfg.ClientIPHeader = "X-Forwarded-For"
+	proxiedHandler := New(proxiedCfg, repo, logger)
+	proxiedReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	proxiedReq.RemoteAddr = "10.0.0.2:1234"
+	proxiedReq.Header.Add("X-Forwarded-Proto", "https")
+	proxiedReq.Header.Add("X-Forwarded-Proto", "http")
+	proxiedReq.SetBasicAuth(testUsername, testPassword)
+	downgradedRecorder := httptest.NewRecorder()
+	proxiedHandler.ServeHTTP(downgradedRecorder, proxiedReq)
+	if downgradedRecorder.Code != http.StatusUpgradeRequired {
+		t.Fatalf("multi-header http status = %d, want 426", downgradedRecorder.Code)
+	}
+
+	httpsReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	httpsReq.RemoteAddr = "10.0.0.2:1234"
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsReq.SetBasicAuth(testUsername, testPassword)
+	httpsRecorder := httptest.NewRecorder()
+	proxiedHandler.ServeHTTP(httpsRecorder, httpsReq)
+	if httpsRecorder.Code != http.StatusOK {
+		t.Fatalf("trusted proxy https status = %d, want 200", httpsRecorder.Code)
+	}
+
+	allowHTTPCfg := baseCfg
+	allowHTTPCfg.AllowHTTP = true
+	allowHTTPHandler := New(allowHTTPCfg, repo, logger)
+	allowReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	allowReq.RemoteAddr = "198.51.100.20:1234"
+	allowReq.SetBasicAuth(testUsername, testPassword)
+	allowRecorder := httptest.NewRecorder()
+	allowHTTPHandler.ServeHTTP(allowRecorder, allowReq)
+	if allowRecorder.Code != http.StatusOK {
+		t.Fatalf("allowHttp status = %d, want 200", allowRecorder.Code)
 	}
 }
