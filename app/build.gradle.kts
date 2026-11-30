@@ -227,12 +227,6 @@ android {
         buildConfigField("String", "RELEASE_NOTES_VERSION", "\"${volaVersionName.get()}\"")
 
         testInstrumentationRunner = "dev.sk2andy.materialbrowser.VolaTestRunner"
-
-        releaseAbi.orNull?.let { abi ->
-            ndk {
-                abiFilters += abi
-            }
-        }
     }
 
     flavorDimensions += "distribution"
@@ -240,6 +234,13 @@ android {
         create("full") {
             dimension = "distribution"
             proguardFile("proguard-gecko-rules.pro")
+            // Only the GeckoView flavor is split by releaseAbi; System WebView bundles no
+            // Gecko native libs and ships as a universal multi-ABI APK.
+            releaseAbi.orNull?.let { abi ->
+                ndk {
+                    abiFilters += abi
+                }
+            }
         }
 
         create("systemwebview") {

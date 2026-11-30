@@ -41,6 +41,38 @@ class AppUpdateRulesTest {
     }
 
     @Test
+    fun `prefers arm64 System WebView release on arm64 devices and keeps non arm64 on universal`() {
+        val universalAsset = asset("v0.9", suffix = "systemwebview-release")
+        val arm64Asset = asset("v0.9", suffix = "arm64-v8a-systemwebview-release")
+        val releaseMetadata = release("v0.9", assets = listOf(universalAsset, arm64Asset))
+
+        val arm64Update = AppUpdateRules.findAvailableUpdate(
+            currentVersionName = "0.8",
+            release = releaseMetadata,
+            channel = AppReleaseChannel.SystemWebView,
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a"),
+        )
+        assertEquals("Vola-v0.9-arm64-v8a-systemwebview-release.apk", arm64Update?.fileName)
+
+        val x86Update = AppUpdateRules.findAvailableUpdate(
+            currentVersionName = "0.8",
+            release = releaseMetadata,
+            channel = AppReleaseChannel.SystemWebView,
+            supportedAbis = listOf("x86_64"),
+        )
+        assertEquals("Vola-v0.9-systemwebview-release.apk", x86Update?.fileName)
+
+        assertNull(
+            AppUpdateRules.findAvailableUpdate(
+                currentVersionName = "0.8",
+                release = release("v0.9", assets = listOf(arm64Asset)),
+                channel = AppReleaseChannel.SystemWebView,
+                supportedAbis = listOf("armeabi-v7a"),
+            ),
+        )
+    }
+
+    @Test
     fun `does not downgrade System WebView install to Gecko release assets`() {
         assertNull(
             AppUpdateRules.findAvailableUpdate(

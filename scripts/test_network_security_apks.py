@@ -8,60 +8,85 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _env(primary: str, legacy: str, default: str) -> str:
+    return os.environ.get(primary) or os.environ.get(legacy) or default
+
+
+REQUIRE_APK = os.environ.get("VOLA_REQUIRE_APK") == "1"
+REQUIRE_USER_CA_APK = os.environ.get("VOLA_REQUIRE_USER_CA_APK") == "1"
+
 STANDARD_APK = Path(
-    os.environ.get(
+    _env(
+        "VOLA_STANDARD_APK",
         "CANDY_STANDARD_APK",
-        PROJECT_ROOT / "app/build/outputs/apk/full/debug/app-full-debug.apk",
+        str(PROJECT_ROOT / "app/build/outputs/apk/full/debug/app-full-debug.apk"),
+    ),
+)
+SYSTEM_WEBVIEW_APK = Path(
+    _env(
+        "VOLA_SYSTEM_WEBVIEW_APK",
+        "CANDY_SYSTEM_WEBVIEW_APK",
+        str(PROJECT_ROOT / "app/build/outputs/apk/systemwebview/debug/app-systemwebview-debug.apk"),
     ),
 )
 USER_CA_APK = Path(
-    os.environ.get(
+    _env(
+        "VOLA_USER_CA_APK",
         "CANDY_USER_CA_APK",
-        PROJECT_ROOT / "app/build/outputs/apk/full/userCaDebug/app-full-userCaDebug.apk",
+        str(PROJECT_ROOT / "app/build/outputs/apk/full/userCaDebug/app-full-userCaDebug.apk"),
     ),
 )
-FOSS_APK = Path(
-    os.environ.get(
-        "CANDY_FOSS_APK",
-        PROJECT_ROOT / "app/build/outputs/apk/foss/debug/app-foss-debug.apk",
-    ),
-)
-STANDARD_APPLICATION_ID = os.environ.get(
+STANDARD_APPLICATION_ID = _env(
+    "VOLA_STANDARD_APPLICATION_ID",
     "CANDY_STANDARD_APPLICATION_ID",
-    "dev.sk2andy.materialbrowser.linkpeek",
+    "io.github.mikespl187.vola.debug",
 )
-FOSS_APPLICATION_ID = os.environ.get(
-    "CANDY_FOSS_APPLICATION_ID",
-    "dev.sk2andy.materialbrowser.foss.linkpeek",
+SYSTEM_WEBVIEW_APPLICATION_ID = _env(
+    "VOLA_SYSTEM_WEBVIEW_APPLICATION_ID",
+    "CANDY_SYSTEM_WEBVIEW_APPLICATION_ID",
+    "io.github.mikespl187.vola.systemwebview.debug",
 )
-USER_CA_APPLICATION_ID = os.environ.get(
+USER_CA_APPLICATION_ID = _env(
+    "VOLA_USER_CA_APPLICATION_ID",
     "CANDY_USER_CA_APPLICATION_ID",
-    "dev.sk2andy.materialbrowser.ca.debug",
+    "io.github.mikespl187.vola.ca.debug",
 )
-STANDARD_APP_LABEL = os.environ.get("CANDY_STANDARD_APP_LABEL", "Candy Link Peek")
-FOSS_APP_LABEL = os.environ.get("CANDY_FOSS_APP_LABEL", "Candy Link Peek")
-USER_CA_APP_LABEL = os.environ.get("CANDY_USER_CA_APP_LABEL", "Candy CA Debug")
-STANDARD_LAUNCHER_FOREGROUND = os.environ.get(
+STANDARD_APP_LABEL = _env("VOLA_STANDARD_APP_LABEL", "CANDY_STANDARD_APP_LABEL", "Vola Debug")
+SYSTEM_WEBVIEW_APP_LABEL = _env(
+    "VOLA_SYSTEM_WEBVIEW_APP_LABEL",
+    "CANDY_SYSTEM_WEBVIEW_APP_LABEL",
+    "Vola Debug",
+)
+USER_CA_APP_LABEL = _env("VOLA_USER_CA_APP_LABEL", "CANDY_USER_CA_APP_LABEL", "Vola CA Debug")
+STANDARD_LAUNCHER_FOREGROUND = _env(
+    "VOLA_STANDARD_LAUNCHER_FOREGROUND",
     "CANDY_STANDARD_LAUNCHER_FOREGROUND",
     "drawable/ic_launcher_foreground_debug",
 )
-FOSS_LAUNCHER_FOREGROUND = os.environ.get(
-    "CANDY_FOSS_LAUNCHER_FOREGROUND",
+SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND = _env(
+    "VOLA_SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND",
+    "CANDY_SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND",
     "drawable/ic_launcher_foreground_debug",
 )
-USER_CA_LAUNCHER_FOREGROUND = os.environ.get(
+USER_CA_LAUNCHER_FOREGROUND = _env(
+    "VOLA_USER_CA_LAUNCHER_FOREGROUND",
     "CANDY_USER_CA_LAUNCHER_FOREGROUND",
     "drawable/ic_launcher_foreground_ca",
 )
-STANDARD_LAUNCHER_MONOCHROME = os.environ.get(
+STANDARD_LAUNCHER_MONOCHROME = _env(
+    "VOLA_STANDARD_LAUNCHER_MONOCHROME",
     "CANDY_STANDARD_LAUNCHER_MONOCHROME",
     "drawable/ic_launcher_monochrome_debug",
 )
-FOSS_LAUNCHER_MONOCHROME = os.environ.get(
-    "CANDY_FOSS_LAUNCHER_MONOCHROME",
+SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME = _env(
+    "VOLA_SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME",
+    "CANDY_SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME",
     "drawable/ic_launcher_monochrome_debug",
 )
-USER_CA_LAUNCHER_MONOCHROME = os.environ.get(
+USER_CA_LAUNCHER_MONOCHROME = _env(
+    "VOLA_USER_CA_LAUNCHER_MONOCHROME",
     "CANDY_USER_CA_LAUNCHER_MONOCHROME",
     "drawable/ic_launcher_monochrome_ca",
 )
@@ -221,11 +246,14 @@ def certificate_sources(output: str) -> list[str]:
     return re.findall(r'^\s*A: src="([^"]+)"', output, re.MULTILINE)
 
 
-# The checks read built APKs and are not part of CI: without them the class is skipped, not failed.
-MISSING_APKS = [path for path in (STANDARD_APK, USER_CA_APK, FOSS_APK) if not path.is_file()]
+REQUIRED_APKS = [STANDARD_APK, SYSTEM_WEBVIEW_APK] + ([USER_CA_APK] if REQUIRE_USER_CA_APK else [])
+MISSING_APKS = [path for path in REQUIRED_APKS if not path.is_file()]
 
 
-@unittest.skipIf(MISSING_APKS, f"build the APKs first (missing: {', '.join(map(str, MISSING_APKS))})")
+@unittest.skipIf(
+    not REQUIRE_APK and bool(MISSING_APKS),
+    f"build the APKs first (missing: {', '.join(map(str, MISSING_APKS))})",
+)
 class NetworkSecurityApkTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -236,33 +264,35 @@ class NetworkSecurityApkTest(unittest.TestCase):
             "xmltree",
             "AndroidManifest.xml",
         )
-        cls.user_ca_manifest = aapt2_dump(
+        cls.system_webview_manifest = aapt2_dump(
             cls.aapt2,
-            USER_CA_APK,
-            "xmltree",
-            "AndroidManifest.xml",
-        )
-        cls.foss_manifest = aapt2_dump(
-            cls.aapt2,
-            FOSS_APK,
+            SYSTEM_WEBVIEW_APK,
             "xmltree",
             "AndroidManifest.xml",
         )
         cls.standard_resource_dump = aapt2_dump(cls.aapt2, STANDARD_APK, "resources")
-        cls.foss_resource_dump = aapt2_dump(cls.aapt2, FOSS_APK, "resources")
-        cls.user_ca_resource_dump = aapt2_dump(cls.aapt2, USER_CA_APK, "resources")
+        cls.system_webview_resource_dump = aapt2_dump(cls.aapt2, SYSTEM_WEBVIEW_APK, "resources")
         cls.standard_resources = xml_resources(cls.standard_resource_dump)
-        cls.user_ca_resources = xml_resources(cls.user_ca_resource_dump)
-        cls.foss_resources = xml_resources(cls.foss_resource_dump)
+        cls.system_webview_resources = xml_resources(cls.system_webview_resource_dump)
         cls.standard_resource_names = resource_names(cls.standard_resource_dump)
-        cls.foss_resource_names = resource_names(cls.foss_resource_dump)
-        cls.user_ca_resource_names = resource_names(cls.user_ca_resource_dump)
+        cls.system_webview_resource_names = resource_names(cls.system_webview_resource_dump)
         cls.standard_resource_files = resource_files(cls.standard_resource_dump)
-        cls.foss_resource_files = resource_files(cls.foss_resource_dump)
-        cls.user_ca_resource_files = resource_files(cls.user_ca_resource_dump)
+        cls.system_webview_resource_files = resource_files(cls.system_webview_resource_dump)
         cls.standard_string_values = resource_string_values(cls.standard_resource_dump)
-        cls.foss_string_values = resource_string_values(cls.foss_resource_dump)
-        cls.user_ca_string_values = resource_string_values(cls.user_ca_resource_dump)
+        cls.system_webview_string_values = resource_string_values(cls.system_webview_resource_dump)
+        cls.has_user_ca = USER_CA_APK.is_file() or REQUIRE_USER_CA_APK
+        if cls.has_user_ca:
+            cls.user_ca_manifest = aapt2_dump(
+                cls.aapt2,
+                USER_CA_APK,
+                "xmltree",
+                "AndroidManifest.xml",
+            )
+            cls.user_ca_resource_dump = aapt2_dump(cls.aapt2, USER_CA_APK, "resources")
+            cls.user_ca_resources = xml_resources(cls.user_ca_resource_dump)
+            cls.user_ca_resource_names = resource_names(cls.user_ca_resource_dump)
+            cls.user_ca_resource_files = resource_files(cls.user_ca_resource_dump)
+            cls.user_ca_string_values = resource_string_values(cls.user_ca_resource_dump)
 
     def test_standard_apk_trusts_only_system_certificates(self):
         self.assertEqual(
@@ -283,6 +313,8 @@ class NetworkSecurityApkTest(unittest.TestCase):
         self.assertEqual(["system"], certificate_sources(config))
 
     def test_user_ca_apk_trusts_system_and_user_certificates(self):
+        if not self.has_user_ca:
+            self.skipTest(f"userCa APK not built ({USER_CA_APK})")
         self.assertEqual(
             "network_security_config_user_ca",
             manifest_network_config(self.user_ca_manifest, self.user_ca_resources),
@@ -296,43 +328,47 @@ class NetworkSecurityApkTest(unittest.TestCase):
         self.assertIn("cleartextTrafficPermitted=true", config)
         self.assertEqual(["system", "user"], certificate_sources(config))
 
-    def test_foss_apk_trusts_only_system_certificates(self):
+    def test_system_webview_apk_trusts_only_system_certificates(self):
         self.assertEqual(
             "network_security_config",
-            manifest_network_config(self.foss_manifest, self.foss_resources),
+            manifest_network_config(self.system_webview_manifest, self.system_webview_resources),
         )
         self.assertNotIn(
             "network_security_config_user_ca",
-            [name for name, _ in self.foss_resources.values()],
+            [name for name, _ in self.system_webview_resources.values()],
         )
         config = aapt2_dump(
             self.aapt2,
-            FOSS_APK,
+            SYSTEM_WEBVIEW_APK,
             "xmltree",
-            xml_resource_file(self.foss_resources, "network_security_config"),
+            xml_resource_file(self.system_webview_resources, "network_security_config"),
         )
         self.assertIn("cleartextTrafficPermitted=true", config)
         self.assertEqual(["system"], certificate_sources(config))
 
     def test_channels_use_isolated_package_identities_and_explicit_labels(self):
         self.assertEqual(STANDARD_APPLICATION_ID, manifest_package(self.standard_manifest))
-        self.assertEqual(FOSS_APPLICATION_ID, manifest_package(self.foss_manifest))
-        self.assertEqual(USER_CA_APPLICATION_ID, manifest_package(self.user_ca_manifest))
+        self.assertEqual(
+            SYSTEM_WEBVIEW_APPLICATION_ID,
+            manifest_package(self.system_webview_manifest),
+        )
         self.assertEqual(
             STANDARD_APP_LABEL,
             manifest_label(self.standard_manifest, self.standard_string_values),
         )
         self.assertEqual(
-            FOSS_APP_LABEL,
-            manifest_label(self.foss_manifest, self.foss_string_values),
+            SYSTEM_WEBVIEW_APP_LABEL,
+            manifest_label(self.system_webview_manifest, self.system_webview_string_values),
         )
-        self.assertEqual(
-            USER_CA_APP_LABEL,
-            manifest_label(self.user_ca_manifest, self.user_ca_string_values),
-        )
+        if self.has_user_ca:
+            self.assertEqual(USER_CA_APPLICATION_ID, manifest_package(self.user_ca_manifest))
+            self.assertEqual(
+                USER_CA_APP_LABEL,
+                manifest_label(self.user_ca_manifest, self.user_ca_string_values),
+            )
 
     def test_channels_use_distinct_launcher_identity_resources(self):
-        manifests_and_resources = (
+        manifests_and_resources = [
             (
                 STANDARD_APK,
                 self.standard_manifest,
@@ -342,22 +378,25 @@ class NetworkSecurityApkTest(unittest.TestCase):
                 STANDARD_LAUNCHER_MONOCHROME,
             ),
             (
-                FOSS_APK,
-                self.foss_manifest,
-                self.foss_resource_names,
-                self.foss_resource_files,
-                FOSS_LAUNCHER_FOREGROUND,
-                FOSS_LAUNCHER_MONOCHROME,
+                SYSTEM_WEBVIEW_APK,
+                self.system_webview_manifest,
+                self.system_webview_resource_names,
+                self.system_webview_resource_files,
+                SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND,
+                SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME,
             ),
-            (
-                USER_CA_APK,
-                self.user_ca_manifest,
-                self.user_ca_resource_names,
-                self.user_ca_resource_files,
-                USER_CA_LAUNCHER_FOREGROUND,
-                USER_CA_LAUNCHER_MONOCHROME,
-            ),
-        )
+        ]
+        if self.has_user_ca:
+            manifests_and_resources.append(
+                (
+                    USER_CA_APK,
+                    self.user_ca_manifest,
+                    self.user_ca_resource_names,
+                    self.user_ca_resource_files,
+                    USER_CA_LAUNCHER_FOREGROUND,
+                    USER_CA_LAUNCHER_MONOCHROME,
+                ),
+            )
         for apk, manifest, resources, files, expected_foreground, expected_monochrome in (
             manifests_and_resources
         ):
