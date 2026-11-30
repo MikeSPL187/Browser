@@ -239,6 +239,11 @@ async function synchronizeV2(
     ? `${pushed} encrypted tab changes synchronized.`
     : pulled.applied > 0 ? `${pulled.applied} remote tab changes applied.` : "Tabs are current.",
   { ...(settings.v2Cursor ? { lastCursor: settings.v2Cursor } : {}), pendingChanges: 0 }));
+  const activeSecrets = await loadSessionSecrets();
+  if (!activeSecrets || activeSecrets.deviceToken !== secrets.deviceToken) {
+    stopRealtime();
+    return;
+  }
   ensureRealtime(api, settings, secrets);
 }
 
@@ -283,7 +288,7 @@ async function synchronizeV1(
   secrets: VaultSecrets,
   workspaceKey: Uint8Array,
 ): Promise<void> {
-  realtime?.stop(); realtime = null; realtimeIdentity = "";
+  stopRealtime();
   const pulled = await pullAndApplyV1(api, settings, secrets.deviceToken, workspaceKey);
   settings = { ...pulled.settings, protocolVersion: 1 };
   let change: EncryptedChange | undefined = settings.pendingTabChange;
@@ -338,7 +343,10 @@ async function handleRealtimeChange(frame: RealtimeChangeFrame): Promise<void> {
   await enqueueOperation(async () => {
     const settings = await loadSettings();
     const secrets = await loadSessionSecrets();
-    if (!settings || !secrets || settings.protocolVersion !== 2 || !settings.selection.tabs) return;
+    if (!settings || !secrets || settings.protocolVersion !== 2 || !settings.selection.tabs) {
+      stopRealtime();
+      return;
+    }
     const cursorState = classifyRealtimeCursor(settings.v2Cursor ?? "", frame.cursor);
     if (cursorState === "gap") { catchUp = true; return; }
     if (cursorState === "replay") return;
@@ -363,6 +371,7 @@ export async function synchronizeTabsOnce(): Promise<void> {
     return;
   }
   if (!await hasSyncPermissions(settings.selection)) {
+    stopRealtime();
     await saveStatus(status("permission-required", "Browser permission for the selected data types is missing.")); return;
   }
   await saveStatus(status("syncing", "Synchronizing encrypted tab changes …"));
@@ -418,9 +427,13 @@ export async function synchronizeTabs(): Promise<void> {
 async function handleLocalMutations(mutations: readonly TabMutationDraft[]): Promise<void> {
   if (applyingRemoteChange || mutations.length === 0) return;
   const settings = await loadSettings();
-  if (!settings || !settings.selection.tabs) return;
+  if (!settings || !settings.selection.tabs) {
+    stopRealtime();
+    return;
+  }
   const secrets = await loadSessionSecrets();
   if (!secrets) {
+    stopRealtime();
     if (settings.protocolVersion === 2 && !settings.v2ReconciliationPending) {
       await saveSettings({ ...settings, v2ReconciliationPending: true });
     } else if (settings.protocolVersion !== 2) {
@@ -494,11 +507,9 @@ export function startBackground(): void {
   const permissionChanged = () => { localTabsDirty = true; void synchronizeTabs(); };
   api.permissions.onAdded.addListener(permissionChanged);
   api.permissions.onRemoved.addListener(permissionChanged);
-  api.storage.onChanged.addListener((_changes, area) => {
-    if (area === "session") {
-      void loadSessionSecrets().then((secrets) => {
-        if (!secrets) stopRealtime();
-      }).catch(() => undefined);
+  api.storage.onChanged?.addListener((changes, area) => {
+    if (area === "session" && "candySyncSessionSecretsV1" in changes && !changes.candySyncSessionSecretsV1?.newValue) {
+      stopRealtime();
     }
   });
   api.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {

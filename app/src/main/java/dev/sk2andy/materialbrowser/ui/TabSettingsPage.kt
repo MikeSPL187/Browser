@@ -37,6 +37,7 @@ internal object TabSettingsTestTags {
     const val AddressBarLongPressAction = "tab_settings_address_bar_long_press_action"
     const val LinkLongPressAction = "tab_settings_link_long_press_action"
     const val ArchiveInactiveTabs = "tab_settings_archive_inactive_tabs"
+    const val SnoozedTabs = "tab_settings_snoozed_tabs"
 }
 
 /** What the tabs and gestures page shows (board W-SetTabs). */
@@ -73,10 +74,12 @@ internal fun TabsAndGesturesSettingsPage(
     profilesEnabled: Boolean,
     isAddressBarDockingEnabled: Boolean,
     archiveInactiveTabs: Boolean = true,
+    snoozedTabCount: Int = 0,
     addressBarLongPressAction: AddressBarLongPressAction = AddressBarLongPressAction.Default,
     linkLongPressAction: LinkLongPressAction = LinkLongPressAction.LinkPeek,
     onInactiveTabLifetimeChanged: (InactiveTabLifetime) -> Unit,
     onArchiveInactiveTabsChanged: (Boolean) -> Unit = {},
+    onOpenSnoozedTabs: (() -> Unit)? = null,
     onResidentTabLimitChanged: (Int) -> Unit,
     onTabOverviewModeChanged: (TabOverviewMode) -> Unit,
     onTabStackFolderModeChanged: (TabOverviewMode) -> Unit,
@@ -294,6 +297,26 @@ internal fun TabsAndGesturesSettingsPage(
     } else {
         null
     }
+    val snoozedTabsRow: CardRow? = onOpenSnoozedTabs?.let { openSnoozedTabs ->
+        { divider ->
+            SettingsCardLinkRow(
+                title = stringResource(R.string.snoozed_tabs_title),
+                summary = if (snoozedTabCount > 0) {
+                    pluralStringResource(
+                        R.plurals.snoozed_tabs_settings_count,
+                        snoozedTabCount,
+                        snoozedTabCount,
+                    )
+                } else {
+                    stringResource(R.string.snoozed_tabs_settings_summary)
+                },
+                dividerColor = dividerColor,
+                divider = divider,
+                onClick = openSnoozedTabs,
+                modifier = Modifier.testTag(TabSettingsTestTags.SnoozedTabs),
+            )
+        }
+    }
     val profilesRow: CardRow = { divider ->
         SettingsCardSwitchRow(
             title = stringResource(R.string.settings_profiles_title),
@@ -327,6 +350,7 @@ internal fun TabsAndGesturesSettingsPage(
                 residentLimitRow,
                 autoCloseRow,
                 archiveRow,
+                snoozedTabsRow,
                 profilesRow,
             ),
         )
@@ -334,6 +358,7 @@ internal fun TabsAndGesturesSettingsPage(
             R.string.settings_section_tabs to listOfNotNull(
                 autoCloseRow,
                 archiveRow,
+                snoozedTabsRow,
                 sortingRow,
                 closedTabUndoRow,
             ),

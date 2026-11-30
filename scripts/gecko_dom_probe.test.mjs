@@ -276,9 +276,14 @@ test('background rejects disabled stale malformed and removed targets', () => {
   }
   const harness = backgroundHarness(policy);
   harness.context.probeDom({ ...request, requestId: 1.5 });
+  assert.equal(harness.posted.length, 0);
   harness.context.tokenByTab.clear();
   harness.context.probeDom(request);
   assert.equal(harness.sent.length, 0);
+  assert.equal(harness.posted.length, 1);
+  assert.equal(harness.posted[0].type, 'dom-probe-result');
+  assert.equal(harness.posted[0].requestId, 1);
+  assert.equal(harness.posted[0].payload, null);
 });
 
 test('background rejects results after navigation or owner removal', async () => {

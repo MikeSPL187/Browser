@@ -35,9 +35,9 @@ import dev.sk2andy.materialbrowser.browser.engine.geckoInlineVideoOpenRequestFro
 import dev.sk2andy.materialbrowser.browser.engine.geckoInlineVideoStateFromMessage
 import dev.sk2andy.materialbrowser.browser.engine.geckoPictureInPicturePlaybackResultRoute
 import dev.sk2andy.materialbrowser.browser.engine.geckoPictureInPicturePreparationFromMessage
+import dev.sk2andy.materialbrowser.browser.engine.geckoPictureInPictureRestorationResultFromMessage
 import dev.sk2andy.materialbrowser.browser.engine.geckoScrollMetricsFromMessage
 import dev.sk2andy.materialbrowser.browser.engine.inlineVideoPresentationMessage
-import dev.sk2andy.materialbrowser.browser.engine.isGeckoPictureInPictureRestorationResult
 import dev.sk2andy.materialbrowser.browser.engine.pictureInPicturePlaybackMessage
 import dev.sk2andy.materialbrowser.browser.engine.pictureInPicturePreparationMessage
 import dev.sk2andy.materialbrowser.browser.engine.pictureInPictureRestorationMessage
@@ -100,8 +100,10 @@ internal class GeckoViewPrivacyHostRuntime(
         val session: GeckoSession,
         val sink: GeckoPrivacyEventSink,
         var handshake: GeckoPrivacyBindingHandshake = GeckoPrivacyBindingHandshake(),
+        var tabId: Int? = null,
         var policy: GeckoPrivacyPolicy = GeckoPrivacyPolicy.Disabled,
         val policyReadyCallbacks: MutableList<() -> Unit> = mutableListOf(),
+        val sessionReadyCallbacks: MutableList<() -> Unit> = mutableListOf(),
         var bound: (() -> Unit)? = null,
         var failed: ((String) -> Unit)? = null,
         var timeout: Runnable? = null,
@@ -186,6 +188,9 @@ internal class GeckoViewPrivacyHostRuntime(
     private var nextInlineVideoPresentationRequestId = 0L
     private val initializationTimeout = Runnable {
         fail(IllegalStateException("Candy Privacy host initialization timed out"))
+    }
+    private val reconnectTimeout = Runnable {
+        fail(IllegalStateException("Candy Privacy host disconnected"))
     }
 
     init {
@@ -343,10 +348,10 @@ internal class GeckoViewPrivacyHostRuntime(
                     return
                 }
                 runWhenReady(binding) {
-                    if (binding.handshake.isCurrentPolicyAcknowledged) {
+                    if (binding.handshake.isReady) {
                         requestTextInputOcclusion(binding, viewportRect, mode, onResult)
                     } else {
-                        binding.policyReadyCallbacks += {
+                        binding.sessionReadyCallbacks += {
                             requestTextInputOcclusion(binding, viewportRect, mode, onResult)
                         }
                     }
@@ -357,7 +362,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 val currentPort = port
                 if (!BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS || session.settings.usePrivateMode ||
                     bindings[token] !== binding || currentPort == null || failureDescription != null ||
-                    !binding.handshake.isCurrentPolicyAcknowledged
+                    !binding.handshake.isReady
                 ) {
                     onResult(null)
                     return
@@ -459,6 +464,8 @@ internal class GeckoViewPrivacyHostRuntime(
                 val readerResult = clearReaderRequest(binding)
                 val policyCallbacks = binding.policyReadyCallbacks.toList()
                 binding.policyReadyCallbacks.clear()
+                val sessionCallbacks = binding.sessionReadyCallbacks.toList()
+                binding.sessionReadyCallbacks.clear()
                 binding.bound = null
                 binding.failed = null
                 extension?.let { installed ->
@@ -476,6 +483,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 )
                 policyCallbacks.forEach { callback -> callback() }
                 readerResult?.invoke(null)
+                sessionCallbacks.forEach { callback -> callback() }
             }
         }
     }
@@ -554,6 +562,7 @@ internal class GeckoViewPrivacyHostRuntime(
         refreshTimeout(binding)
         port?.postMessage(
             policy.toMessage(binding.token, binding.handshake.publishedRevision)
+                .apply { binding.tabId?.let { put("tabId", it) } }
                 .put("domDiagnosticsEnabled", BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && !binding.session.settings.usePrivateMode)
                 .put(
                     "performanceDiagnosticsEnabled",
@@ -579,6 +588,8 @@ internal class GeckoViewPrivacyHostRuntime(
             "webrtc-policy-ready" -> {
                 if (value.optLong("revision", -1) != webRtcPolicyRevision) return
                 webRtcPolicyReady = true
+                mainHandler.removeCallbacks(reconnectTimeout)
+                republishActiveBindings()
                 releaseIfReady()
                 val callbacks = webRtcPolicyReadyCallbacks.toList()
                 webRtcPolicyReadyCallbacks.clear()
@@ -613,6 +624,7 @@ internal class GeckoViewPrivacyHostRuntime(
                     revision = value.optLong("revision", -1),
                 )
                 if (!transition.accepted) return
+                value.optInt("tabId", -1).takeIf { it >= 0 }?.let { binding.tabId = it }
                 binding.handshake = transition.state
                 refreshTimeout(binding)
                 completeBindingIfReady(binding)
@@ -740,8 +752,9 @@ internal class GeckoViewPrivacyHostRuntime(
         val connectedPort = port
         if (
             bindings[binding.token] !== binding ||
+            failureDescription != null ||
             connectedPort == null ||
-            !binding.handshake.isCurrentPolicyAcknowledged
+            !binding.handshake.isReady
         ) {
             onResult(TextInputOcclusionProbeResult.NoFocusedTextInput)
             return
@@ -1167,16 +1180,13 @@ internal class GeckoViewPrivacyHostRuntime(
         ) {
             GeckoPictureInPicturePlaybackResultRoute.Restoration -> {
                 val requestId = binding.pictureInPictureRestorationRequestId ?: return
-                if (
-                    isGeckoPictureInPictureRestorationResult(
-                        message = value,
-                        currentRevision = binding.handshake.publishedRevision,
-                        currentNavigationGeneration = binding.policy.navigationGeneration,
-                        expectedRequestId = requestId,
-                    )
-                ) {
-                    clearPictureInPictureRestorationRequest(binding)?.invoke(true)
-                }
+                val restored = geckoPictureInPictureRestorationResultFromMessage(
+                    message = value,
+                    currentRevision = binding.handshake.publishedRevision,
+                    currentNavigationGeneration = binding.policy.navigationGeneration,
+                    expectedRequestId = requestId,
+                ) ?: return
+                clearPictureInPictureRestorationRequest(binding)?.invoke(restored)
             }
             GeckoPictureInPicturePlaybackResultRoute.Preparation -> {
                 val requestId = binding.pictureInPicturePreparationRequestId ?: return
@@ -1363,6 +1373,28 @@ internal class GeckoViewPrivacyHostRuntime(
     private fun completeBindingIfReady(binding: Binding) {
         if (!binding.handshake.isReady || bindings[binding.token] !== binding) return
         binding.bound?.also { binding.bound = null }?.invoke()
+        val callbacks = binding.sessionReadyCallbacks.toList()
+        binding.sessionReadyCallbacks.clear()
+        callbacks.forEach { callback -> callback() }
+    }
+
+    private fun scheduleReconnectTimeout() {
+        mainHandler.removeCallbacks(reconnectTimeout)
+        mainHandler.postDelayed(reconnectTimeout, INITIALIZATION_TIMEOUT_MILLIS)
+    }
+
+    private fun republishActiveBindings() {
+        bindings.values.toList().forEach { binding ->
+            if (bindings[binding.token] !== binding || binding.handshake.publishedRevision == 0L) {
+                return@forEach
+            }
+            if (!binding.handshake.sessionBound) {
+                binding.handshake = GeckoPrivacyBindingHandshakeRules.resetForReconnect(
+                    binding.handshake,
+                )
+            }
+            publish(binding, binding.policy)
+        }
     }
 
     private fun cancelTimeout(binding: Binding) {
@@ -1404,6 +1436,7 @@ internal class GeckoViewPrivacyHostRuntime(
     private fun fail(error: Throwable) {
         if (failureDescription != null) return
         mainHandler.removeCallbacks(initializationTimeout)
+        mainHandler.removeCallbacks(reconnectTimeout)
         pendingUntilReady.clear()
         val webRtcCallbacks = webRtcPolicyReadyCallbacks.toList()
         webRtcPolicyReadyCallbacks.clear()
@@ -1420,6 +1453,7 @@ internal class GeckoViewPrivacyHostRuntime(
         initializationCallbacks.clear()
         callbacks.forEach { callback -> callback(false) }
         val policyCallbacks = mutableListOf<() -> Unit>()
+        val sessionCallbacks = mutableListOf<() -> Unit>()
         val readerResults = bindings.values.mapNotNull { binding ->
             cancelPendingInlineVideoOpen(binding)
             binding.domProbe.cancel()
@@ -1432,6 +1466,8 @@ internal class GeckoViewPrivacyHostRuntime(
             val readerResult = clearReaderRequest(binding)
             policyCallbacks += binding.policyReadyCallbacks
             binding.policyReadyCallbacks.clear()
+            sessionCallbacks += binding.sessionReadyCallbacks
+            binding.sessionReadyCallbacks.clear()
             binding.bound = null
             binding.failed?.invoke(description)
             readerResult
@@ -1439,6 +1475,7 @@ internal class GeckoViewPrivacyHostRuntime(
         webRtcCallbacks.forEach { callback -> callback() }
         policyCallbacks.forEach { callback -> callback() }
         readerResults.forEach { result -> result(null) }
+        sessionCallbacks.forEach { callback -> callback() }
         Log.e(TAG, "Candy Privacy host unavailable", error)
     }
 
@@ -1453,11 +1490,23 @@ internal class GeckoViewPrivacyHostRuntime(
                 connectedPort.disconnect()
                 return
             }
+            if (failureDescription != null) {
+                connectedPort.disconnect()
+                return
+            }
+            val reconnecting = initializationComplete || port != null
             // A new port means the background page started again. The old port is left to Gecko,
             // which disconnects it with the old page. Disconnecting it here as well crashes when
             // Gecko's own disconnect is already queued: GeckoView then shuts the port's dispatcher
             // down twice (NullHandle in EventDispatcher.shutdownNative). Its messages are ignored.
             port = connectedPort
+            extensionRulesReady = false
+            webRtcPolicyReady = false
+            if (reconnecting) {
+                webRtcPolicyRevision++
+                bindings.values.forEach(::cancelTimeout)
+                scheduleReconnectTimeout()
+            }
             connectedPort.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, sourcePort: WebExtension.Port) {
                     this@GeckoViewPrivacyHostRuntime.onPortMessage(message, sourcePort)
@@ -1468,8 +1517,9 @@ internal class GeckoViewPrivacyHostRuntime(
                         port = null
                         extensionRulesReady = false
                         webRtcPolicyReady = false
-                        if (initializationComplete) {
-                            fail(IllegalStateException("Candy Privacy host disconnected"))
+                        bindings.values.forEach(::cancelTimeout)
+                        if (initializationComplete && failureDescription == null) {
+                            scheduleReconnectTimeout()
                         }
                     }
                 }

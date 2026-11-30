@@ -496,9 +496,7 @@ private class SystemWebViewBrowserEngineSession(
     override fun execute(command: BrowserEngineCommand) {
         if (closed) return
         when (command.type) {
-            BrowserEngineCommandType.Load -> loadUrlWithPrivacySignals(
-                requireNotNull(command.address),
-            )
+            BrowserEngineCommandType.Load -> loadDirectUrl(requireNotNull(command.address))
             BrowserEngineCommandType.ReplaceHistory -> {
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
@@ -515,7 +513,7 @@ private class SystemWebViewBrowserEngineSession(
                 if (BrowserUriPolicy.normalizeHttpUrl(historyUrlAtOffset(0)) == safeUrl) {
                     reloadWithPrivacySignals()
                 } else {
-                    loadUrlWithPrivacySignals(safeUrl)
+                    loadDirectUrl(safeUrl)
                 }
             }
             BrowserEngineCommandType.Back -> if (webView.canGoBack()) webView.goBack()
@@ -1419,6 +1417,15 @@ private class SystemWebViewBrowserEngineSession(
                     destroyPopup.run()
                     return true
                 }
+
+                override fun onRenderProcessGone(
+                    popupView: WebView,
+                    detail: RenderProcessGoneDetail,
+                ): Boolean {
+                    popupView.removeCallbacks(destroyPopup)
+                    destroyPopup.run()
+                    return true
+                }
             }
             popup.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
                 val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
@@ -1746,6 +1753,22 @@ private class SystemWebViewBrowserEngineSession(
         doNotTrackEnabled = privacyPolicy.doNotTrackEnabled,
         globalPrivacyControlEnabled = privacyPolicy.globalPrivacyControlEnabled,
     )
+
+    private fun loadDirectUrl(rawUrl: String) {
+        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(rawUrl) ?: return
+        val decision = navigationRequestListener?.onNavigationRequest(
+            GeckoMainFrameNavigationRequest(
+                url = safeUrl,
+                isRedirect = false,
+                hasUserGesture = false,
+                isDirectNavigation = true,
+                target = BrowserEngineNavigationTarget.Current,
+            ),
+        ) ?: GeckoNavigationRequestDecision.Allow
+        if (decision == GeckoNavigationRequestDecision.Allow) {
+            loadUrlWithPrivacySignals(safeUrl)
+        }
+    }
 
     private fun loadUrlWithPrivacySignals(url: String) {
         privacySignalHeaderRefreshPending = false

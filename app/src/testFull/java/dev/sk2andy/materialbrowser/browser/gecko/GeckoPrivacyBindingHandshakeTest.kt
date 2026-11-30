@@ -91,4 +91,33 @@ class GeckoPrivacyBindingHandshakeTest {
         assertFalse(rebound.sessionBound)
         assertTrue(previous.authenticatedBindingRevisions.contains(1))
     }
+
+    @Test
+    fun `reconnect reset preserves monotonic revisions rejects stale ones and restarts bootstrap`() {
+        var state = GeckoPrivacyBindingHandshakeRules.publish(GeckoPrivacyBindingHandshake())
+        state = GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(state, revision = 1).state
+        state = GeckoPrivacyBindingHandshakeRules.authenticateSession(state, revision = 1).state
+
+        val reset = GeckoPrivacyBindingHandshakeRules.resetForReconnect(state)
+        assertFalse(reset.bootstrapStarted)
+        assertFalse(reset.sessionBound)
+        assertFalse(reset.isCurrentPolicyAcknowledged)
+        assertFalse(GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(reset, revision = 1).accepted)
+
+        val republished = GeckoPrivacyBindingHandshakeRules.publish(reset)
+        assertFalse(
+            GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(republished, revision = 1).accepted,
+        )
+        val ack = GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(republished, revision = 2)
+        assertTrue(ack.accepted)
+        assertTrue(ack.startBootstrap)
+        assertFalse(
+            GeckoPrivacyBindingHandshakeRules.authenticateSession(ack.state, revision = 1).accepted,
+        )
+        val auth = GeckoPrivacyBindingHandshakeRules.authenticateSession(ack.state, revision = 2)
+        assertTrue(auth.accepted)
+        val bound = GeckoPrivacyBindingHandshakeRules.bindSession(auth.state, revision = 2)
+        assertTrue(bound.accepted)
+        assertTrue(bound.state.isReady)
+    }
 }

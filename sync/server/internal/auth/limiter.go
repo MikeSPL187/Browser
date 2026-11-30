@@ -77,7 +77,10 @@ func (l *AttemptLimiter) prune(now time.Time) {
 	if len(l.entries) <= maxLimiterKeys {
 		return
 	}
-	for key := range l.entries {
+	for key, state := range l.entries {
+		if now.Before(state.blockedUntil) {
+			continue
+		}
 		delete(l.entries, key)
 		if len(l.entries) <= maxLimiterKeys/2 {
 			return

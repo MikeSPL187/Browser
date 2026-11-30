@@ -331,6 +331,7 @@ syncNowButton.addEventListener("click", async () => {
 });
 
 lockButton.addEventListener("click", async () => {
+  await extensionApi().runtime.sendMessage({ type: "LOCK" }).catch(() => undefined);
   await clearSessionSecrets();
   try {
     await extensionApi().runtime.sendMessage({ type: "LOCK" });

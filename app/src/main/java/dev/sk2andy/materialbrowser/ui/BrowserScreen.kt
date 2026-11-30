@@ -1744,9 +1744,7 @@ internal fun BrowserScreen(
                 permissionRadarOrigin = null
                 rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             },
-            onEditCapsule = { capsule ->
-                openSiteCapsuleEditor(existing = capsule, sourceTab = null)
-            },
+            onEditCapsule = { openSiteCapsuleEditor(existing = it, sourceTab = null) },
             onDeleteCapsule = { capsule -> pendingCapsuleDelete = capsule },
             onImportUserScript = onImportUserScript,
             onImportFavoriteBookmarks = onImportFavoriteBookmarks,
@@ -1760,11 +1758,10 @@ internal fun BrowserScreen(
             onShowReleaseNotes = { leaveSettings(onShowReleaseNotes) },
             onOpenTabOverview = { leaveSettings(openTabOverview) },
             onOpenFavorites = { leaveSettings(onOpenFavorites) },
+            snoozedTabCount = visibleSnoozedTabs.size,
+            onOpenSnoozedTabs = { leaveSettings { snoozedTabsVisible = true } },
             onClearData = { clearDialogVisible = true },
-            onOpenLegalUrl = { url ->
-                settingsVisible = false
-                controller.openUrl(url, inNewTab = true)
-            },
+            onOpenLegalUrl = { url -> leaveSettings { controller.openUrl(url, inNewTab = true) } },
             onOpenFirefoxExtensions = onManageFirefoxExtensions,
             onDismiss = { settingsVisible = false },
         ) }

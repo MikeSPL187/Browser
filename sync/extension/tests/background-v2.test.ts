@@ -45,10 +45,13 @@ test("v2 initializes with encrypted opens, keeps v1 cursor separate, and drains 
   const originalWebSocket = globalThis.WebSocket;
   class QuietWebSocket {
     readyState = 0;
+    closed = false;
+    constructor() { sockets.push(this); }
     addEventListener(): void {}
     send(): void {}
-    close(): void {}
+    close(): void { this.closed = true; this.readyState = 3; }
   }
+  const sockets: QuietWebSocket[] = [];
   globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -71,6 +74,17 @@ test("v2 initializes with encrypted opens, keeps v1 cursor separate, and drains 
     const { synchronizeTabsOnce } = await import("../src/background/background.js");
     await synchronizeTabsOnce();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sockets.length, 1);
+    assert.equal(sockets[0]!.closed, false);
+
+    // Clearing session secrets (lock) must tear down the active realtime WebSocket
+    // and prevent further ticket requests.
+    const ticketsBeforeLock = requests.filter((entry) => entry === "POST /v2/realtime/tickets").length;
+    session.delete("candySyncSessionSecretsV1");
+    await synchronizeTabsOnce();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sockets[0]!.closed, true);
+    assert.equal(requests.filter((entry) => entry === "POST /v2/realtime/tickets").length, ticketsBeforeLock);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.WebSocket = originalWebSocket;

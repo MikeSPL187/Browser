@@ -42,25 +42,31 @@ internal class BrowsingHistoryRepository private constructor(
     private val store = BrowserSessionStore(appContext)
     private val recallRepository = RecallRepository.get(appContext)
 
+    /** Fast lock for in-memory cache and scheduling flags only; never held across disk or SQLite I/O. */
+    private val stateLock = Any()
+
+    /** Serializes disk and Recall writes; always acquired outer to [stateLock] when both are needed. */
+    private val ioLock = Any()
+
     /**
      * The history, read once and kept while the file stays as this process left it; a file
      * replaced from outside (a data transfer) is read again.
      */
     private var cache: List<HistoryEntry>? = null
     private var cacheStamp: String? = null
+    private var cacheVersion = 0L
 
     /** A visit waits to be saved: the next background write saves the history as it is then. */
     private var saveScheduled = false
 
     /**
-     * The background write is replacing the file now, outside this object's lock: a page that
-     * records a visit or a title meanwhile must not wait for the disk. The file's stamp changes under
-     * it, so the cache is trusted until the write ends; every other write waits for it first
-     * ([awaitBackgroundWrite]), so a clear is never undone by the older copy landing after it.
+     * A write is replacing the file now, outside [stateLock]: a page that records a visit or a
+     * title meanwhile must not wait for the disk. The file's stamp changes under it, so the cache
+     * is trusted until the write ends.
      */
     private var backgroundWriting = false
 
-    private fun current(): List<HistoryEntry> {
+    private fun currentLocked(): List<HistoryEntry> {
         cache?.takeIf { backgroundWriting || store.historyStamp() == cacheStamp }?.let { return it }
         // Changed from outside: what is saved wins over a visit still waiting to be saved.
         saveScheduled = false
@@ -70,95 +76,75 @@ internal class BrowsingHistoryRepository private constructor(
         }
     }
 
-    /** [updated] once the store has it; the cache follows only a write that succeeded. */
-    private fun committed(updated: List<HistoryEntry>, saved: Boolean): Boolean {
-        if (saved) {
-            cache = updated
-            cacheStamp = store.historyStamp()
-        }
-        return saved
-    }
-
-    @Synchronized
-    fun snapshot(): List<HistoryEntry> = current()
+    fun snapshot(): List<HistoryEntry> = synchronized(stateLock) { currentLocked() }
 
     /**
      * Records a visit. It shows at once and is saved in the background: a visit lost to a crash in
-     * that moment costs less than a stalled frame on every page. The Recall text of a visit that
-     * falls off the end is deleted first, as before: it must not outlive its visit.
+     * that moment costs less than a stalled frame on every page. Evicted Recall rows are queued on
+     * Recall's serialized executor immediately without blocking the caller.
      */
-    @Synchronized
     fun record(entry: HistoryEntry): HistoryRecordResult {
-        val current = current()
-        if (recordingMode() == HistoryRecordingMode.Disabled) {
-            return HistoryRecordResult(history = current, recorded = false)
+        val evicted: List<HistoryEntry>
+        val result = synchronized(stateLock) {
+            val current = currentLocked()
+            if (recordingMode() == HistoryRecordingMode.Disabled) {
+                return HistoryRecordResult(history = current, recorded = false)
+            }
+            val updated = BrowsingLibraryRules.addHistory(current, entry)
+            if (updated == current) return HistoryRecordResult(history = current, recorded = false)
+            val retainedKeys = updated.mapNotNullTo(hashSetOf(), ::documentKey)
+            evicted = current.filter { existing -> documentKey(existing) !in retainedKeys }
+            cache = updated
+            cacheVersion += 1L
+            scheduleSaveLocked()
+            HistoryRecordResult(history = updated, recorded = true)
         }
-        val updated = BrowsingLibraryRules.addHistory(current, entry)
-        if (updated == current) return HistoryRecordResult(history = current, recorded = false)
-        val retainedKeys = updated.mapNotNullTo(hashSetOf(), ::documentKey)
-        val evicted = current.filter { existing -> documentKey(existing) !in retainedKeys }
-        if (evicted.isNotEmpty() && !recallRepository.deleteEntries(evicted)) {
-            return HistoryRecordResult(history = current, recorded = false)
+        if (evicted.isNotEmpty()) {
+            recallRepository.deleteEntriesAsync(evicted)
         }
-        cache = updated
-        scheduleSave()
-        return HistoryRecordResult(history = updated, recorded = true)
+        return result
     }
 
     /** Renames one saved visit to a page title that arrived after it was recorded. */
-    @Synchronized
-    fun updateTitle(visitId: String, title: String): HistoryRecordResult {
-        val current = current()
+    fun updateTitle(visitId: String, title: String): HistoryRecordResult = synchronized(stateLock) {
+        val current = currentLocked()
         val updated = BrowsingLibraryRules.renameHistoryVisit(current, visitId, title)
-        if (updated == current) return HistoryRecordResult(history = current, recorded = false)
+        if (updated == current) return@synchronized HistoryRecordResult(history = current, recorded = false)
         cache = updated
-        scheduleSave()
-        return HistoryRecordResult(history = updated, recorded = true)
+        cacheVersion += 1L
+        scheduleSaveLocked()
+        HistoryRecordResult(history = updated, recorded = true)
     }
 
-    private fun scheduleSave() {
+    private fun scheduleSaveLocked() {
         if (saveScheduled) return
         saveScheduled = true
         background.execute(::saveNow)
     }
 
     /**
-     * Writes the history as it is at this moment. The copy is taken under the lock, the file is
-     * written outside it, and writes that change the history wait for this one first, so a clear
-     * that comes later is never undone by this older copy.
+     * Writes the history as it is at this moment. Serialized by [ioLock] without holding
+     * [stateLock] during disk I/O so main-thread visits and snapshots never stall.
      */
     private fun saveNow() {
-        val history = synchronized(this) {
-            if (!saveScheduled) return
-            saveScheduled = false
-            val snapshot = cache ?: return
-            backgroundWriting = true
-            snapshot
-        }
-        var saved = false
-        try {
-            saved = store.commitHistory(history)
-        } finally {
-            synchronized(this) {
-                backgroundWriting = false
-                // A visit that came meanwhile is in the cache and has its own save scheduled; after a
-                // failed write the cache stays ahead of the file, as before, until the next save.
-                if (saved) cacheStamp = store.historyStamp()
-                lock.notifyAll()
+        synchronized(ioLock) {
+            val history = synchronized(stateLock) {
+                if (!saveScheduled) return
+                saveScheduled = false
+                val snapshot = cache ?: return
+                backgroundWriting = true
+                snapshot
+            }
+            var saved = false
+            try {
+                saved = store.commitHistory(history)
+            } finally {
+                synchronized(stateLock) {
+                    backgroundWriting = false
+                    if (saved) cacheStamp = store.historyStamp()
+                }
             }
         }
-    }
-
-    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    private val lock: Object get() = this as Object
-
-    /**
-     * Lets a background write finish before another write replaces the file. Called under the lock
-     * first thing in every change that writes, before it reads the history: the wait releases the
-     * lock, and a visit recorded meanwhile must be part of what that change writes.
-     */
-    private fun awaitBackgroundWrite() {
-        while (backgroundWriting) lock.wait()
     }
 
     /**
@@ -166,52 +152,55 @@ internal class BrowsingHistoryRepository private constructor(
      * process right after, and the archive must hold the last visits too (M-05). True when nothing
      * waits or the write succeeded.
      */
-    @Synchronized
-    fun flush(): Boolean {
-        awaitBackgroundWrite()
-        if (!saveScheduled) return true
-        saveScheduled = false
-        val history = cache ?: return true
-        return committed(history, store.commitHistory(history))
+    fun flush(): Boolean = synchronized(ioLock) {
+        val history = synchronized(stateLock) {
+            if (!saveScheduled) return@synchronized null
+            saveScheduled = false
+            backgroundWriting = true
+            cache
+        } ?: return@synchronized true
+        var saved = false
+        try {
+            saved = store.commitHistory(history)
+            saved
+        } finally {
+            synchronized(stateLock) {
+                backgroundWriting = false
+                if (saved) cacheStamp = store.historyStamp()
+            }
+        }
     }
 
-    @Synchronized
-    fun remove(entries: Collection<HistoryEntry>): HistoryMutationResult {
-        awaitBackgroundWrite()
-        val current = current()
+    fun remove(entries: Collection<HistoryEntry>): HistoryMutationResult = synchronized(ioLock) {
         if (!recallRepository.deleteEntries(entries)) {
-            return HistoryMutationResult(history = current, committed = false)
+            return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        return mutateResult(current) { history ->
+        mutateResultLocked { history ->
             BrowsingHistoryRules.removeEntries(history, entries)
         }
     }
 
-    @Synchronized
     fun clearProfiles(
         profileIds: Set<String>,
         trailTabIds: Set<String> = emptySet(),
         recallAlreadyDeleted: Boolean = false,
-    ): HistoryMutationResult {
-        awaitBackgroundWrite()
+    ): HistoryMutationResult = synchronized(ioLock) {
         if (!recallAlreadyDeleted && !recallRepository.deleteProfiles(profileIds)) {
-            return HistoryMutationResult(history = current(), committed = false)
+            return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        return mutateWithTrailRedaction(trailTabIds) { current ->
+        mutateWithTrailRedactionLocked(trailTabIds) { current ->
             BrowsingHistoryRules.removeProfiles(current, profileIds)
         }
     }
 
-    @Synchronized
     fun clearRange(
         request: HistoryClearRequest,
         trailTabIds: Set<String> = emptySet(),
-    ): HistoryMutationResult {
-        awaitBackgroundWrite()
+    ): HistoryMutationResult = synchronized(ioLock) {
         if (!recallRepository.deleteRange(request)) {
-            return HistoryMutationResult(history = current(), committed = false)
+            return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        return mutateWithTrailRedaction(
+        mutateWithTrailRedactionLocked(
             trailTabIds = trailTabIds,
             sinceInclusiveMillis = request.sinceInclusiveMillis,
             untilExclusiveMillis = request.untilExclusiveMillis,
@@ -220,42 +209,41 @@ internal class BrowsingHistoryRepository private constructor(
         }
     }
 
-    @Synchronized
-    fun clear(): HistoryMutationResult {
-        awaitBackgroundWrite()
-        val current = current()
+    fun clear(): HistoryMutationResult = synchronized(ioLock) {
         if (!recallRepository.clear()) {
-            return HistoryMutationResult(history = current, committed = false)
+            return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        return mutateResult(current) { emptyList() }
+        mutateResultLocked { emptyList() }
     }
 
-    @Synchronized
     fun recordingMode(): HistoryRecordingMode = store.loadHistoryRecordingMode()
 
-    @Synchronized
-    fun setRecordingMode(mode: HistoryRecordingMode): Boolean =
+    fun setRecordingMode(mode: HistoryRecordingMode): Boolean = synchronized(ioLock) {
         store.saveHistoryRecordingMode(
             mode = mode,
             sessionActive = mode == HistoryRecordingMode.ClearOnExit,
         )
+    }
 
-    @Synchronized
     fun beginSession() {
-        awaitBackgroundWrite()
-        val clearsOnExit = recordingMode() == HistoryRecordingMode.ClearOnExit
-        if (clearsOnExit && store.loadHistorySessionActive()) {
-            saveClearedHistoryWithTrailRedaction(
-                sessionActive = true,
-            )
-        } else {
-            store.saveHistorySessionActive(clearsOnExit)
+        synchronized(ioLock) {
+            val clearsOnExit = recordingMode() == HistoryRecordingMode.ClearOnExit
+            if (clearsOnExit && store.loadHistorySessionActive()) {
+                val versionBefore = synchronized(stateLock) { cacheVersion }
+                saveClearedHistoryWithTrailRedactionLocked(
+                    sessionActive = true,
+                    versionBefore = versionBefore,
+                )
+            } else {
+                store.saveHistorySessionActive(clearsOnExit)
+            }
         }
     }
 
-    @Synchronized
     fun markForegroundSessionActive() {
-        store.saveHistorySessionActive(recordingMode() == HistoryRecordingMode.ClearOnExit)
+        synchronized(ioLock) {
+            store.saveHistorySessionActive(recordingMode() == HistoryRecordingMode.ClearOnExit)
+        }
     }
 
     fun clearOnExit(): Boolean = clearOnExit(
@@ -267,61 +255,82 @@ internal class BrowsingHistoryRepository private constructor(
         isSessionCurrent: () -> Boolean,
         untilExclusiveMillis: Long,
     ): Boolean {
-        val shouldClear = synchronized(this) {
-            recordingMode() == HistoryRecordingMode.ClearOnExit && isSessionCurrent()
-        }
-        if (!shouldClear) return false
-        val recallCleared = if (untilExclusiveMillis == Long.MAX_VALUE) {
-            recallRepository.clear()
-        } else {
-            recallRepository.deleteRange(
-                HistoryClearRequest(
-                    profileIds = regularProfileIds(),
-                    sinceInclusiveMillis = Long.MIN_VALUE,
-                    untilExclusiveMillis = untilExclusiveMillis,
-                ),
-            )
-        }
-        if (!recallCleared) return false
-        return synchronized(this) {
-            awaitBackgroundWrite()
+        if (recordingMode() != HistoryRecordingMode.ClearOnExit || !isSessionCurrent()) return false
+        return synchronized(ioLock) {
+            if (recordingMode() != HistoryRecordingMode.ClearOnExit) return@synchronized false
+            val recallCleared = if (untilExclusiveMillis == Long.MAX_VALUE) {
+                recallRepository.clear()
+            } else {
+                recallRepository.deleteRange(
+                    HistoryClearRequest(
+                        profileIds = regularProfileIds(),
+                        sinceInclusiveMillis = Long.MIN_VALUE,
+                        untilExclusiveMillis = untilExclusiveMillis,
+                    ),
+                )
+            }
+            if (!recallCleared) return@synchronized false
             val sessionStillCurrent = isSessionCurrent()
+            val (current, versionBefore) = synchronized(stateLock) {
+                currentLocked() to cacheVersion
+            }
             val retainedHistory = if (sessionStillCurrent) {
                 emptyList()
             } else {
-                current().filter { entry ->
+                current.filter { entry ->
                     entry.lastVisitedAt >= untilExclusiveMillis
                 }
             }
-            saveClearedHistoryWithTrailRedaction(
+            saveClearedHistoryWithTrailRedactionLocked(
                 sessionActive = !sessionStillCurrent &&
                     recordingMode() == HistoryRecordingMode.ClearOnExit,
                 clearRecall = false,
                 retainedHistory = retainedHistory,
                 untilExclusiveMillis = untilExclusiveMillis,
+                versionBefore = versionBefore,
             )
         }
     }
 
-    private fun mutateResult(
-        current: List<HistoryEntry> = current(),
+    private fun mutateResultLocked(
         transform: (List<HistoryEntry>) -> List<HistoryEntry>,
     ): HistoryMutationResult {
+        val (current, versionBefore) = synchronized(stateLock) {
+            backgroundWriting = true
+            currentLocked() to cacheVersion
+        }
         val updated = transform(current)
-        val committed = updated == current || committed(updated, store.commitHistory(updated))
+        var committed = false
+        try {
+            committed = updated == current || store.commitHistory(updated)
+        } finally {
+            synchronized(stateLock) {
+                backgroundWriting = false
+                if (committed) {
+                    applyCommittedMutationLocked(
+                        updated = updated,
+                        versionBefore = versionBefore,
+                        transform = transform,
+                    )
+                }
+            }
+        }
         return HistoryMutationResult(
             history = if (committed) updated else current,
             committed = committed,
         )
     }
 
-    private fun mutateWithTrailRedaction(
+    private fun mutateWithTrailRedactionLocked(
         trailTabIds: Set<String>,
         sinceInclusiveMillis: Long = Long.MIN_VALUE,
         untilExclusiveMillis: Long = Long.MAX_VALUE,
         transform: (List<HistoryEntry>) -> List<HistoryEntry>,
     ): HistoryMutationResult {
-        val current = current()
+        val (current, versionBefore) = synchronized(stateLock) {
+            backgroundWriting = true
+            currentLocked() to cacheVersion
+        }
         val updated = transform(current)
         val redaction = trailRedaction(
             tabIds = trailTabIds,
@@ -329,27 +338,40 @@ internal class BrowsingHistoryRepository private constructor(
             untilExclusiveMillis = untilExclusiveMillis,
         )
         if (updated == current && redaction == null) {
+            synchronized(stateLock) { backgroundWriting = false }
             return HistoryMutationResult(history = updated, committed = true)
         }
-        val saved = committed(
-            updated,
-            if (redaction == null) {
+        var saved = false
+        try {
+            saved = if (redaction == null) {
                 store.commitHistory(updated)
             } else {
                 store.saveHistoryAndTrailRedaction(updated, redaction)
-            },
-        )
+            }
+        } finally {
+            synchronized(stateLock) {
+                backgroundWriting = false
+                if (saved) {
+                    applyCommittedMutationLocked(
+                        updated = updated,
+                        versionBefore = versionBefore,
+                        transform = transform,
+                    )
+                }
+            }
+        }
         return HistoryMutationResult(
             history = if (saved) updated else current,
             committed = saved,
         )
     }
 
-    private fun saveClearedHistoryWithTrailRedaction(
+    private fun saveClearedHistoryWithTrailRedactionLocked(
         sessionActive: Boolean,
         clearRecall: Boolean = true,
         retainedHistory: List<HistoryEntry> = emptyList(),
         untilExclusiveMillis: Long = Long.MAX_VALUE,
+        versionBefore: Long,
     ): Boolean {
         if (clearRecall && !recallRepository.clear()) return false
         val redaction = trailRedaction(
@@ -357,9 +379,10 @@ internal class BrowsingHistoryRepository private constructor(
             sinceInclusiveMillis = Long.MIN_VALUE,
             untilExclusiveMillis = untilExclusiveMillis,
         )
-        return committed(
-            retainedHistory,
-            if (redaction == null) {
+        synchronized(stateLock) { backgroundWriting = true }
+        var saved = false
+        try {
+            saved = if (redaction == null) {
                 store.saveHistoryAndSessionState(retainedHistory, sessionActive)
             } else {
                 store.saveHistoryAndTrailRedaction(
@@ -367,8 +390,43 @@ internal class BrowsingHistoryRepository private constructor(
                     redaction = redaction,
                     sessionActive = sessionActive,
                 )
-            },
-        )
+            }
+        } finally {
+            synchronized(stateLock) {
+                backgroundWriting = false
+                if (saved) {
+                    applyCommittedMutationLocked(
+                        updated = retainedHistory,
+                        versionBefore = versionBefore,
+                        transform = { latest ->
+                            if (untilExclusiveMillis == Long.MAX_VALUE) {
+                                emptyList()
+                            } else {
+                                latest.filter { entry -> entry.lastVisitedAt >= untilExclusiveMillis }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        return saved
+    }
+
+    private fun applyCommittedMutationLocked(
+        updated: List<HistoryEntry>,
+        versionBefore: Long,
+        transform: (List<HistoryEntry>) -> List<HistoryEntry>,
+    ) {
+        cacheStamp = store.historyStamp()
+        if (cacheVersion == versionBefore) {
+            cache = updated
+        } else {
+            // A main-thread record/retitle arrived while disk I/O was in flight; re-apply the
+            // mutation over the newer in-memory list and persist asynchronously.
+            cache = transform(cache ?: updated)
+            cacheVersion += 1L
+            scheduleSaveLocked()
+        }
     }
 
     private fun persistentRegularTabIds(): Set<String> = buildSet {
@@ -382,7 +440,7 @@ internal class BrowsingHistoryRepository private constructor(
 
     private fun regularProfileIds(): Set<String> = buildSet {
         store.loadProfiles().first.mapTo(this, BrowserProfile::id)
-        current().mapTo(this, HistoryEntry::profileId)
+        snapshot().mapTo(this, HistoryEntry::profileId)
     }
 
     private fun documentKey(entry: HistoryEntry): String? =

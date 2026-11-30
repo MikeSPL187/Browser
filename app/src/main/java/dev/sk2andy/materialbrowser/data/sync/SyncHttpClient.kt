@@ -45,9 +45,12 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-class SyncHttpClient(endpoint: String) : SyncTransport {
-    private val endpoint = URI(requireNotNull(SyncEndpointRules.normalize(endpoint, allowRemoteHttp = true)))
-    private val requiresRemoteHttpApproval = SyncEndpointRules.requiresRemoteHttpApproval(endpoint.toString())
+class SyncHttpClient(
+    endpoint: String,
+    allowRemoteHttp: Boolean = false,
+) : SyncTransport {
+    private val endpoint = URI(requireNotNull(SyncEndpointRules.normalize(endpoint, allowRemoteHttp = allowRemoteHttp)))
+    private val requiresRemoteHttpApproval = SyncEndpointRules.requiresRemoteHttpApproval(this.endpoint.toString())
     private var remoteHttpApproved = !requiresRemoteHttpApproval
     private var tabMutationsV2 = false
     private var realtime = false
@@ -217,6 +220,9 @@ class SyncHttpClient(endpoint: String) : SyncTransport {
         onEvent: (SyncRealtimeEvent) -> Unit,
         onClosed: (Throwable?) -> Unit,
     ): AutoCloseable {
+        require(remoteHttpApproved) {
+            "Remote HTTP must be approved by Candy Sync discovery before realtime connects"
+        }
         val realtimeHttp = endpoint.resolve(
             "v2/realtime?ticket=${java.net.URLEncoder.encode(ticket.ticket, "UTF-8")}",
         )

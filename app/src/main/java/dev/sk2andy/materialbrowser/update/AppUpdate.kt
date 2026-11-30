@@ -67,8 +67,14 @@ internal object AppUpdateRules {
 
         val normalizedTag = release.tagName.removePrefix("v")
         val expectedFileNames = buildList {
-            if (channel == AppReleaseChannel.Standard && "arm64-v8a" in supportedAbis) {
-                add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-release.apk")
+            if ("arm64-v8a" in supportedAbis) {
+                when (channel) {
+                    AppReleaseChannel.Standard ->
+                        add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-release.apk")
+                    AppReleaseChannel.SystemWebView ->
+                        add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-systemwebview-release.apk")
+                    AppReleaseChannel.UserCa -> Unit
+                }
             }
             add("$ASSET_PREFIX-v$normalizedTag-${channel.assetSuffix}.apk")
         }

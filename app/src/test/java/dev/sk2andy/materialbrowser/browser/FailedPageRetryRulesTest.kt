@@ -43,6 +43,20 @@ class FailedPageRetryRulesTest {
         )
     }
 
+    @Test
+    fun `crashed renderer tab retries exact address`() {
+        val tab = tab(
+            isLoading = false,
+            error = "System WebView renderer exited",
+            httpStatusCode = null,
+        )
+
+        assertEquals(
+            BrowserEngineCommands.retryFailedPage(PAGE_URL),
+            FailedPageRetryRules.commandFor(tab),
+        )
+    }
+
     private fun tab(
         isLoading: Boolean = false,
         error: String? = null,

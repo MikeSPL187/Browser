@@ -15,6 +15,8 @@ on:
     - cron: "23 1 * * *"
     # The System WebView build: the screen walk, every screen in every configuration.
     - cron: "53 2 * * *"
+    # Full unfiltered System WebView instrumented suite (weekly, Sunday 04:17 UTC).
+    - cron: "17 4 * * 0"
   workflow_dispatch:
     inputs:
       filter:
@@ -53,9 +55,11 @@ defaults:
 
 env:
   ANDROID_SERIAL: emulator-5554
-  # The Gradle variant: "Full" (GeckoView), or "Systemwebview" when asked for and at 02:53.
+  # The Gradle variant: "Full" (GeckoView), or "Systemwebview" when asked for, at 02:53, or weekly on Sundays.
   FLAVOR: >-
-    ${{ (github.event.inputs.flavor == 'systemwebview' || github.event.schedule == '53 2 * * *')
+    ${{ (github.event.inputs.flavor == 'systemwebview' ||
+    github.event.schedule == '53 2 * * *' ||
+    github.event.schedule == '17 4 * * 0')
     && 'Systemwebview' || 'Full' }}
   # The emulator's Android version: 35 unless a manual run asks for 37.
   API_LEVEL: ${{ github.event.inputs.api_level || '35' }}
@@ -71,7 +75,7 @@ env:
   VIDEO_CLASS: dev.sk2andy.materialbrowser.browser.gecko.GeckoPictureInPictureInstrumentedTest
   VIDEO_SHARD: >-
     ${{ (github.event.inputs.filter || '') == '' && github.event.inputs.flavor != 'systemwebview' &&
-    github.event.schedule != '53 2 * * *' }}
+    github.event.schedule != '53 2 * * *' && github.event.schedule != '17 4 * * 0' }}
 
 jobs:
   android-test:
@@ -87,7 +91,9 @@ jobs:
       matrix:
         shard: >-
           ${{ fromJSON(((github.event.inputs.filter || '') == '' &&
-          github.event.inputs.flavor != 'systemwebview' && github.event.schedule != '53 2 * * *') &&
+          github.event.inputs.flavor != 'systemwebview' &&
+          github.event.schedule != '53 2 * * *' &&
+          github.event.schedule != '17 4 * * 0') &&
           '[0, 1, 2, 3, 4, 5, 6, 7, "video"]' || '[0, 1, 2, 3, 4, 5, 6, 7]') }}
 
     steps:

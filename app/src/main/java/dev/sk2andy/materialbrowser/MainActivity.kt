@@ -177,12 +177,12 @@ class MainActivity : AppCompatActivity() {
     }
     private val privateTabsNotifier by lazy { PrivateTabsNotifier(this) }
     private var appliedNightConfiguration = Configuration.UI_MODE_NIGHT_UNDEFINED
-    private val webPermissionLauncher = registerForActivityResult(
+    private val webPermissionLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         if (::browserController.isInitialized) browserController.onRuntimePermissionResult(results)
     }
-    private val notificationPermissionLauncher = registerForActivityResult(
+    private val notificationPermissionLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         CandyDownloadNotifier(this).onPermissionResult(granted)
@@ -190,27 +190,27 @@ class MainActivity : AppCompatActivity() {
             privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
         }
     }
-    private val fileChooserLauncher = registerForActivityResult(
+    private val fileChooserLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (::browserController.isInitialized) {
             browserController.onFileChooserResult(result.resultCode, result.data)
         }
     }
-    private val geckoWebAuthnLauncher = registerForActivityResult(
+    private val geckoWebAuthnLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         geckoActivityIntegration?.onActivityResult(result.resultCode, result.data)
     }
-    private val userScriptImportLauncher = registerForActivityResult(
+    private val userScriptImportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && ::userScriptImporter.isInitialized) userScriptImporter.import(uri)
     }
-    private val appDataExportLauncher = registerForActivityResult(
+    private val appDataExportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
-        if (uri == null || !::browserController.isInitialized) return@registerForActivityResult
+        if (uri == null || !::browserController.isInitialized) return@registerTransientExternalLauncher
         browserController.authenticateProtectedProfilesForExport { authenticated ->
             if (authenticated) {
                 startAppDataExport(uri)
@@ -219,7 +219,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private val appDataImportLauncher = registerForActivityResult(
+    private val appDataImportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && ::browserController.isInitialized) stageAppDataImport(uri)
@@ -248,7 +248,6 @@ class MainActivity : AppCompatActivity() {
     internal val downloadsLauncher = libraryLauncher {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        BrowsingHistoryLifecycle.install(application)
         val launchStore = BrowserSessionStore(this)
         val launchAppearance = launchStore.loadAppearanceSettings()
         applyAppearanceNightMode(launchAppearance.appearanceMode)
@@ -260,6 +259,7 @@ class MainActivity : AppCompatActivity() {
             finish()
             return
         }
+        BrowsingHistoryLifecycle.install(application)
         AppDataArchiveRestore.cleanupOrphanedWorkDirectories(
             stateDirectory = appDataTransferStateDirectory(),
             recoveryMarker = appDataRestoreRecoveryMarker(),
@@ -1275,7 +1275,7 @@ class MainActivity : AppCompatActivity() {
         }
         val preparing = runCatching {
             browserController.prepareForAppDataTransfer { ready ->
-                val canStartNow = ready && dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository.get(this).flush() && canStart()
+                val canStartNow = ready && canStart()
                 val started = canStartNow && runCatching {
                     startActivity(intent(lockToken))
                 }.isSuccess
@@ -1410,19 +1410,15 @@ class MainActivity : AppCompatActivity() {
                 incomingBrowserNavigationRequestId++
                 return
             }
-            if (
-                browserController.isExternalLinkPreviewEnabled &&
-                browserController.openExternalLinkPreview(
-                    url = request.url,
-                )
-            ) {
+            if (browserController.isExternalLinkPreviewEnabled && browserController.openExternalLinkPreview(request.url)) {
                 incomingBrowserNavigationRequestId++
                 return
             }
             browserController.dismissExternalLinkPreview()
-            if (!browserController.openUrlFromOtherApp(request.url)) return
-            externalLaunchTabId = browserController.selectedTabId
-            incomingBrowserNavigationRequestId++
+            browserController.openUrlFromOtherApp(request.url) { tabId ->
+                externalLaunchTabId = tabId
+                incomingBrowserNavigationRequestId++
+            }
         }
     }
 
