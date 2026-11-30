@@ -1803,7 +1803,7 @@ class BrowserController(
         val pending = pendingFileChooser ?: return
         if (!isFileChooserCurrent(pending.identity)) {
             pendingFileChooser = null
-            fileCaptures.settle(pending.captureOutput, keep = false)
+            fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
             pending.delivery.complete(null)
             scheduleResidentSessionTrim()
             return
@@ -1840,7 +1840,7 @@ class BrowserController(
                     ) {
                         if (pendingFileChooser === pending) pendingFileChooser = null
                         stagedUpload?.delete()
-                        fileCaptures.settle(pending.captureOutput, keep = false)
+                        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
                         pending.delivery.complete(null)
                         scheduleResidentSessionTrim()
                     } else {
@@ -1850,10 +1850,8 @@ class BrowserController(
                         }
                         val privateTab = tabs.firstOrNull { it.id == pending.identity.tabId }
                             ?.isIncognito != false
-                        fileCaptures.settle(
-                            pending.captureOutput,
-                            FileChooserRules.keepsCapture(deliverUris != null, stagedUpload != null, privateTab),
-                        )
+                        val keepCapture = FileChooserRules.keepsCapture(deliverUris != null, stagedUpload != null, privateTab)
+                        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keepCapture)
                         pending.delivery.complete(deliverUris)
                         scheduleResidentSessionTrim()
                     }
@@ -1861,7 +1859,7 @@ class BrowserController(
             }
         }.onFailure {
             if (pendingFileChooser === pending) pendingFileChooser = null
-            fileCaptures.settle(pending.captureOutput, keep = false)
+            fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
             pending.delivery.complete(null)
             scheduleResidentSessionTrim()
         }
@@ -1998,7 +1996,7 @@ class BrowserController(
 
 
     init {
-        fileChooserValidationExecutor.executeIfRunning(geckoFileUploadStager::clearOrphans)
+        fileChooserValidationExecutor.executeIfRunning { geckoFileUploadStager.clearOrphans(); fileCaptures.clearOrphans() }
         filterRules += StartupTimeline.section("LoadFilterRules") { candyRuleRepository.load() }
         userScriptRepository.loadAsync { loaded ->
             mainHandler.post {
@@ -8917,6 +8915,7 @@ class BrowserController(
             return
         }
         browserEngineSessions.keys.toList().forEach(::closeBrowserEngineSession)
+        geckoFileUploadStager.releaseAll()
         finishClearingBrowsingData()
         engineViewRevision++
     }
@@ -11721,7 +11720,7 @@ class BrowserController(
         val pending = pendingFileChooser ?: return
         if (tabId != null && pending.identity.tabId != tabId) return
         pendingFileChooser = null
-        fileCaptures.settle(pending.captureOutput, keep = false)
+        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
         pending.delivery.complete(null)
         scheduleResidentSessionTrim()
     }

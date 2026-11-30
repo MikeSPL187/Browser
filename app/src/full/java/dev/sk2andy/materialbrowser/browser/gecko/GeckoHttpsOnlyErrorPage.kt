@@ -4,13 +4,16 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5ColorScheme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import java.net.IDN
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.Locale
 
 /**
  * Warning page for navigations that HTTPS-only mode stopped because the site has no working HTTPS.
@@ -100,9 +103,13 @@ internal object GeckoHttpsOnlyErrorPage {
     /** The ASCII (punycode) host keeps look-alike Unicode domains recognizable. */
     fun displayHost(failedUri: String?): String {
         if (failedUri.isNullOrBlank()) return ""
-        return runCatching { URI(failedUri).host }.getOrNull()
+        BrowserUriPolicy.parseHttpParts(failedUri)?.asciiHost?.let { return it }
+        val rawHost = runCatching { URI(failedUri.trim()).host }.getOrNull()
             ?.takeIf(String::isNotBlank)
-            ?: failedUri
+            ?: return failedUri
+        return runCatching { IDN.toASCII(rawHost, IDN.ALLOW_UNASSIGNED) }
+            .getOrDefault(rawHost)
+            .lowercase(Locale.ROOT)
     }
 
     /**
