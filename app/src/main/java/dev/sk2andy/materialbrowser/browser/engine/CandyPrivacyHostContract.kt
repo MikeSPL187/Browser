@@ -421,16 +421,34 @@ internal fun geckoPictureInPicturePreparationFromMessage(
     )
 }
 
+internal fun geckoPictureInPictureRestorationResultFromMessage(
+    message: JSONObject,
+    currentRevision: Long,
+    currentNavigationGeneration: Int,
+    expectedRequestId: Long,
+): Boolean? {
+    if (
+        message.optLong("revision", -1) != currentRevision ||
+        message.optInt("navigationGeneration", -1) != currentNavigationGeneration ||
+        message.optLong("requestId", -1) != expectedRequestId ||
+        !message.has("prepared")
+    ) {
+        return null
+    }
+    return message.optBoolean("prepared", false)
+}
+
 internal fun isGeckoPictureInPictureRestorationResult(
     message: JSONObject,
     currentRevision: Long,
     currentNavigationGeneration: Int,
     expectedRequestId: Long,
-): Boolean =
-    message.optLong("revision", -1) == currentRevision &&
-        message.optInt("navigationGeneration", -1) == currentNavigationGeneration &&
-        message.optLong("requestId", -1) == expectedRequestId &&
-        message.optBoolean("prepared", false)
+): Boolean = geckoPictureInPictureRestorationResultFromMessage(
+    message = message,
+    currentRevision = currentRevision,
+    currentNavigationGeneration = currentNavigationGeneration,
+    expectedRequestId = expectedRequestId,
+) == true
 
 internal enum class GeckoPictureInPicturePlaybackResultRoute {
     Preparation,

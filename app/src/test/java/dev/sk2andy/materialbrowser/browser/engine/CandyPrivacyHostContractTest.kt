@@ -472,6 +472,42 @@ class CandyPrivacyHostContractTest {
                 expectedRequestId = 11,
             ),
         )
+        assertEquals(
+            true,
+            geckoPictureInPictureRestorationResultFromMessage(
+                message = result,
+                currentRevision = 7,
+                currentNavigationGeneration = 3,
+                expectedRequestId = 11,
+            ),
+        )
+        assertEquals(
+            false,
+            geckoPictureInPictureRestorationResultFromMessage(
+                message = JSONObject(result.toString()).put("prepared", false),
+                currentRevision = 7,
+                currentNavigationGeneration = 3,
+                expectedRequestId = 11,
+            ),
+        )
+        assertEquals(
+            null,
+            geckoPictureInPictureRestorationResultFromMessage(
+                message = JSONObject(result.toString()).apply { remove("prepared") },
+                currentRevision = 7,
+                currentNavigationGeneration = 3,
+                expectedRequestId = 11,
+            ),
+        )
+        assertEquals(
+            null,
+            geckoPictureInPictureRestorationResultFromMessage(
+                message = JSONObject(result.toString()).put("revision", 6),
+                currentRevision = 7,
+                currentNavigationGeneration = 3,
+                expectedRequestId = 11,
+            ),
+        )
     }
 
     @Test

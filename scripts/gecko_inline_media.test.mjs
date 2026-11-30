@@ -567,6 +567,20 @@ test("picture in picture preparation stays bound to current policy and video ide
   assert.equal(nativeMessages.length, 2);
   assert.equal(nativeMessages[1].requestId, 18);
   assert.equal(nativeMessages[1].prepared, true);
+
+  context.tokenByTab.clear();
+  context.updatePictureInPicturePlayback({
+    token: "token",
+    revision: 3,
+    navigationGeneration: 2,
+    requestId: 19,
+    expected: false,
+  });
+  assert.equal(contentMessages.length, 2);
+  assert.equal(nativeMessages.length, 3);
+  assert.equal(nativeMessages[2].type, "picture-in-picture-playback-result");
+  assert.equal(nativeMessages[2].requestId, 19);
+  assert.equal(nativeMessages[2].prepared, false);
 });
 
 test("repeated enabled policy reconciles inline state with new navigation identity", () => {

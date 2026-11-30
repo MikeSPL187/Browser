@@ -17,7 +17,10 @@ const inlineVideoGestureHapticPhases = new Set([
   "confirm",
 ]);
 const contentPolicyRetryDelaysMillis = [25, 50, 100, 200, 400, 800, 1200];
+const RECONNECT_DELAYS_MILLIS = [100, 250, 500, 1000, 2000];
 let nativePort = null;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
 let cookieRules = null;
 let cookieRulesPromise = null;
 // Vola's own Gecko blocker (network_blocker.js): lists load once, on the first policy that asks.
@@ -777,12 +780,19 @@ browser.runtime.onMessage.addListener((message, sender) => {
     Number.isSafeInteger(message.revision)
   ) {
     const policy = policiesByToken.get(message.token);
-    if (policy && message.revision >= 1 && message.revision <= policy.revision && nativePort) {
+    if (
+      policy &&
+      tokenByTab.get(sender.tab.id) === message.token &&
+      message.revision >= 1 &&
+      message.revision <= policy.revision &&
+      nativePort
+    ) {
       nativePort.postMessage({
         type: "session-bound",
         protocolVersion: PROTOCOL_VERSION,
         token: message.token,
         revision: message.revision,
+        tabId: sender.tab.id,
       });
     }
     return undefined;
@@ -1002,11 +1012,26 @@ function extractReader(message) {
 
 function probeDom(message) {
   const policy = policiesByToken.get(message.token);
-  if (policy?.domDiagnosticsEnabled !== true || policy.revision !== message.revision ||
+  if (!policy || policy.revision !== message.revision ||
       policy.navigationGeneration !== message.navigationGeneration ||
       !Number.isSafeInteger(message.requestId)) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "dom-probe-result", protocolVersion: PROTOCOL_VERSION,
+      token: message.token, revision: message.revision, requestId: message.requestId,
+      navigationGeneration: message.navigationGeneration, payload: null,
+    });
+  };
+  if (policy.domDiagnosticsEnabled !== true) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const postResult = (payload) => {
     const current = policiesByToken.get(message.token);
     if (!nativePort || current?.domDiagnosticsEnabled !== true ||
@@ -1036,9 +1061,28 @@ function probeTextInputOcclusion(message) {
   const viewportRect = normalizedViewportRect(message.viewportRect);
   if (!policy || policy.revision !== message.revision ||
       policy.navigationGeneration !== message.navigationGeneration ||
-      !Number.isSafeInteger(message.requestId) || !viewportRect) return;
+      !Number.isSafeInteger(message.requestId)) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "text-input-occlusion-result",
+      protocolVersion: PROTOCOL_VERSION,
+      token: message.token,
+      revision: message.revision,
+      navigationGeneration: message.navigationGeneration,
+      requestId: message.requestId,
+      result: 0,
+    });
+  };
+  if (!viewportRect) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const postResult = (result) => {
     const current = policiesByToken.get(message.token);
     if (!nativePort || current?.revision !== message.revision ||
@@ -1058,7 +1102,7 @@ function probeTextInputOcclusion(message) {
     type: "text-input-occlusion-probe",
     viewportRect,
     focusedOnly: message.focusedOnly === true,
-  }, { frameId: 0 }).then(postResult, () => postResult(false));
+  }, { frameId: 0 }).then(postResult, () => postResult(0));
 }
 
 function updatePictureInPicturePlayback(message) {
@@ -1070,8 +1114,6 @@ function updatePictureInPicturePlayback(message) {
   ) {
     return;
   }
-  const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
   const preparationRequested = Number.isSafeInteger(message.requestId);
   if (
     preparationRequested &&
@@ -1086,6 +1128,23 @@ function updatePictureInPicturePlayback(message) {
       )
     )
   ) return;
+  const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
+  if (!tabEntry) {
+    if (preparationRequested && nativePort) {
+      nativePort.postMessage({
+        type: "picture-in-picture-playback-result",
+        protocolVersion: PROTOCOL_VERSION,
+        token: message.token,
+        revision: message.revision,
+        navigationGeneration: message.navigationGeneration,
+        requestId: message.requestId,
+        prepared: false,
+        documentNonce: "",
+        elementNonce: "",
+      });
+    }
+    return;
+  }
   const payload = {
     type: "picture-in-picture-playback",
     expected: message.expected,
@@ -1140,14 +1199,32 @@ function updateInlineVideoPresentation(message) {
     (
       message.expected &&
       (
-        policy.inlineMediaPlayerEnabled !== true ||
         !/^[a-f0-9]{32}$/.test(message.documentNonce) ||
         !/^[a-f0-9]{32}$/.test(message.elementNonce)
       )
     )
   ) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "inline-video-presentation-result",
+      protocolVersion: PROTOCOL_VERSION,
+      token: message.token,
+      revision: message.revision,
+      navigationGeneration: message.navigationGeneration,
+      requestId: message.requestId,
+      accepted: false,
+    });
+  };
+  if (message.expected && policy.inlineMediaPlayerEnabled !== true) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const payload = {
     type: "inline-video-presentation",
     expected: message.expected,
@@ -1214,10 +1291,35 @@ async function applyWebRtcPolicy(message) {
   }
 }
 
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const delay = RECONNECT_DELAYS_MILLIS[
+    Math.min(reconnectAttempt, RECONNECT_DELAYS_MILLIS.length - 1)
+  ];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectNative();
+  }, delay);
+}
+
 function connectNative() {
-  nativePort = browser.runtime.connectNative(NATIVE_APP);
-  nativePort.onMessage.addListener((message) => {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  let currentPort;
+  try {
+    currentPort = browser.runtime.connectNative(NATIVE_APP);
+  } catch (_) {
+    scheduleReconnect();
+    return;
+  }
+  nativePort = currentPort;
+  currentPort.onMessage.addListener((message) => {
+    if (nativePort !== currentPort) return;
     if (!message || message.protocolVersion !== PROTOCOL_VERSION) return;
+    reconnectAttempt = 0;
     if (
       message.type === "webrtc-policy" &&
       Number.isSafeInteger(message.revision)
@@ -1289,6 +1391,13 @@ function connectNative() {
           return;
         }
         policiesByToken.set(message.token, readyPolicy);
+        if (
+          Number.isSafeInteger(message.tabId) &&
+          message.tabId >= 0 &&
+          !tokenByTab.has(message.tabId)
+        ) {
+          tokenByTab.set(message.tabId, message.token);
+        }
         if (readyPolicy.blockAds === true) {
           ensureNetworkBlocker().catch(() => {});
           ensureAdCosmetics().catch(() => {});
@@ -1352,8 +1461,20 @@ function connectNative() {
       updateInlineVideoPresentation(message);
     }
   });
-  nativePort.onDisconnect.addListener(() => { nativePort = null; });
-  nativePort.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION });
+  currentPort.onDisconnect.addListener(() => {
+    if (nativePort === currentPort) {
+      nativePort = null;
+      scheduleReconnect();
+    }
+  });
+  try {
+    currentPort.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION });
+  } catch (_) {
+    if (nativePort === currentPort) {
+      nativePort = null;
+      scheduleReconnect();
+    }
+  }
 }
 
 connectNative();
