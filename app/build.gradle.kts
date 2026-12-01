@@ -55,31 +55,40 @@ abstract class GenerateLauncherShortcutResources : DefaultTask() {
     }
 }
 
-abstract class GenerateGeckoContentTopInsetScript : DefaultTask() {
+abstract class GenerateGeckoPrivacyManifest : DefaultTask() {
     @get:InputFile
-    abstract val sourceFile: RegularFileProperty
+    abstract val templateFile: RegularFileProperty
 
-    @get:OutputFile
-    abstract val outputFile: RegularFileProperty
+    @get:Input
+    abstract val includeDomProbe: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     fun generate() {
-        val source = sourceFile.get().asFile.readText(Charsets.UTF_8)
-        val template = source
-            .substringAfter("        \"\"\"\n", missingDelimiterValue = "")
-            .substringBefore("\n        \"\"\".trimIndent()", missingDelimiterValue = "")
-        check(template.isNotEmpty()) { "WebContentTopInsetScript template was not found." }
-        val escapedDollar = "${'$'}" + "{'${'$'}'}"
-        val script = template
-            .trimIndent()
-            .replace(escapedDollar, "${'$'}")
-            .replace("${'$'}bridgeName", "CandyContentTopInset")
-        check(escapedDollar !in script) {
-            "WebContentTopInsetScript contains unresolved Kotlin dollar escapes."
+        val template = templateFile.get().asFile.readText(Charsets.UTF_8)
+        val marker = "\"privacy_signals.js\", \"animation_policy.js\", \"content.js\""
+        check(marker in template) {
+            "candy_privacy_manifest.json all_frames script marker was not found."
         }
-        val destination = outputFile.get().asFile
+        val rendered = if (includeDomProbe.get()) {
+            template.replace(
+                marker,
+                "\"privacy_signals.js\", \"animation_policy.js\", \"dom_probe.js\", \"content.js\"",
+            )
+        } else {
+            template
+        }
+        check("content_top_inset.js" !in rendered) {
+            "candy_privacy manifest must not reference content_top_inset.js."
+        }
+        check(includeDomProbe.get() || "dom_probe.js" !in rendered) {
+            "candy_privacy manifest must not reference dom_probe.js when performance diagnostics are disabled."
+        }
+        val destination = outputDirectory.dir("candy_privacy").get().asFile.resolve("manifest.json")
         destination.parentFile.mkdirs()
-        destination.writeText(script + "\n", Charsets.UTF_8)
+        destination.writeText(rendered, Charsets.UTF_8)
     }
 }
 
@@ -378,6 +387,12 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = compressNativeLibs.get()
     }
+
+    androidResources {
+        if (!performanceDiagnostics.get()) {
+            ignoreAssetsPatterns += "dom_probe.js"
+        }
+    }
 }
 
 androidComponents {
@@ -391,6 +406,21 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(
             generateLauncherShortcuts,
             GenerateLauncherShortcutResources::outputDirectory,
+        )
+    }
+    onVariants(selector().withFlavor("distribution" to "full")) { variant ->
+        val capitalizedVariantName = variant.name.replaceFirstChar(Char::uppercaseChar)
+        val generateGeckoPrivacyManifest = tasks.register<GenerateGeckoPrivacyManifest>(
+            "generate${capitalizedVariantName}GeckoPrivacyManifest",
+        ) {
+            templateFile.set(
+                layout.projectDirectory.file("src/gecko/candy_privacy_manifest.json"),
+            )
+            includeDomProbe.set(performanceDiagnostics)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            generateGeckoPrivacyManifest,
+            GenerateGeckoPrivacyManifest::outputDirectory,
         )
     }
 }
@@ -433,21 +463,6 @@ val generateGeckoPrivacyRuleAssets by tasks.registering(Sync::class) {
     duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
-val generateGeckoContentTopInsetScript by tasks.registering(
-    GenerateGeckoContentTopInsetScript::class,
-) {
-    sourceFile.set(
-        layout.projectDirectory.file(
-            "src/main/java/dev/sk2andy/materialbrowser/browser/WebContentTopInsetScript.kt",
-        ),
-    )
-    outputFile.set(
-        layout.buildDirectory.file(
-            "generated/geckoPrivacy/assets/candy_privacy/content_top_inset.js",
-        ),
-    )
-}
-
 val verifyGeckoDefaultExtensionAssets by tasks.registering(Exec::class) {
     group = "verification"
     description = "Verifies pinned Gecko default-extension identities and XPI integrity."
@@ -472,7 +487,6 @@ tasks.matching { task ->
         (task.name.startsWith("mergeFull") && task.name.endsWith("Assets"))
 }.configureEach {
     dependsOn(generateGeckoPrivacyRuleAssets)
-    dependsOn(generateGeckoContentTopInsetScript)
     dependsOn(verifyGeckoDefaultExtensionAssets)
 }
 
