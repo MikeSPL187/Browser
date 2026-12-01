@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """Runs one instrumented.yml shard against pre-built APKs using AndroidX Test Orchestrator.
 
-Installs orchestrator, test-services, and pre-built debug/androidTest APKs over adb, calls
-ensure_device before every instrumentation run (including the first), parses `am instrument -r`
-output into JUnit XML compatible with scripts/ci/instrumented_summary.py, extracts per-failure
-logcat snippets, reruns new failures up to --rerun-limit, and handles Shard 0 extension
-persistence phases and Shard 1 performance diagnostics APKs.
+Installs orchestrator, test-services, and pre-built debug/androidTest APKs over adb, discovers
+the shard's test list with `-e log true`, calls ensure_device before every instrumentation run
+(including the first), streams `am instrument -r` output with inactivity and total-budget timeouts
+into JUnit XML compatible with scripts/ci/instrumented_summary.py, resumes incomplete shards after
+adb drops or stalls, extracts per-failure logcat snippets, reruns new failures up to --rerun-limit,
+and handles Shard 0 extension persistence phases and Shard 1 performance diagnostics APKs.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import queue
 import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass
@@ -35,6 +38,12 @@ EXTENSION_PERSISTENCE_PREFIX = (
     "dev.sk2andy.materialbrowser.browser.gecko.GeckoExtensionPersistence"
 )
 DIAGNOSTICS_CLASSES = ("GeckoDomDiagnostics", "GeckoPerformanceDiagnostics")
+SCREEN_WALK_CLASS = "AppScreenWalkInstrumentedTest"
+
+DEFAULT_INACTIVITY_TIMEOUT_S = 300.0
+DEFAULT_MAX_SHARD_SECONDS = 1680.0
+DEFAULT_TOTAL_BUDGET_SECONDS = 1920.0
+DISCOVERY_TIMEOUT_S = 120.0
 
 FLAVOR_APP_IDS = {
     "Full": "io.github.mikespl187.vola.debug",
@@ -68,6 +77,8 @@ class RunOutcome:
     instrumentation_failed: Optional[str]
     result_fields: dict[str, str]
     runner_error: Optional[str]
+    timed_out: bool = False
+    timeout_reason: str = ""
 
 
 def sanitize_xml_text(text: str) -> str:
@@ -139,6 +150,27 @@ def build_orchestrator_args(
     return args
 
 
+def build_discovery_args(
+    *,
+    flavor: str,
+    extra_args: Iterable[tuple[str, str]] = (),
+) -> list[str]:
+    target = f"{app_id_for_flavor(flavor)}.test/{TEST_RUNNER_CLASS}"
+    args = [
+        "am",
+        "instrument",
+        "-r",
+        "-w",
+        "-e",
+        "log",
+        "true",
+    ]
+    for key, value in extra_args:
+        args.extend(["-e", key, value])
+    args.append(target)
+    return args
+
+
 def build_shell_command(services_apk_path: str, instrument_args: list[str]) -> str:
     quoted_args = " ".join(shlex.quote(arg) for arg in instrument_args)
     return (
@@ -147,31 +179,39 @@ def build_shell_command(services_apk_path: str, instrument_args: list[str]) -> s
     )
 
 
-def parse_instrumentation_stream(
-    lines: Iterable[str],
-    now_fn: Callable[[], float] = time.monotonic,
-) -> RunOutcome:
-    current_fields: dict[str, list[str]] = {}
-    current_key: Optional[str] = None
-    result_fields_raw: dict[str, list[str]] = {}
-    result_key: Optional[str] = None
-    instrumentation_code: Optional[int] = None
-    instrumentation_failed: Optional[str] = None
-    runner_error: Optional[str] = None
+def build_direct_shell_command(instrument_args: list[str]) -> str:
+    return " ".join(shlex.quote(arg) for arg in instrument_args)
 
-    started_at: dict[tuple[str, str], float] = {}
-    cases: dict[tuple[str, str], CaseResult] = {}
 
-    def finalize_status(code_text: str) -> None:
-        nonlocal current_fields, current_key, runner_error
-        current_key = None
+class InstrumentationStreamParser:
+    def __init__(self, now_fn: Callable[[], float] = time.monotonic) -> None:
+        self._now = now_fn
+        self._current_fields: dict[str, list[str]] = {}
+        self._current_key: Optional[str] = None
+        self._result_fields_raw: dict[str, list[str]] = {}
+        self._result_key: Optional[str] = None
+        self.instrumentation_code: Optional[int] = None
+        self.instrumentation_failed: Optional[str] = None
+        self.runner_error: Optional[str] = None
+        self._started_at: dict[tuple[str, str], float] = {}
+        self._in_flight: dict[tuple[str, str], float] = {}
+        self._cases: dict[tuple[str, str], CaseResult] = {}
+
+    def _record_case(self, candidate: CaseResult) -> None:
+        key = (candidate.class_name, candidate.method)
+        previous = self._cases.get(key)
+        if previous is None or OUTCOME_PRIORITY[candidate.outcome] > OUTCOME_PRIORITY[previous.outcome]:
+            self._cases[key] = candidate
+
+    def _finalize_status(self, code_text: str) -> None:
+        self._current_key = None
         try:
             status_code = int(code_text.strip())
         except ValueError:
-            current_fields = {}
+            self._current_fields = {}
             return
-        fields = {k: "\n".join(v) for k, v in current_fields.items()}
-        current_fields = {}
+        fields = {k: "\n".join(v) for k, v in self._current_fields.items()}
+        self._current_fields = {}
 
         class_name = fields.get("class", "").strip()
         test_name = fields.get("test", "").strip()
@@ -185,16 +225,18 @@ def parse_instrumentation_stream(
             if status_code in (-1, -2):
                 msg = stack or stream or error or short_msg or long_msg
                 if msg:
-                    runner_error = msg
+                    self.runner_error = msg
             return
 
         key = (class_name, test_name)
-        now = now_fn()
+        now = self._now()
         if status_code == 1:
-            started_at[key] = now
+            self._started_at[key] = now
+            self._in_flight[key] = now
             return
 
-        elapsed = max(0.0, now - started_at.get(key, now))
+        self._in_flight.pop(key, None)
+        elapsed = max(0.0, now - self._started_at.get(key, now))
         if status_code == 0:
             candidate = CaseResult(
                 class_name=class_name,
@@ -237,52 +279,80 @@ def parse_instrumentation_stream(
         else:
             return
 
-        previous = cases.get(key)
-        if previous is None or OUTCOME_PRIORITY[candidate.outcome] > OUTCOME_PRIORITY[previous.outcome]:
-            cases[key] = candidate
+        self._record_case(candidate)
 
-    for raw_line in lines:
+    def feed(self, raw_line: str) -> None:
         line = raw_line.rstrip("\r\n")
         if line.startswith(STATUS_PREFIX):
             payload = line[len(STATUS_PREFIX) :]
             if "=" in payload:
                 key, value = payload.split("=", 1)
-                current_fields.setdefault(key, []).append(value)
-                current_key = key
-                result_key = None
+                self._current_fields.setdefault(key, []).append(value)
+                self._current_key = key
+                self._result_key = None
         elif line.startswith(STATUS_CODE_PREFIX):
-            finalize_status(line[len(STATUS_CODE_PREFIX) :])
+            self._finalize_status(line[len(STATUS_CODE_PREFIX) :])
         elif line.startswith(RESULT_PREFIX):
-            current_key = None
+            self._current_key = None
             payload = line[len(RESULT_PREFIX) :]
             if "=" in payload:
                 key, value = payload.split("=", 1)
-                result_fields_raw.setdefault(key, []).append(value)
-                result_key = key
+                self._result_fields_raw.setdefault(key, []).append(value)
+                self._result_key = key
         elif line.startswith(CODE_PREFIX):
-            current_key = None
-            result_key = None
+            self._current_key = None
+            self._result_key = None
             try:
-                instrumentation_code = int(line[len(CODE_PREFIX) :].strip())
+                self.instrumentation_code = int(line[len(CODE_PREFIX) :].strip())
             except ValueError:
                 pass
         elif line.startswith(FAILED_PREFIX):
-            current_key = None
-            result_key = None
-            instrumentation_failed = line[len(FAILED_PREFIX) :].strip()
-        elif current_key is not None:
-            current_fields.setdefault(current_key, []).append(line)
-        elif result_key is not None:
-            result_fields_raw.setdefault(result_key, []).append(line)
+            self._current_key = None
+            self._result_key = None
+            self.instrumentation_failed = line[len(FAILED_PREFIX) :].strip()
+        elif self._current_key is not None:
+            self._current_fields.setdefault(self._current_key, []).append(line)
+        elif self._result_key is not None:
+            self._result_fields_raw.setdefault(self._result_key, []).append(line)
 
-    result_fields = {k: "\n".join(v) for k, v in result_fields_raw.items()}
-    return RunOutcome(
-        cases=list(cases.values()),
-        instrumentation_code=instrumentation_code,
-        instrumentation_failed=instrumentation_failed,
-        result_fields=result_fields,
-        runner_error=runner_error,
-    )
+    def finalize(self, *, timed_out: bool = False, timeout_reason: str = "") -> RunOutcome:
+        if timed_out:
+            reason = timeout_reason or "Instrumentation timed out or stalled"
+            now = self._now()
+            for key, start_t in list(self._in_flight.items()):
+                elapsed = max(0.0, now - start_t)
+                self._record_case(
+                    CaseResult(
+                        class_name=key[0],
+                        method=key[1],
+                        seconds=elapsed,
+                        outcome="failed",
+                        message=reason,
+                        details=reason,
+                    )
+                )
+            self._in_flight.clear()
+
+        result_fields = {k: "\n".join(v) for k, v in self._result_fields_raw.items()}
+        return RunOutcome(
+            cases=list(self._cases.values()),
+            instrumentation_code=self.instrumentation_code,
+            instrumentation_failed=self.instrumentation_failed,
+            result_fields=result_fields,
+            runner_error=self.runner_error,
+            timed_out=timed_out,
+            timeout_reason=timeout_reason,
+        )
+
+
+def parse_instrumentation_stream(
+    lines: Iterable[str],
+    now_fn: Callable[[], float] = time.monotonic,
+) -> RunOutcome:
+    parser = InstrumentationStreamParser(now_fn=now_fn)
+    for raw_line in lines:
+        parser.feed(raw_line)
+    return parser.finalize()
 
 
 def did_run_fail_to_start(outcome: RunOutcome, returncode: int) -> bool:
@@ -292,9 +362,59 @@ def did_run_fail_to_start(outcome: RunOutcome, returncode: int) -> bool:
         return True
     if any(k in outcome.result_fields for k in ("shortMsg", "longMsg", "Error", "error")):
         return True
-    if outcome.instrumentation_code is None:
+    if outcome.timed_out or outcome.instrumentation_code is None:
         return True
     return returncode != 0
+
+
+def merge_cases(merged: dict[tuple[str, str], CaseResult], new_cases: Iterable[CaseResult]) -> None:
+    for case in new_cases:
+        key = (case.class_name, case.method)
+        previous = merged.get(key)
+        if previous is None or OUTCOME_PRIORITY[case.outcome] > OUTCOME_PRIORITY[previous.outcome]:
+            merged[key] = case
+
+
+def build_resume_targets(
+    discovered: list[tuple[str, str]],
+    completed: set[tuple[str, str]],
+    *,
+    split_classes: set[str] | None = None,
+) -> list[tuple[str, str]]:
+    """Returns ordered (label, class_arg) targets for unrun tests in discovered.
+
+    AndroidTestOrchestrator only runs the first entry of a comma-separated -e class list, so we
+    resume per whole class when every method of that class is unrun (excluding
+    AppScreenWalkInstrumentedTest and any class in split_classes), and per class#method otherwise.
+    """
+    remaining = [item for item in discovered if item not in completed]
+    if not remaining:
+        return []
+
+    class_all_counts: dict[str, int] = {}
+    for cls, _ in discovered:
+        class_all_counts[cls] = class_all_counts.get(cls, 0) + 1
+
+    class_rem_methods: dict[str, list[str]] = {}
+    for cls, method in remaining:
+        class_rem_methods.setdefault(cls, []).append(method)
+
+    forced_split = split_classes or set()
+    targets: list[tuple[str, str]] = []
+    for cls, methods in class_rem_methods.items():
+        is_screen_walk = cls == SCREEN_WALK_CLASS or cls.endswith(f".{SCREEN_WALK_CLASS}")
+        if (
+            len(methods) > 1
+            and len(methods) == class_all_counts.get(cls, 0)
+            and not is_screen_walk
+            and cls not in forced_split
+        ):
+            targets.append((cls, cls))
+        else:
+            for method in methods:
+                test_id = f"{cls}#{method}"
+                targets.append((test_id, test_id))
+    return targets
 
 
 def write_junit_xml(cases: list[CaseResult], output_path: Path) -> None:
@@ -366,6 +486,18 @@ def extract_failure_logcat(slice_text: str, class_name: str, method: str) -> str
     return "\n".join(lines[start_idx:end_idx])
 
 
+def write_failure_logcats(cases: Iterable[CaseResult], output_dir: Path, slice_text: str) -> None:
+    if not slice_text:
+        return
+    for case in cases:
+        if case.outcome != "failed":
+            continue
+        snippet = extract_failure_logcat(slice_text, case.class_name, case.method)
+        if snippet:
+            log_name = f"logcat-{case.class_name}-{case.method}.txt"
+            (output_dir / log_name).write_text(snippet + "\n", encoding="utf-8")
+
+
 class AdbDevice:
     def __init__(
         self,
@@ -394,6 +526,7 @@ class AdbDevice:
     ) -> subprocess.CompletedProcess:
         return self._run(
             [*self._base_cmd(), *args],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -470,9 +603,16 @@ class AdbDevice:
     def force_stop(self, package_name: str) -> None:
         self.adb("shell", "am", "force-stop", package_name, timeout=30)
 
-    def run_instrument(self, remote_cmd: str) -> tuple[RunOutcome, int]:
+    def run_instrument(
+        self,
+        remote_cmd: str,
+        *,
+        inactivity_timeout_s: float = DEFAULT_INACTIVITY_TIMEOUT_S,
+        max_run_seconds: Optional[float] = None,
+    ) -> tuple[RunOutcome, int]:
         proc = self._popen(
             [*self._base_cmd(), "shell", remote_cmd],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -480,8 +620,76 @@ class AdbDevice:
             errors="replace",
         )
         assert proc.stdout is not None
-        outcome = parse_instrumentation_stream(proc.stdout, now_fn=self._monotonic)
-        returncode = proc.wait()
+        line_queue: queue.Queue[Optional[str]] = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    line_queue.put(line)
+            finally:
+                line_queue.put(None)
+
+        thread = threading.Thread(target=_reader, daemon=True)
+        thread.start()
+
+        parser = InstrumentationStreamParser(now_fn=self._monotonic)
+        deadline = (self._monotonic() + max_run_seconds) if max_run_seconds is not None else None
+        timed_out = False
+        timeout_reason = ""
+
+        while True:
+            wait_s = inactivity_timeout_s
+            if deadline is not None:
+                remaining_budget = deadline - self._monotonic()
+                if remaining_budget <= 0:
+                    timed_out = True
+                    timeout_reason = "Instrumentation timed out or stalled"
+                    break
+                wait_s = min(wait_s, remaining_budget)
+            try:
+                item = line_queue.get(timeout=max(0.001, wait_s))
+            except queue.Empty:
+                timed_out = True
+                timeout_reason = "Instrumentation timed out or stalled"
+                break
+            if item is None:
+                break
+            parser.feed(item)
+
+        if timed_out:
+            terminate = getattr(proc, "terminate", None)
+            kill = getattr(proc, "kill", None)
+            if callable(terminate):
+                try:
+                    terminate()
+                except OSError:
+                    pass
+            try:
+                returncode = proc.wait(timeout=5)
+            except (TypeError, subprocess.TimeoutExpired):
+                if callable(kill):
+                    try:
+                        kill()
+                    except OSError:
+                        pass
+                try:
+                    returncode = proc.wait(timeout=5)
+                except TypeError:
+                    returncode = proc.wait()
+            thread.join(timeout=2.0)
+            while True:
+                try:
+                    leftover = line_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if leftover is not None:
+                    parser.feed(leftover)
+        else:
+            thread.join(timeout=5.0)
+            returncode = proc.wait()
+
+        outcome = parser.finalize(timed_out=timed_out, timeout_reason=timeout_reason)
         return outcome, returncode
 
 
@@ -513,6 +721,37 @@ def discover_apks(apks_dir: Path) -> tuple[list[Path], Path, Path, Optional[tupl
     return orch_apks, normal_app, normal_test, diag_pair
 
 
+def discover_tests(
+    *,
+    device: AdbDevice,
+    label: str,
+    flavor: str,
+    extra_args: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    device.ensure_device(f"discover {label}")
+    args = build_discovery_args(flavor=flavor, extra_args=extra_args)
+    remote_cmd = build_direct_shell_command(args)
+    outcome, rc = device.run_instrument(
+        remote_cmd,
+        inactivity_timeout_s=DISCOVERY_TIMEOUT_S,
+        max_run_seconds=DISCOVERY_TIMEOUT_S,
+    )
+    if did_run_fail_to_start(outcome, rc) or not outcome.cases:
+        return []
+    ordered: dict[tuple[str, str], None] = {}
+    for case in outcome.cases:
+        ordered[(case.class_name, case.method)] = None
+    return list(ordered.keys())
+
+
+def _read_logcat_slice(logcat_file: Optional[Path], offset: int) -> str:
+    if not logcat_file or not logcat_file.is_file():
+        return ""
+    with logcat_file.open("r", encoding="utf-8", errors="replace") as handle:
+        handle.seek(offset)
+        return handle.read()
+
+
 def execute_single_run(
     *,
     device: AdbDevice,
@@ -524,6 +763,8 @@ def execute_single_run(
     extra_args: list[tuple[str, str]],
     output_dir: Path,
     logcat_file: Optional[Path] = None,
+    inactivity_timeout_s: float = DEFAULT_INACTIVITY_TIMEOUT_S,
+    max_run_seconds: Optional[float] = None,
 ) -> RunOutcome:
     device.ensure_device(label)
     logcat_offset = logcat_file.stat().st_size if logcat_file and logcat_file.is_file() else 0
@@ -535,7 +776,11 @@ def execute_single_run(
         extra_args=extra_args,
     )
     remote_cmd = build_shell_command(services_apk, instrument_args)
-    outcome, returncode = device.run_instrument(remote_cmd)
+    outcome, returncode = device.run_instrument(
+        remote_cmd,
+        inactivity_timeout_s=inactivity_timeout_s,
+        max_run_seconds=max_run_seconds,
+    )
 
     if did_run_fail_to_start(outcome, returncode):
         print(
@@ -548,19 +793,140 @@ def execute_single_run(
     output_dir.mkdir(parents=True, exist_ok=True)
     write_junit_xml(outcome.cases, output_dir / "TEST-emulator.xml")
 
-    if logcat_file and logcat_file.is_file():
-        failed_cases = [c for c in outcome.cases if c.outcome == "failed"]
-        if failed_cases:
-            with logcat_file.open("r", encoding="utf-8", errors="replace") as handle:
-                handle.seek(logcat_offset)
-                slice_text = handle.read()
-            for case in failed_cases:
-                snippet = extract_failure_logcat(slice_text, case.class_name, case.method)
-                if snippet:
-                    log_name = f"logcat-{case.class_name}-{case.method}.txt"
-                    (output_dir / log_name).write_text(snippet + "\n", encoding="utf-8")
-
+    slice_text = _read_logcat_slice(logcat_file, logcat_offset)
+    write_failure_logcats(outcome.cases, output_dir, slice_text)
     return outcome
+
+
+def execute_shard_entry_with_resume(
+    *,
+    device: AdbDevice,
+    label: str,
+    services_apk: str,
+    flavor: str,
+    timeout_msec: int,
+    extra_args: list[tuple[str, str]],
+    output_dir: Path,
+    logcat_file: Optional[Path],
+    inactivity_timeout_s: float,
+    main_deadline: float,
+) -> bool:
+    """Runs one shard/filter entry, discovering tests first and resuming on mid-run drops.
+
+    Returns True when the entry completed cleanly, False when the run ended incomplete.
+    """
+    discovered = discover_tests(
+        device=device,
+        label=label,
+        flavor=flavor,
+        extra_args=extra_args,
+    )
+
+    budget = max(1.0, main_deadline - device._monotonic())
+    outcome = execute_single_run(
+        device=device,
+        label=label,
+        services_apk=services_apk,
+        flavor=flavor,
+        clear_package_data=True,
+        timeout_msec=timeout_msec,
+        extra_args=extra_args,
+        output_dir=output_dir,
+        logcat_file=logcat_file,
+        inactivity_timeout_s=inactivity_timeout_s,
+        max_run_seconds=budget,
+    )
+
+    merged: dict[tuple[str, str], CaseResult] = {}
+    merge_cases(merged, outcome.cases)
+    xml_path = output_dir / "TEST-emulator.xml"
+
+    needs_resume = outcome.instrumentation_code is None or outcome.timed_out
+    if not needs_resume:
+        return True
+
+    if not discovered:
+        return False
+
+    attempted_singletons: set[str] = set()
+    split_classes: set[str] = set()
+    discovered_set = set(discovered)
+
+    while len(merged.keys() & discovered_set) < len(discovered_set):
+        if device._monotonic() >= main_deadline:
+            print(
+                f"::warning::Shard {device.shard}: shard budget exhausted with "
+                f"{len(discovered_set) - len(merged.keys() & discovered_set)} unrun test(s)",
+                flush=True,
+            )
+            return False
+
+        if not device.ensure_device("resuming incomplete shard"):
+            return False
+
+        targets = build_resume_targets(
+            discovered,
+            set(merged.keys()),
+            split_classes=split_classes,
+        )
+        pending_targets = [t for t in targets if t[1] not in attempted_singletons]
+        if not pending_targets:
+            return False
+
+        progressed = False
+        for target_label, class_arg in pending_targets:
+            if device._monotonic() >= main_deadline:
+                return False
+            if "#" in class_arg:
+                attempted_singletons.add(class_arg)
+
+            step_budget = max(1.0, main_deadline - device._monotonic())
+            logcat_offset = (
+                logcat_file.stat().st_size if logcat_file and logcat_file.is_file() else 0
+            )
+            instrument_args = build_orchestrator_args(
+                flavor=flavor,
+                clear_package_data=True,
+                timeout_msec=timeout_msec,
+                extra_args=[("class", class_arg)],
+            )
+            remote_cmd = build_shell_command(services_apk, instrument_args)
+            res_outcome, res_rc = device.run_instrument(
+                remote_cmd,
+                inactivity_timeout_s=inactivity_timeout_s,
+                max_run_seconds=step_budget,
+            )
+            if did_run_fail_to_start(res_outcome, res_rc):
+                print(
+                    f"::warning::Shard {device.shard}: resume step {target_label} failed to start "
+                    f"(rc={res_rc}, failed={res_outcome.instrumentation_failed}, error={res_outcome.runner_error})",
+                    flush=True,
+                )
+                if "#" not in class_arg:
+                    split_classes.add(class_arg)
+                break
+
+            before = len(merged)
+            merge_cases(merged, res_outcome.cases)
+            if len(merged) > before:
+                progressed = True
+            output_dir.mkdir(parents=True, exist_ok=True)
+            write_junit_xml(list(merged.values()), xml_path)
+            slice_text = _read_logcat_slice(logcat_file, logcat_offset)
+            write_failure_logcats(res_outcome.cases, output_dir, slice_text)
+
+            if res_outcome.instrumentation_code is None or res_outcome.timed_out:
+                if "#" not in class_arg:
+                    split_classes.add(class_arg)
+                break
+        else:
+            if len(merged.keys() & discovered_set) >= len(discovered_set):
+                return True
+
+        if not progressed and not split_classes:
+            return False
+
+    return True
 
 
 def run_shard(
@@ -578,8 +944,15 @@ def run_shard(
     logcat_file: Optional[Path],
     timeout_msec: int,
     device: AdbDevice,
+    inactivity_timeout_s: float = DEFAULT_INACTIVITY_TIMEOUT_S,
+    max_shard_seconds: float = DEFAULT_MAX_SHARD_SECONDS,
+    total_budget_seconds: float = DEFAULT_TOTAL_BUDGET_SECONDS,
 ) -> int:
     orch_apks, normal_app, normal_test, diag_pair = discover_apks(apks_dir)
+
+    start_time = device._monotonic()
+    main_deadline = start_time + max_shard_seconds
+    total_deadline = start_time + total_budget_seconds
 
     device.ensure_device("initial APK install")
     for apk in orch_apks:
@@ -599,21 +972,25 @@ def run_shard(
         video_class=video_class,
     )
 
+    had_incomplete_run = False
     filters = parse_filters(filter_str)
     for index, entry in enumerate(filters, start=1):
         label = f"filter entry {entry}" if entry else f"shard {shard} main run"
         extra_args = [*base_shard_args, *filter_instrumentation_args(entry)]
-        execute_single_run(
+        completed_cleanly = execute_shard_entry_with_resume(
             device=device,
             label=label,
             services_apk=services_apk,
             flavor=flavor,
-            clear_package_data=True,
             timeout_msec=timeout_msec,
             extra_args=extra_args,
             output_dir=results_dir / str(index),
             logcat_file=logcat_file,
+            inactivity_timeout_s=inactivity_timeout_s,
+            main_deadline=main_deadline,
         )
+        if not completed_cleanly:
+            had_incomplete_run = True
 
     baseline = instrumented_summary.read_baseline(baseline_path)
     summary = instrumented_summary.collect([str(results_dir)])
@@ -625,12 +1002,14 @@ def run_shard(
         }
     )
 
-    if 0 < len(new_failures) <= rerun_limit:
+    if 0 < len(new_failures) <= rerun_limit and device._monotonic() < total_deadline:
         print(f"Rerunning {len(new_failures)} new failure(s) once:")
         for test_id in new_failures:
             print(test_id)
         retry_dir = out_dir / "retry"
         for index, test_id in enumerate(new_failures, start=1):
+            if device._monotonic() >= total_deadline:
+                break
             execute_single_run(
                 device=device,
                 label=f"the rerun of {test_id}",
@@ -641,12 +1020,16 @@ def run_shard(
                 extra_args=[("class", test_id)],
                 output_dir=retry_dir / str(index),
                 logcat_file=logcat_file,
+                inactivity_timeout_s=inactivity_timeout_s,
+                max_run_seconds=max(1.0, total_deadline - device._monotonic()),
             )
 
-    if not filter_str and str(shard) == "0" and flavor == "Full":
+    if not filter_str and str(shard) == "0" and flavor == "Full" and device._monotonic() < total_deadline:
         phases_dir = out_dir / "extension-phases"
         app_id = app_id_for_flavor(flavor)
         for phase in ("One", "Two"):
+            if device._monotonic() >= total_deadline:
+                break
             execute_single_run(
                 device=device,
                 label=f"extension phase {phase}",
@@ -657,10 +1040,12 @@ def run_shard(
                 extra_args=[("class", f"{EXTENSION_PERSISTENCE_PREFIX}Phase{phase}InstrumentedTest")],
                 output_dir=phases_dir / phase,
                 logcat_file=logcat_file,
+                inactivity_timeout_s=inactivity_timeout_s,
+                max_run_seconds=max(1.0, total_deadline - device._monotonic()),
             )
             device.force_stop(app_id)
 
-    if not filter_str and str(shard) == "1" and flavor == "Full":
+    if not filter_str and str(shard) == "1" and flavor == "Full" and device._monotonic() < total_deadline:
         if diag_pair is None:
             raise FileNotFoundError(
                 f"Diagnostics APKs missing in {apks_dir / 'diagnostics'} for Shard 1 Full run"
@@ -672,6 +1057,8 @@ def run_shard(
 
         extra_dir = out_dir / "extra-runs"
         for cls in DIAGNOSTICS_CLASSES:
+            if device._monotonic() >= total_deadline:
+                break
             execute_single_run(
                 device=device,
                 label=f"the extra run diagnostics-{cls}",
@@ -684,10 +1071,15 @@ def run_shard(
                 ],
                 output_dir=extra_dir / f"diagnostics-{cls}",
                 logcat_file=logcat_file,
+                inactivity_timeout_s=inactivity_timeout_s,
+                max_run_seconds=max(1.0, total_deadline - device._monotonic()),
             )
 
     if not list(results_dir.rglob("*.xml")):
         print(f"::error::Shard {shard} produced no test results.", flush=True)
+        return 1
+    if had_incomplete_run:
+        print(f"::error::Shard {shard} ended incomplete (adb dropped or timed out).", flush=True)
         return 1
     return 0
 
@@ -706,6 +1098,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--rerun-limit", type=int, default=15)
     parser.add_argument("--logcat-file", type=Path, default=None)
     parser.add_argument("--timeout-msec", type=int, default=120000)
+    parser.add_argument("--inactivity-timeout", type=float, default=DEFAULT_INACTIVITY_TIMEOUT_S)
+    parser.add_argument("--max-shard-seconds", type=float, default=DEFAULT_MAX_SHARD_SECONDS)
+    parser.add_argument("--total-budget-seconds", type=float, default=DEFAULT_TOTAL_BUDGET_SECONDS)
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     return parser.parse_args(argv)
 
@@ -727,6 +1122,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         logcat_file=args.logcat_file,
         timeout_msec=args.timeout_msec,
         device=device,
+        inactivity_timeout_s=args.inactivity_timeout,
+        max_shard_seconds=args.max_shard_seconds,
+        total_budget_seconds=args.total_budget_seconds,
     )
 
 
