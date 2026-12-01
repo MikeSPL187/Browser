@@ -82,7 +82,7 @@ env:
 
 jobs:
   build-apks:
-    name: Build APKs (${{ env.FLAVOR }})
+    name: Build APKs
     if: >-
       ${{ github.event_name != 'pull_request' ||
       (contains(github.event.pull_request.labels.*.name, 'instrumented') &&
