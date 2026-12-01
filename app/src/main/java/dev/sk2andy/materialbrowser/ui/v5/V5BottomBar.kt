@@ -506,7 +506,7 @@ private fun TabsButton(tabCount: Int, onClick: () -> Unit) {
     val density = LocalDensity.current
     val large = density.fontScale >= V5Type.LARGE_FONT_SCALE
     val description = pluralStringResource(R.plurals.cd_open_tab_overview_count, tabCount, tabCount)
-    val square = SmoothCornerShape(V5Sizes.barTabGlyphRadius)
+    val square = remember { SmoothCornerShape(V5Sizes.barTabGlyphRadius) }
     Box(
         Modifier
             .size(V5Sizes.barCapsule)

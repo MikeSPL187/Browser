@@ -40,21 +40,29 @@ internal object GeckoLoginStorageRules {
             password = password ?: return null,
         ).takeIf(CredentialVaultRules::accepts)
     }
+
+    /**
+     * Hints for `onLoginFetch(domain)` when the vault is open: stripped to [VaultLoginHint] so
+     * Gecko's domain-wide fetch never receives plaintext passwords; real passwords leave the vault
+     * only in `onLoginSelect` for the exact page origin.
+     */
+    fun fetchHints(logins: List<VaultLogin>, domain: String): List<VaultLoginHint> =
+        CredentialVaultRules.hints(CredentialVaultRules.loginsUnderDomain(logins, domain))
 }
 
 /**
  * GeckoView's login storage, backed by the browser's own [CredentialVault].
  *
  * - Fetch answers Gecko's registrable-domain query, so the page can offer its saved accounts and the
- *   save prompt can tell «update» from «new». While the vault is locked the answer comes from the
- *   login index: the right accounts with a placeholder instead of the password. Filling still goes
- *   through the login prompt, which offers only the page's exact origin and opens the vault for the
- *   picked account; Gecko's own silent autofill stays off ([GeckoRuntimeSettingsFactory]), so the
+ *   save prompt can tell «update» from «new». Even while the vault is open, fetch returns only
+ *   the account hints with a placeholder instead of the password. Filling still goes through the
+ *   login prompt, which offers only the page's exact origin and opens the vault for the picked
+ *   account; Gecko's own silent autofill stays off ([GeckoRuntimeSettingsFactory]), so the
  *   placeholder is never typed into a page.
  * - Fetching every login is refused: nothing in the engine needs the whole vault.
  * - Saves arrive only after the user confirmed the save prompt, which opens the vault first and
  *   which private tabs never show.
- * - Writes run on [io]; reads use the open vault in memory, or the index on [io].
+ * - Writes run on [io]; reads use the open vault in memory (stripped to hints), or the index on [io].
  */
 internal class GeckoLoginStorageDelegate(
     private val vault: CredentialVault,
@@ -66,7 +74,8 @@ internal class GeckoLoginStorageDelegate(
     @UiThread
     override fun onLoginFetch(domain: String): GeckoResult<Array<Autocomplete.LoginEntry>> {
         if (isOpen()) {
-            val entries = CredentialVaultRules.loginsUnderDomain(vault.allLogins(), domain).map(::entry)
+            val entries = GeckoLoginStorageRules.fetchHints(vault.allLogins(), domain)
+                .map(::lockedEntry)
             return GeckoResult.fromValue(entries.toTypedArray())
         }
         // The locked answer may first open the index with its Keystore key: off the main thread.
@@ -103,15 +112,6 @@ internal class GeckoLoginStorageDelegate(
         val now = clock()
         io.execute { vault.markUsed(id, now) }
     }
-
-    private fun entry(login: VaultLogin): Autocomplete.LoginEntry = Autocomplete.LoginEntry.Builder()
-        .guid(login.id)
-        .origin(login.origin)
-        .formActionOrigin(login.formActionOrigin)
-        .httpRealm(login.httpRealm)
-        .username(login.username)
-        .password(login.password)
-        .build()
 
     private fun lockedEntry(hint: VaultLoginHint): Autocomplete.LoginEntry = Autocomplete.LoginEntry.Builder()
         .guid(hint.id)

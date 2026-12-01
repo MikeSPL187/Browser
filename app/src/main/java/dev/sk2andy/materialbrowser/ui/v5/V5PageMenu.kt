@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -476,10 +477,11 @@ private fun RoundAction(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space1),
     ) {
+        val iconShape = remember(corner) { SmoothCornerShape(corner, corner, corner, corner) }
         Box(
             Modifier
                 .size(V5Sizes.touchTarget)
-                .clip(SmoothCornerShape(corner, corner, corner, corner))
+                .clip(iconShape)
                 .background(if (filled) colors.accentFill else colors.fill),
             contentAlignment = Alignment.Center,
         ) {

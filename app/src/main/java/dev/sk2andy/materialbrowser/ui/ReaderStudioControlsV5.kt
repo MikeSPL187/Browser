@@ -35,6 +35,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Materials
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.v5.V5Slider
 import dev.sk2andy.materialbrowser.ui.v5.V5Toggle
 
@@ -48,11 +49,12 @@ internal object V5ReaderStudioControls : ReaderStudioControls {
     override fun Panel(modifier: Modifier, content: @Composable () -> Unit) {
         V5PromptTheme {
             val colors = V5Theme.colors
+            val opaque = rememberV5OpaqueMaterials()
             val shape = V5Theme.shapes.sheet
             Column(
                 modifier
                     .clip(shape)
-                    .background(V5Materials.thick.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = false), shape)
+                    .background(V5Materials.thick.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = opaque), shape)
                     .border(V5Spacing.hairline, colors.edge, shape)
                     .navigationBarsPadding(),
             ) {

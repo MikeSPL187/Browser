@@ -1172,22 +1172,43 @@ class BrowserController(
         postDelayed = { runnable, delayMillis -> mainHandler.postDelayed(runnable, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
     )
-    val syncIconCatalog = SyncDeviceIconCatalog.decode(
-        activity.assets.open("candy_sync_device_icons_v1.json")
-            .bufferedReader(Charsets.UTF_8)
-            .use { it.readText() },
+    val syncIconCatalog: SyncDeviceIconCatalog by lazy(LazyThreadSafetyMode.NONE) {
+        SyncDeviceIconCatalog.decode(
+            activity.assets.open("candy_sync_device_icons_v1.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() },
+        )
+    }
+    private val syncRepositoryDelegate = lazy(LazyThreadSafetyMode.NONE) {
+        CandySyncRepository(
+            settingsStore = AndroidSyncSettingsStore(activity),
+            vaultStore = AndroidSyncVaultStore(activity),
+            cacheStore = AndroidSyncCacheStore(activity),
+            iconCatalog = syncIconCatalog, deferInitialLoad = true,
+        )
+    }
+    private val syncRepository: CandySyncRepository get() = syncRepositoryDelegate.value
+    var syncState by mutableStateOf(
+        SyncRepositoryState(
+            settings = null,
+            status = dev.sk2andy.materialbrowser.sync.SyncStatus.Unconfigured,
+            profiles = emptyList(),
+            pendingCount = 0,
+            lastCursor = null,
+            lastSuccessAt = null,
+        ),
     )
-    private val syncRepository = CandySyncRepository(
-        settingsStore = AndroidSyncSettingsStore(activity),
-        vaultStore = AndroidSyncVaultStore(activity),
-        cacheStore = AndroidSyncCacheStore(activity),
-        iconCatalog = syncIconCatalog, deferInitialLoad = true,
-    )
-    var syncState by mutableStateOf(syncRepository.currentState())
         private set
-    private var syncObservation: AutoCloseable? = null
     private val syncOutbox = SyncTabOutbox(
-        send = syncRepository::mutate,
+        send = { mutation ->
+            if (syncRepositoryDelegate.isInitialized()) {
+                syncRepository.mutate(mutation)
+            } else {
+                java.util.concurrent.CompletableFuture.completedFuture(
+                    dev.sk2andy.materialbrowser.sync.SyncWriteOutcome.Failed(retryable = false),
+                )
+            }
+        },
         mainThread = object : SyncTabOutbox.Scheduler {
             override fun post(task: Runnable) {
                 mainHandler.post(task)
@@ -1211,13 +1232,6 @@ class BrowserController(
             }
         },
     )
-    private val syncRefreshRunnable = object : Runnable {
-        override fun run() {
-            if (destroyed || !isActivityStarted) return
-            syncRepository.refresh()
-            mainHandler.postDelayed(this, SYNC_REFRESH_INTERVAL_MILLIS)
-        }
-    }
     private val fileChooserValidationExecutor = Executors.newSingleThreadExecutor()
     private val externalAppLookupExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "external-app-lookup")
@@ -2353,11 +2367,6 @@ class BrowserController(
         SnoozeRuntimeRegistry.register(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.register(closeAllPrivateTabsCallback)
         snoozeScheduler.schedule(snoozedTabs, nowMillis)
-        syncObservation = syncRepository.observe { state ->
-            mainHandler.post {
-                if (!destroyed) applySyncRepositoryState(state)
-            }
-        }
     }
 
     /** Split View's other tab in its own card; it stays active while the selected tab is too. */
@@ -9110,10 +9119,7 @@ class BrowserController(
             }
             VolaRemoteSync.attach(activity, this)
         }
-        syncRepository.startRealtime()
         residentSessionAccess.onForeground()
-        mainHandler.removeCallbacks(syncRefreshRunnable)
-        mainHandler.post(syncRefreshRunnable)
     }
 
     fun onStop(
@@ -9131,8 +9137,6 @@ class BrowserController(
             store.savePendingTabClearOnTaskRemoval(pending = true)
         }
         isActivityStarted = false
-        syncRepository.stopRealtime()
-        mainHandler.removeCallbacks(syncRefreshRunnable)
         val keepsPictureInPictureMedia = isInPictureInPictureMode ||
             isInPictureInPicture ||
             pictureInPictureTransitionPending
@@ -9290,11 +9294,8 @@ class BrowserController(
         memoryPressure.close()
         SnoozeRuntimeRegistry.unregister(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.unregister(closeAllPrivateTabsCallback)
-        mainHandler.removeCallbacks(syncRefreshRunnable)
         syncOutbox.close()
-        syncObservation?.close()
-        syncObservation = null
-        syncRepository.close()
+        if (syncRepositoryDelegate.isInitialized()) syncRepository.close()
         closeFindInPage()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         clearGeckoMediaPresentation()

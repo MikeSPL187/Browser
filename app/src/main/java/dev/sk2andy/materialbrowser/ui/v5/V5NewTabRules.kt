@@ -6,6 +6,8 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /*
  * How the v5 new tab (V13a, canvas screen «а», system-v5.md section 11) lays out pinned sites and
@@ -72,4 +74,27 @@ object V5NewTabRules {
             LocalDate.ofEpochDay(lastEpochDay - back).dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
                 .replaceFirstChar { it.titlecase(locale) }
         }
+
+    /** Downscaled tile backdrop size: an 8 px image stretched with bilinear filtering replaces GPU blur. */
+    const val PINNED_BLUR_PX = 8
+
+    /** Pinned tiles draw the blurred icon backdrop only when an icon exists and transparency is allowed. */
+    fun showsPinnedBlur(hasIcon: Boolean, opaque: Boolean): Boolean = hasIcon && !opaque
+
+    /**
+     * The shrunk size for a [width] × [height] pinned icon: at most [PINNED_BLUR_PX] on its longest
+     * side, keeping aspect ratio, or `0 to 0` when either dimension is non-positive.
+     */
+    fun pinnedBlurredSize(width: Int, height: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return 0 to 0
+        return if (width >= height) {
+            val targetWidth = PINNED_BLUR_PX.coerceAtMost(width)
+            val targetHeight = max(1, (height.toFloat() * targetWidth / width).roundToInt())
+            targetWidth to targetHeight
+        } else {
+            val targetHeight = PINNED_BLUR_PX.coerceAtMost(height)
+            val targetWidth = max(1, (width.toFloat() * targetHeight / height).roundToInt())
+            targetWidth to targetHeight
+        }
+    }
 }

@@ -158,10 +158,15 @@ test("safe-area policy push has a bounded content-side race fallback", () => {
 });
 
 test("privacy host uses required MV2 web origins for document-start scripts", () => {
-  const manifest = JSON.parse(fs.readFileSync(
-    new URL("../app/src/gecko/assets/candy_privacy/manifest.json", import.meta.url),
+  assert.equal(
+    fs.existsSync(new URL("../app/src/gecko/assets/candy_privacy/manifest.json", import.meta.url)),
+    false,
+  );
+  const manifestText = fs.readFileSync(
+    new URL("../app/src/gecko/candy_privacy_manifest.json", import.meta.url),
     "utf8",
-  ));
+  );
+  const manifest = JSON.parse(manifestText);
 
   assert.equal(manifest.manifest_version, 2);
   assert.ok(manifest.permissions.includes("<all_urls>"));
@@ -170,9 +175,24 @@ test("privacy host uses required MV2 web origins for document-start scripts", ()
   assert.equal(manifest.content_scripts[0].all_frames, false);
   assert.deepEqual(
     manifest.content_scripts[0].js,
-    ["content_top_inset_bridge.js", "text_input_occlusion.js", "content_top_inset.js", "content_site_color.js", "reader_probe.js", "hide_distractions.js"],
+    [
+      "content_top_inset_bridge.js",
+      "text_input_occlusion.js",
+      "content_site_color.js",
+      "reader_probe.js",
+      "hide_distractions.js",
+      "login_field_focus.js",
+    ],
   );
+  assert.equal(manifest.content_scripts[0].js.includes("content_top_inset.js"), false);
   assert.equal(manifest.content_scripts[1].all_frames, true);
+  assert.deepEqual(
+    manifest.content_scripts[1].js,
+    ["privacy_signals.js", "animation_policy.js", "content.js", "tap_highlight.js"],
+  );
+  assert.equal(manifest.content_scripts[1].js.includes("dom_probe.js"), false);
+  assert.equal(manifest.content_scripts[1].js.includes("login_field_focus.js"), false);
+  assert.match(manifestText, /"privacy_signals\.js", "animation_policy\.js", "content\.js"/);
 });
 
 test("WebRTC policies use fail-closed ordering and acknowledge verified settings", async () => {

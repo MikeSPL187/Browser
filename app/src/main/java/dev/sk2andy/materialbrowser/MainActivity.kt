@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onStop(owner: LifecycleOwner) {
-            if (::browserController.isInitialized) browserController.onAppBackgrounded()
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockNow(); if (::browserController.isInitialized) browserController.onAppBackgrounded()
         }
     }
     private val launcherShortcutPublisher by lazy {

@@ -57,3 +57,43 @@ internal object BrowserContentFrameRules {
         )
     }
 }
+
+/** How many bottom pixels the dynamic bar covers while expanded vs collapsed into a strip. */
+internal data class DynamicContentCover(
+    val expandedPx: Int,
+    val collapsedPx: Int,
+) {
+    fun targetPx(compactShown: Boolean): Int = if (compactShown) collapsedPx else expandedPx
+
+    companion object {
+        val None = DynamicContentCover(expandedPx = 0, collapsedPx = 0)
+    }
+}
+
+/**
+ * Dynamic-toolbar bounds for an unframed v5 Gecko page: the engine reserves [expandedPx] via
+ * `setDynamicToolbarMaxHeight` and clips between [expandedPx] and [collapsedPx] via
+ * `setVerticalClipping` without resizing the page layout itself.
+ */
+internal object DynamicContentFrameRules {
+    fun isEnabled(
+        unframedGeckoPage: Boolean,
+        addressBarDocked: Boolean,
+        supportsDynamicContentFrame: Boolean,
+    ): Boolean = unframedGeckoPage && !addressBarDocked && supportsDynamicContentFrame
+
+    fun resolve(
+        enabled: Boolean,
+        expandedBarPx: Int,
+        collapsedBarPx: Int,
+        chromeOverheadPx: Int,
+        navBottomPx: Int,
+    ): DynamicContentCover {
+        if (!enabled) return DynamicContentCover.None
+        val overhead = chromeOverheadPx.coerceAtLeast(0)
+        val nav = navBottomPx.coerceAtLeast(0)
+        val expanded = (expandedBarPx.coerceAtLeast(0) + overhead + nav).coerceAtLeast(0)
+        val collapsed = (collapsedBarPx.coerceAtLeast(0) + overhead + nav).coerceIn(0, expanded)
+        return DynamicContentCover(expandedPx = expanded, collapsedPx = collapsed)
+    }
+}

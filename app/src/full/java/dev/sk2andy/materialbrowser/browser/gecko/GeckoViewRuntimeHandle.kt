@@ -183,6 +183,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
 import java.util.Locale
 
 internal class GeckoViewRuntimeHandle private constructor(
+    private val appContext: Context,
     private val runtime: GeckoRuntime,
     override val extensions: GeckoExtensionRuntime,
     override val toppings: GeckoToppingHostRuntime,
@@ -211,6 +212,7 @@ internal class GeckoViewRuntimeHandle private constructor(
     ): GeckoBrowserSession {
         require(GeckoProfileRules.isValidProfileId(profileId)) { "Invalid Gecko profile ID" }
         return GeckoViewBrowserSession(
+            appContext = appContext,
             runtime = runtime,
             extensionController = runtime.webExtensionController,
             extensionRuntime = extensions,
@@ -243,6 +245,7 @@ internal class GeckoViewRuntimeHandle private constructor(
         ) return null
         if (session.settings.usePrivateMode != isPrivate) return null
         return GeckoViewBrowserSession(
+            appContext = appContext,
             runtime = runtime,
             extensionController = runtime.webExtensionController,
             extensionRuntime = extensions,
@@ -447,6 +450,7 @@ internal class GeckoViewRuntimeHandle private constructor(
                 controller = extensionController,
             )
             return GeckoViewRuntimeHandle(
+                appContext = appContext,
                 runtime = runtime,
                 extensions = GeckoViewExtensionRuntime(
                     runtime = runtime,
@@ -1010,6 +1014,7 @@ internal class GeckoViewExtensionRuntime(
 }
 
 private class GeckoViewBrowserSession(
+    private val appContext: Context,
     runtime: GeckoRuntime,
     private val extensionController: WebExtensionController,
     private val extensionRuntime: GeckoExtensionRuntime,
@@ -1759,10 +1764,9 @@ private class GeckoViewBrowserSession(
                         },
                         response = BrowserEngineFilePromptResponse { values ->
                             val uris = values.orEmpty().map(android.net.Uri::parse).toTypedArray()
-                            val context = boundView?.context?.applicationContext
                             result.complete(
-                                if (!closed && context != null && uris.isNotEmpty()) {
-                                    prompt.confirm(context, uris)
+                                if (!closed && uris.isNotEmpty()) {
+                                    prompt.confirm(appContext, uris)
                                 } else {
                                     prompt.dismiss()
                                 },
@@ -2959,7 +2963,7 @@ private class GeckoViewBrowserSession(
             }
             view.setSession(session)
             boundView = view
-            if (active) credentialPromptHost = VaultCredentialPromptHost.create(context)
+            if (active && !isPrivate) credentialPromptHost = VaultCredentialPromptHost.create(context)
         }
     }
 
@@ -3790,12 +3794,14 @@ internal class CandyGeckoView(context: Context) :
     }
 
     fun setSession(session: GeckoSession) {
+        engineView.resetSafeAreaDispatchCache()
         engineView.setSession(session)
         engineView.dispatchInsetsAfterSessionAttach()
     }
 
     fun releaseSession(): GeckoSession? {
         engineView.cancelActiveTouch()
+        engineView.resetSafeAreaDispatchCache()
         return engineView.releaseSession()
     }
 
@@ -3916,6 +3922,11 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
     private var latestTouchEvent: MotionEvent? = null
     private var rendererSafeAreaOverride: GeckoViewInsets? = null
     private var windowInsets: WindowInsetsCompat? = null
+    private val safeAreaDispatchGate = GeckoSafeAreaDispatchGate()
+
+    fun resetSafeAreaDispatchCache() {
+        safeAreaDispatchGate.reset()
+    }
 
     fun setBackdropBlurRegion(region: BrowserBackdropBlurRegion?) {
         if (backdropBlurRegion == region) return
@@ -4045,6 +4056,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
 
     override fun onDetachedFromWindow() {
         cancelActiveTouch()
+        resetSafeAreaDispatchCache()
         if (Build.VERSION.SDK_INT >= BrowserBackdropBlurRules.NATIVE_SURFACE_BLUR_MIN_SDK) {
             appliedBackdropSurface?.let(GeckoSurfaceBackdropBlurApi37::clear)
         }
@@ -4077,6 +4089,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
     fun captureContentPixels(): GeckoResult<Bitmap> = capturePixels()
 
     private fun dispatchRendererSafeAreaOverride() {
+        if (!isAttachedToWindow || session == null) return
         val insets = rendererSafeAreaOverride ?: ViewCompat.getRootWindowInsets(this)
             ?.getInsets(SAFE_AREA_INSET_TYPES)
             ?.let { safeArea ->
@@ -4088,6 +4101,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
                 )
             }
             ?: return
+        if (!safeAreaDispatchGate.shouldDispatch(insets)) return
         dispatchCandySafeAreaInsets(
             insets.top,
             insets.right,
@@ -4274,3 +4288,18 @@ private suspend fun GeckoResult<*>.awaitCompletion(): Unit =
         )
         continuation.invokeOnCancellation { cancel() }
     }
+
+/** Deduplicates renderer safe-area dispatches across repeated layout/transparent-region passes. */
+internal class GeckoSafeAreaDispatchGate {
+    private var lastDispatched: GeckoViewInsets? = null
+
+    fun shouldDispatch(insets: GeckoViewInsets): Boolean {
+        if (insets == lastDispatched) return false
+        lastDispatched = insets
+        return true
+    }
+
+    fun reset() {
+        lastDispatched = null
+    }
+}

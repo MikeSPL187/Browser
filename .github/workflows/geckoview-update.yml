@@ -48,13 +48,14 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
@@ -88,7 +89,8 @@ jobs:
         if: >-
           ${{ github.event_name != 'pull_request' && steps.release.outputs.update == 'true' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+          HAS_PR_BOT_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN != '' }}
           CURRENT: ${{ steps.release.outputs.current }}
           LATEST: ${{ steps.release.outputs.latest }}
           DISPLAY_VERSION: ${{ steps.release.outputs.display }}
@@ -103,7 +105,11 @@ jobs:
           # A branch without a pull request means an earlier run pushed it but could not open the PR.
           if ! git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
             python3 scripts/ci/geckoview_latest.py apply "$LATEST"
-            # The build checks every dependency's sha256 (N-05): record the new GeckoView's.
+            # The build checks every dependency's sha256 (N-05): record the new GeckoView's
+            # from an empty GRADLE_USER_HOME so parent POMs and .module files are always fetched.
+            export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-geckoview-update"
+            rm -rf "$GRADLE_USER_HOME"
+            mkdir -p "$GRADLE_USER_HOME"
             bash scripts/ci/refresh_verification_metadata.sh --quick
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -157,6 +163,8 @@ jobs:
               fi
             done
 
-          gh workflow run build.yml --ref "$branch"
-          gh workflow run screenshots.yml --ref "$branch"
+          if [ "${HAS_PR_BOT_TOKEN}" != "true" ]; then
+            gh workflow run build.yml --ref "$branch"
+            gh workflow run screenshots.yml --ref "$branch"
+          fi
           echo "- Opened #${number}" >> "$GITHUB_STEP_SUMMARY"

@@ -69,6 +69,82 @@ class BrowserContentFrameRulesTest {
         )
     }
 
+    @Test
+    fun `dynamic content frame activates only for undocked unframed gecko pages`() {
+        assertTrue(
+            DynamicContentFrameRules.isEnabled(
+                unframedGeckoPage = true,
+                addressBarDocked = false,
+                supportsDynamicContentFrame = true,
+            ),
+        )
+        assertFalse(
+            DynamicContentFrameRules.isEnabled(
+                unframedGeckoPage = false,
+                addressBarDocked = false,
+                supportsDynamicContentFrame = true,
+            ),
+        )
+        assertFalse(
+            DynamicContentFrameRules.isEnabled(
+                unframedGeckoPage = true,
+                addressBarDocked = true,
+                supportsDynamicContentFrame = true,
+            ),
+        )
+        assertFalse(
+            DynamicContentFrameRules.isEnabled(
+                unframedGeckoPage = true,
+                addressBarDocked = false,
+                supportsDynamicContentFrame = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `dynamic cover combines bar height, chrome overhead and navigation bar`() {
+        // 3x density: 64 dp = 192 px expanded, 28 dp = 84 px collapsed, 2.5 dp = 8 px overhead, 48 px nav.
+        val cover = DynamicContentFrameRules.resolve(
+            enabled = true,
+            expandedBarPx = 192,
+            collapsedBarPx = 84,
+            chromeOverheadPx = 8,
+            navBottomPx = 48,
+        )
+
+        assertEquals(DynamicContentCover(expandedPx = 248, collapsedPx = 140), cover)
+        assertEquals(248, cover.targetPx(compactShown = false))
+        assertEquals(140, cover.targetPx(compactShown = true))
+    }
+
+    @Test
+    fun `disabled dynamic cover resolves to zero`() {
+        val cover = DynamicContentFrameRules.resolve(
+            enabled = false,
+            expandedBarPx = 192,
+            collapsedBarPx = 84,
+            chromeOverheadPx = 8,
+            navBottomPx = 48,
+        )
+
+        assertEquals(DynamicContentCover.None, cover)
+        assertEquals(0, cover.targetPx(compactShown = false))
+        assertEquals(0, cover.targetPx(compactShown = true))
+    }
+
+    @Test
+    fun `dynamic cover clamps negative inputs and keeps collapsed within expanded`() {
+        val cover = DynamicContentFrameRules.resolve(
+            enabled = true,
+            expandedBarPx = 100,
+            collapsedBarPx = 150,
+            chromeOverheadPx = -4,
+            navBottomPx = -10,
+        )
+
+        assertEquals(DynamicContentCover(expandedPx = 100, collapsedPx = 100), cover)
+    }
+
     private fun framed(
         chromeStyle: BrowserChromeStyle = BrowserChromeStyle.Frame,
         browserChromeVisible: Boolean = true,
