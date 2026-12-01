@@ -30,6 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal object CrashReportPromptRules {
+    fun shouldShow(visible: Boolean, reportText: String?): Boolean =
+        visible && !reportText.isNullOrBlank()
+}
+
 /**
  * After Vola closed with an error, offers the stored reports to copy or share. The scan of
  * Android's exit history runs once per launch, off the main thread.
@@ -49,7 +54,7 @@ internal fun CrashReportPrompt(visible: Boolean) {
     }
 
     val text = reportText
-    if (!visible || text == null) return
+    if (!CrashReportPromptRules.shouldShow(visible, text) || text == null) return
     val close = {
         reportText = null
         scope.launch(Dispatchers.IO) { journal.markSeen() }

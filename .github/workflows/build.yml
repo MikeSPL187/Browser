@@ -90,7 +90,8 @@ jobs:
             scripts/ci/test_startup_timeline.py scripts/ci/test_symbolicate.py \
             scripts/ci/test_release_smoke.py scripts/ci/test_page_probe.py \
             scripts/ci/test_apk_size_gate.py scripts/ci/test_perf_gate.py \
-            scripts/ci/test_memory_budget.py scripts/ci/test_record_ui_video.py; do
+            scripts/ci/test_memory_budget.py scripts/ci/test_record_ui_video.py \
+            scripts/ci/test_audit_register.py scripts/ci/test_instrumented_summary.py; do
             echo "::group::${test}"
             python3 "$test"
             echo "::endgroup::"
@@ -116,7 +117,7 @@ jobs:
           exit "$status"
 
       - name: Dependency policy
-        run: ./gradlew --no-daemon --stacktrace verifyNoPlayServicesDependencies
+        run: ./gradlew --no-daemon --stacktrace verifyNoPlayServicesDependencies verifySystemWebViewReleaseDependencies
 
       # Both flavors compile the large app module; with the default 3 GB heap and a worker per core
       # the Kotlin compiler ran out of memory (GC overhead limit, 17.10). Same budget as the previews.

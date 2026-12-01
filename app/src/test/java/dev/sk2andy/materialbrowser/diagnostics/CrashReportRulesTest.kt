@@ -178,6 +178,39 @@ class CrashReportRulesTest {
         assertEquals(CrashReportRules.MAX_TEXT_CHARS + 2, text.length)
     }
 
+    @Test
+    fun crashJournalStorageWritesAtomicallyTrimsOverflowAndReadsNewestFirst() {
+        val dir = java.nio.file.Files.createTempDirectory("crash-journal-test").toFile()
+        try {
+            repeat(CrashReportRules.MAX_REPORTS + 3) { index ->
+                CrashJournalStorage.writeAndTrim(
+                    directory = dir,
+                    file = CrashReportFile(
+                        timeMillis = (index + 1) * 1_000L,
+                        source = CrashSource.App,
+                        fatal = true,
+                    ),
+                    text = "report-$index",
+                )
+            }
+            val files = CrashJournalStorage.listReports(dir)
+            assertEquals(CrashReportRules.MAX_REPORTS, files.size)
+            assertEquals((CrashReportRules.MAX_REPORTS + 3) * 1_000L, files.first().timeMillis)
+            assertTrue(dir.list().orEmpty().none { it.endsWith(".tmp") })
+            assertTrue(CrashJournalStorage.readCombined(dir).startsWith("report-${CrashReportRules.MAX_REPORTS + 2}"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashReportPromptShowsOnlyWhenVisibleAndReportNonBlank() {
+        assertFalse(CrashReportPromptRules.shouldShow(visible = false, reportText = "crash"))
+        assertFalse(CrashReportPromptRules.shouldShow(visible = true, reportText = null))
+        assertFalse(CrashReportPromptRules.shouldShow(visible = true, reportText = "   "))
+        assertTrue(CrashReportPromptRules.shouldShow(visible = true, reportText = "crash"))
+    }
+
     private fun exit(
         kind: ExitKind,
         processName: String = PACKAGE,

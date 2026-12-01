@@ -23,6 +23,48 @@ class AppUpdateRulesTest {
                 trustsUserCertificates = false,
             ),
         )
+        assertEquals(
+            AppReleaseChannel.SystemWebViewUserCa,
+            AppReleaseChannel.forBuild(
+                systemWebViewOnly = true,
+                trustsUserCertificates = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `userCa channels isolate assets and prefer arm64 when available`() {
+        val standardCa = asset("v0.9", suffix = "ca-release")
+        val arm64Ca = asset("v0.9", suffix = "arm64-v8a-ca-release")
+        val swvCa = asset("v0.9", suffix = "systemwebview-ca-release")
+        val swvRegular = asset("v0.9", suffix = "systemwebview-release")
+
+        assertEquals(
+            "Vola-v0.9-arm64-v8a-ca-release.apk",
+            AppUpdateRules.findAvailableUpdate(
+                currentVersionName = "0.8",
+                release = release("v0.9", assets = listOf(standardCa, arm64Ca)),
+                channel = AppReleaseChannel.UserCa,
+                supportedAbis = listOf("arm64-v8a"),
+            )?.fileName,
+        )
+        assertEquals(
+            "Vola-v0.9-systemwebview-ca-release.apk",
+            AppUpdateRules.findAvailableUpdate(
+                currentVersionName = "0.8",
+                release = release("v0.9", assets = listOf(swvRegular, swvCa)),
+                channel = AppReleaseChannel.SystemWebViewUserCa,
+                supportedAbis = listOf("arm64-v8a"),
+            )?.fileName,
+        )
+        assertNull(
+            AppUpdateRules.findAvailableUpdate(
+                currentVersionName = "0.8",
+                release = release("v0.9", assets = listOf(swvRegular)),
+                channel = AppReleaseChannel.SystemWebViewUserCa,
+                supportedAbis = listOf("arm64-v8a"),
+            ),
+        )
     }
 
     @Test

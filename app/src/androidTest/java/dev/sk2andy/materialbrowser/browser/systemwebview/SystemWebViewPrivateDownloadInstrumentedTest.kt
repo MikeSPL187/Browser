@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.systemwebview
 
 import android.content.ContentUris
 import android.content.Context
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -141,8 +142,8 @@ class SystemWebViewPrivateDownloadInstrumentedTest {
         ).encodeToByteArray()
 
     private fun waitFor(timeoutMillis: Long = 20_000L, condition: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMillis
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        while (SystemClock.elapsedRealtime() < deadline) {
             if (condition()) return true
             Thread.sleep(100)
         }

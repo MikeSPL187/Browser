@@ -332,17 +332,17 @@ android {
 
     sourceSets {
         getByName("main").assets.srcDir(
-            layout.buildDirectory.dir("generated/candySyncIcons/assets").get().asFile,
+            layout.buildDirectory.dir("generated/candySyncIcons/assets"),
         )
         getByName("main").assets.srcDir(
-            layout.buildDirectory.dir("generated/releaseNotes/assets").get().asFile,
+            layout.buildDirectory.dir("generated/releaseNotes/assets"),
         )
         getByName("full").assets.srcDir(
-            layout.buildDirectory.dir("generated/geckoPrivacy/assets").get().asFile,
+            layout.buildDirectory.dir("generated/geckoPrivacy/assets"),
         )
         getByName("full").assets.srcDir("src/gecko/assets")
         getByName("systemwebview").assets.srcDir(
-            layout.buildDirectory.dir("generated/systemWebViewNotices/assets").get().asFile,
+            layout.buildDirectory.dir("generated/systemWebViewNotices/assets"),
         )
         // Network filter lists: System WebView reads them as app assets; the Gecko build packs them
         // into the candy_privacy extension instead (generateGeckoPrivacyRuleAssets), never both.
@@ -416,7 +416,8 @@ val generateSystemWebViewThirdPartyNotices by tasks.registering(
 }
 
 tasks.matching { task ->
-    task.name.endsWith("Build") && task.name.startsWith("preSystemwebview")
+    (task.name.endsWith("Build") && task.name.startsWith("preSystemwebview")) ||
+        (task.name.startsWith("mergeSystemwebview") && task.name.endsWith("Assets"))
 }.configureEach {
     dependsOn(generateSystemWebViewThirdPartyNotices)
 }
@@ -467,8 +468,8 @@ val verifyGeckoDefaultExtensionAssets by tasks.registering(Exec::class) {
 }
 
 tasks.matching { task ->
-    task.name.endsWith("Build") &&
-        task.name.startsWith("preFull")
+    (task.name.endsWith("Build") && task.name.startsWith("preFull")) ||
+        (task.name.startsWith("mergeFull") && task.name.endsWith("Assets"))
 }.configureEach {
     dependsOn(generateGeckoPrivacyRuleAssets)
     dependsOn(generateGeckoContentTopInsetScript)
@@ -565,7 +566,10 @@ val generateReleaseNotesAsset by tasks.registering(Sync::class) {
     duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
-tasks.named("preBuild").configure {
+tasks.matching { task ->
+    task.name == "preBuild" ||
+        (task.name.startsWith("merge") && task.name.endsWith("Assets"))
+}.configureEach {
     dependsOn(generateCandySyncDeviceIconAsset)
     dependsOn(generateReleaseNotesAsset)
 }
@@ -590,24 +594,30 @@ val validateReleaseSigning by tasks.registering {
 tasks.matching {
     it.name == "preFullReleaseBuild" ||
         it.name == "preFullUserCaReleaseBuild" ||
-        it.name == "preSystemwebviewReleaseBuild"
+        it.name == "preSystemwebviewReleaseBuild" ||
+        it.name == "preSystemwebviewUserCaReleaseBuild"
 }.configureEach {
     dependsOn(validateReleaseSigning)
 }
 
 val verifySystemWebViewReleaseDependencies by tasks.registering {
     group = "verification"
-    description = "Rejects GeckoView from the System WebView-only release runtime."
+    description = "Rejects GeckoView from every System WebView-only release runtime."
 
     doLast {
-        val violations = configurations.getByName("systemwebviewReleaseRuntimeClasspath")
-            .incoming
-            .resolutionResult
-            .allComponents
-            .mapNotNull { it.moduleVersion }
-            .filter { module -> module.group == "org.mozilla.geckoview" }
-            .map { it.toString() }
-            .sorted()
+        val violations = listOf(
+            "systemwebviewReleaseRuntimeClasspath",
+            "systemwebviewLocalReleaseRuntimeClasspath",
+            "systemwebviewUserCaReleaseRuntimeClasspath",
+        ).flatMap { configurationName ->
+            configurations.getByName(configurationName)
+                .incoming
+                .resolutionResult
+                .allComponents
+                .mapNotNull { it.moduleVersion }
+                .filter { module -> module.group == "org.mozilla.geckoview" }
+                .map { "$configurationName: $it" }
+        }.sorted()
 
         check(violations.isEmpty()) {
             "System WebView release contains GeckoView runtime dependencies: " +
@@ -616,7 +626,11 @@ val verifySystemWebViewReleaseDependencies by tasks.registering {
     }
 }
 
-tasks.matching { it.name == "preSystemwebviewReleaseBuild" }.configureEach {
+tasks.matching {
+    it.name == "preSystemwebviewReleaseBuild" ||
+        it.name == "preSystemwebviewLocalReleaseBuild" ||
+        it.name == "preSystemwebviewUserCaReleaseBuild"
+}.configureEach {
     dependsOn(verifySystemWebViewReleaseDependencies)
 }
 
@@ -634,7 +648,11 @@ val verifyNoPlayServicesDependencies by tasks.registering {
         )
         val violations = listOf(
             "fullReleaseRuntimeClasspath",
+            "fullLocalReleaseRuntimeClasspath",
+            "fullUserCaReleaseRuntimeClasspath",
             "systemwebviewReleaseRuntimeClasspath",
+            "systemwebviewLocalReleaseRuntimeClasspath",
+            "systemwebviewUserCaReleaseRuntimeClasspath",
         ).flatMap { configurationName ->
             configurations.getByName(configurationName)
                 .incoming
@@ -656,7 +674,12 @@ val verifyNoPlayServicesDependencies by tasks.registering {
 }
 
 tasks.matching { task ->
-    task.name == "preFullReleaseBuild" || task.name == "preSystemwebviewReleaseBuild"
+    task.name == "preFullReleaseBuild" ||
+        task.name == "preFullLocalReleaseBuild" ||
+        task.name == "preFullUserCaReleaseBuild" ||
+        task.name == "preSystemwebviewReleaseBuild" ||
+        task.name == "preSystemwebviewLocalReleaseBuild" ||
+        task.name == "preSystemwebviewUserCaReleaseBuild"
 }.configureEach {
     dependsOn(verifyNoPlayServicesDependencies)
 }
@@ -706,8 +729,9 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.json)
     // Vola's own stand-ins for the Play services FIDO classes live in src/full (passkeys, option A).
+    // Keep GeckoView scoped to the full flavor's test classpaths so System WebView tests cannot link it.
     addProvider<MinimalExternalModuleDependency, ExternalModuleDependency>(
-        "testImplementation",
+        "testFullImplementation",
         libs.geckoview,
     ) {
         exclude(group = "com.google.android.gms", module = "play-services-fido")
@@ -719,7 +743,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.uiautomator)
     // Vola's own stand-ins for the Play services FIDO classes live in src/full (passkeys, option A).
     addProvider<MinimalExternalModuleDependency, ExternalModuleDependency>(
-        "androidTestImplementation",
+        "androidTestFullImplementation",
         libs.geckoview,
     ) {
         exclude(group = "com.google.android.gms", module = "play-services-fido")

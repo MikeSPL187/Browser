@@ -31,13 +31,31 @@ def signed_kilobytes(delta: int) -> str:
     return f"{delta / 1024:+.0f} KB"
 
 
+def validate_sizes(payload: object, label: str, *, allow_empty: bool = False) -> dict[str, int]:
+    if not isinstance(payload, dict):
+        raise SystemExit(f"{label} sizes must be a JSON object")
+    if not payload and not allow_empty:
+        raise SystemExit(f"{label} sizes must not be empty")
+    sizes: dict[str, int] = {}
+    for name, value in payload.items():
+        if not isinstance(name, str) or not name.strip():
+            raise SystemExit(f"{label} contains an empty APK name")
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise SystemExit(f"{label} size for {name!r} must be a positive integer, got {value!r}")
+        sizes[name] = value
+    return sizes
+
+
 def measure(pairs: list[str]) -> dict[str, int]:
     sizes = {}
     for pair in pairs:
         name, separator, path = pair.partition("=")
         if not separator or not name or not path:
             raise SystemExit(f"expected NAME=APK, got {pair!r}")
-        sizes[name] = Path(path).stat().st_size
+        size = Path(path).stat().st_size
+        if size <= 0:
+            raise SystemExit(f"APK {path!r} is empty")
+        sizes[name] = size
     return sizes
 
 
@@ -93,10 +111,12 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(json.dumps(measure(args.apks), indent=2, sort_keys=True) + "\n")
         return 0
 
-    current = json.loads(args.current.read_text())
+    current = validate_sizes(json.loads(args.current.read_text()), "current")
     reference = None
     if args.reference and args.reference.is_file():
-        reference = json.loads(args.reference.read_text())
+        reference = validate_sizes(json.loads(args.reference.read_text()), "reference", allow_empty=True)
+        if not reference:
+            reference = None
     lines, breaches = compare(current, reference, args.approved)
     report = "\n".join(lines) + "\n"
     print(report)

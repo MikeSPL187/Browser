@@ -35,6 +35,7 @@ internal enum class AppReleaseChannel(
     Standard("release"),
     SystemWebView("systemwebview-release"),
     UserCa("ca-release"),
+    SystemWebViewUserCa("systemwebview-ca-release"),
 
     ;
 
@@ -46,6 +47,7 @@ internal enum class AppReleaseChannel(
             systemWebViewOnly: Boolean,
             trustsUserCertificates: Boolean,
         ): AppReleaseChannel = when {
+            systemWebViewOnly && trustsUserCertificates -> SystemWebViewUserCa
             systemWebViewOnly -> SystemWebView
             trustsUserCertificates -> UserCa
             else -> Standard
@@ -73,7 +75,10 @@ internal object AppUpdateRules {
                         add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-release.apk")
                     AppReleaseChannel.SystemWebView ->
                         add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-systemwebview-release.apk")
-                    AppReleaseChannel.UserCa -> Unit
+                    AppReleaseChannel.UserCa ->
+                        add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-ca-release.apk")
+                    AppReleaseChannel.SystemWebViewUserCa ->
+                        add("$ASSET_PREFIX-v$normalizedTag-arm64-v8a-systemwebview-ca-release.apk")
                 }
             }
             add("$ASSET_PREFIX-v$normalizedTag-${channel.assetSuffix}.apk")
