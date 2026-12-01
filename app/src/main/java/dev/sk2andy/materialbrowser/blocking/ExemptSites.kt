@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.blocking
 
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import java.util.Locale
 
 /**
  * The bank, payment and government sites Vola's own blocker leaves alone
@@ -28,7 +29,7 @@ internal class ExemptSites private constructor(private val sites: Set<String>) {
 
         fun parse(text: String): ExemptSites = ExemptSites(
             text.lineSequence()
-                .map { line -> line.trim().lowercase() }
+                .map { line -> line.trim().lowercase(Locale.ROOT) }
                 .filter { line -> line.isNotEmpty() && !line.startsWith("#") }
                 .toSet(),
         )

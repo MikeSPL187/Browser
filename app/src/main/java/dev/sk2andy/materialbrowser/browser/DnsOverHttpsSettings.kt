@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser
 
 import java.net.IDN
 import java.net.URI
+import java.util.Locale
 
 data class DnsOverHttpsSettings(
     val provider: DnsOverHttpsProvider = DnsOverHttpsProvider.System,
@@ -69,7 +70,7 @@ object DnsOverHttpsRules {
                 ?: return null
         }
         val authority = buildString {
-            append(asciiHost.lowercase())
+            append(asciiHost.lowercase(Locale.ROOT))
             if (url.port >= 0) append(':').append(url.port)
         }
         return "https://$authority${uri.rawPath.orEmpty()}"

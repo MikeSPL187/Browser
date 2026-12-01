@@ -4,6 +4,7 @@ import dev.sk2andy.materialbrowser.blocking.PrivacyPartyClassifier
 import dev.sk2andy.materialbrowser.blocking.PrivacyPartyRelation
 import dev.sk2andy.materialbrowser.blocking.PrivacyRequestSanitizer
 import java.net.URI
+import java.util.Locale
 
 enum class CaptchaProvider(val displayName: String) {
     Cloudflare("Cloudflare"),
@@ -39,7 +40,7 @@ object CaptchaCompatibilityRules {
         if (PrivacyPartyClassifier.classify(requestHost, pageHost) !=
             PrivacyPartyRelation.ThirdParty
         ) return null
-        val path = uri.path?.lowercase() ?: return null
+        val path = uri.path?.lowercase(Locale.ROOT) ?: return null
         return when {
             requestHost.matchesCloudflareChallengeHost() &&
                 CLOUDFLARE_PATH_PREFIXES.any(path::startsWith) -> CaptchaProvider.Cloudflare
@@ -54,7 +55,7 @@ object CaptchaCompatibilityRules {
         this == CLOUDFLARE_CHALLENGE_HOST || endsWith(".$CLOUDFLARE_CHALLENGE_HOST")
 
     private fun secureWebUri(url: String): URI? = runCatching { URI(url) }.getOrNull()
-        ?.takeIf { uri -> uri.scheme?.lowercase() == "https" }
+        ?.takeIf { uri -> uri.scheme?.lowercase(Locale.ROOT) == "https" }
 
     private const val CLOUDFLARE_CHALLENGE_HOST = "challenges.cloudflare.com"
     private val CLOUDFLARE_PATH_PREFIXES = listOf(

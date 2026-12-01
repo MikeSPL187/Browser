@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.translation
 
+import java.util.Locale
+
 /** Engine-free decisions of on-device translation, so the UI and the tests share them. */
 internal object OnDeviceTranslationRules {
     /**
@@ -81,10 +83,10 @@ internal object OnDeviceTranslationRules {
         companion object {
             fun parse(tag: String): Tag? {
                 val parts = tag.trim().replace('_', '-').split('-').filter(String::isNotEmpty)
-                val language = parts.firstOrNull()?.lowercase()?.takeIf { it.length in 2..3 && it.all(Char::isLetter) }
+                val language = parts.firstOrNull()?.lowercase(Locale.ROOT)?.takeIf { it.length in 2..3 && it.all(Char::isLetter) }
                     ?: return null
                 val script = parts.drop(1).firstOrNull { it.length == 4 && it.all(Char::isLetter) }
-                    ?.lowercase()?.replaceFirstChar(Char::uppercaseChar)
+                    ?.lowercase(Locale.ROOT)?.replaceFirstChar(Char::uppercaseChar)
                 return Tag(language, script)
             }
         }

@@ -180,6 +180,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionReques
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionRequestKind
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionChromeHost
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
+import java.util.Locale
 
 internal class GeckoViewRuntimeHandle private constructor(
     private val runtime: GeckoRuntime,
@@ -687,8 +688,8 @@ private class GeckoTrackingPermissionCoordinator(
 
     private fun permissionScopeUri(rawUri: String): String {
         val parsed = runCatching { URI(rawUri) }.getOrNull() ?: return rawUri
-        val scheme = parsed.scheme?.lowercase() ?: return rawUri
-        val host = parsed.host?.lowercase() ?: return rawUri
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return rawUri
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return rawUri
         return runCatching {
             URI(scheme, null, host, parsed.port, null, null, null).toASCIIString()
         }.getOrDefault(rawUri)
@@ -4179,13 +4180,13 @@ private fun GeckoPrivacyPolicy.allowsThirdPartyCookiesForSite(
 ): Boolean = blockThirdPartyCookies &&
     allowThirdPartyCookiesForSite &&
     pageHost != null &&
-    runCatching { URI(permission.uri).host?.lowercase() }.getOrNull() == pageHost
+    runCatching { URI(permission.uri).host?.lowercase(Locale.ROOT) }.getOrNull() == pageHost
 
 private fun GeckoPrivacyPolicy.allowsThirdPartyCookiesForPage(url: String?): Boolean =
     blockThirdPartyCookies &&
         allowThirdPartyCookiesForSite &&
         pageHost != null &&
-        runCatching { URI(url.orEmpty()).host?.lowercase() }.getOrNull() == pageHost
+        runCatching { URI(url.orEmpty()).host?.lowercase(Locale.ROOT) }.getOrNull() == pageHost
 
 private object GeckoProfileRules {
     fun isValidProfileId(profileId: String): Boolean =

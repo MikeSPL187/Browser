@@ -52,6 +52,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
+import java.util.Locale
 
 internal object AboutLegalTestTags {
     const val Section = "about_legal_section"
@@ -68,10 +69,10 @@ internal object AboutLegalTestTags {
     const val BundledNoticesDialog = "about_legal_bundled_notices_dialog"
 
     fun licenseLink(component: ThirdPartyComponent): String =
-        "about_legal_license_${component.name.lowercase()}"
+        "about_legal_license_${component.name.lowercase(Locale.ROOT)}"
 
     fun sourceLink(component: ThirdPartyComponent): String =
-        "about_legal_source_${component.name.lowercase()}"
+        "about_legal_source_${component.name.lowercase(Locale.ROOT)}"
 }
 
 private enum class AboutLegalDialog {

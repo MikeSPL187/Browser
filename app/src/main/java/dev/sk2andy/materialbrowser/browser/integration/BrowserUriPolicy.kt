@@ -102,7 +102,7 @@ object BrowserUriPolicy {
     }
 
     fun canOpenExternally(scheme: String?): Boolean {
-        val normalized = scheme?.lowercase()?.takeIf(String::isNotBlank) ?: return false
+        val normalized = scheme?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return false
         return normalized != "http" &&
             normalized != "https" &&
             normalized != "intent" &&
@@ -227,7 +227,7 @@ object ExternalNavigationPolicy {
         targetUrl: String? = null,
     ): Boolean {
         if (!isForMainFrame) return false
-        val normalizedScheme = scheme?.lowercase()?.takeIf(String::isNotBlank) ?: return false
+        val normalizedScheme = scheme?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return false
         if (normalizedScheme == "http" || normalizedScheme == "https") {
             if (
                 isSameSiteWebNavigation(currentPageUrl, targetUrl) &&

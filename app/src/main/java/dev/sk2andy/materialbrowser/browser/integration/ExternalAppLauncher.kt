@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import java.util.Locale
 
 sealed interface ExternalLaunchResult {
     data object Launched : ExternalLaunchResult
@@ -63,7 +64,7 @@ class ExternalAppLauncher(
     },
 ) {
     internal fun webTargetUrl(uri: Uri): String? {
-        val scheme = uri.scheme?.lowercase() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         if (scheme == "http" || scheme == "https") {
             return BrowserUriPolicy.normalizeHttpUrl(uri.toString())
         }
@@ -139,7 +140,7 @@ class ExternalAppLauncher(
         uri: Uri,
         browserFallbackUrl: String? = null,
     ): ExternalLaunchResult {
-        val scheme = uri.scheme?.lowercase() ?: return fallback(browserFallbackUrl)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return fallback(browserFallbackUrl)
         if (scheme == "http" || scheme == "https") {
             return BrowserUriPolicy.normalizeHttpUrl(uri.toString())
                 ?.let(ExternalLaunchResult::OpenInBrowser)
@@ -161,7 +162,7 @@ class ExternalAppLauncher(
         val parsed = parseIntentUri(uri) ?: return ExternalLaunchResult.Unsupported
         val fallbackUrl = parsed.getStringExtra("browser_fallback_url")
         val data = parsed.data ?: return fallback(fallbackUrl)
-        val scheme = data.scheme?.lowercase()
+        val scheme = data.scheme?.lowercase(Locale.ROOT)
         val isWebLink = scheme == "http" || scheme == "https"
         if (isWebLink) {
             if (BrowserUriPolicy.normalizeHttpUrl(data.toString()) == null) return fallback(fallbackUrl)

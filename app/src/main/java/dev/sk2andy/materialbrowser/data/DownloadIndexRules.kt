@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.data
 
 import java.net.URI
+import java.util.Locale
 
 /** Where a MediaStore download row says its file lives. */
 internal data class MediaStoreFileLocation(
@@ -29,7 +30,7 @@ internal object DownloadIndexRules {
     fun isSameFile(systemLocalUri: String?, media: MediaStoreFileLocation): Boolean {
         if (systemLocalUri.isNullOrBlank() || media.displayName.isBlank()) return false
         val uri = runCatching { URI(systemLocalUri) }.getOrNull() ?: return false
-        return when (uri.scheme?.lowercase()) {
+        return when (uri.scheme?.lowercase(Locale.ROOT)) {
             FILE_SCHEME -> isSamePath(uri.path, media)
             CONTENT_SCHEME -> uri.authority == MEDIA_AUTHORITY &&
                 uri.path?.substringAfterLast('/')?.toLongOrNull() == media.mediaId

@@ -151,6 +151,7 @@ import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.Locale
 
 /** Android System WebView runtime. No Gecko type is instantiated by this adapter. */
 private data class SystemWebViewRequestPrivacyState(
@@ -1838,7 +1839,7 @@ private class SystemWebViewBrowserEngineSession(
                 SystemWebViewMediaBridge.NAME,
                 setOf("*"),
             ) { _, message, sourceOrigin, _, _ ->
-                if (sourceOrigin.scheme?.lowercase() !in setOf("http", "https")) {
+                if (sourceOrigin.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) {
                     return@addWebMessageListener
                 }
                 val state = SystemWebViewMediaBridge.parse(message.data, mediaBridgeToken)

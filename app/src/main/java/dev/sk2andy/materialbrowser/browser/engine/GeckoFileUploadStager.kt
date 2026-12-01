@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import dev.sk2andy.materialbrowser.browser.FileChooserRules
 import java.io.File
 import java.util.UUID
+import java.util.Locale
 
 /** GeckoView's file prompt needs readable file paths, not arbitrary document-provider URIs. */
 internal class GeckoFileUploadStager(context: Context) {
@@ -87,7 +88,7 @@ internal class GeckoFileUploadStager(context: Context) {
         if (name != null) return name
         val extension = resolver.getType(uri)
             ?.substringAfter('/', missingDelimiterValue = "")
-            ?.lowercase()
+            ?.lowercase(Locale.ROOT)
             ?.let { subtype ->
                 when (subtype) {
                     "jpeg" -> "jpg"

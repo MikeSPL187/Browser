@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.blocking
 
 import java.net.URI
+import java.util.Locale
 
 internal class RequestBlocker(
     hostRules: Sequence<String>,
@@ -13,7 +14,7 @@ internal class RequestBlocker(
     private val blockedHosts = hostRules
         .map(String::trim)
         .filter { it.isNotEmpty() && !it.startsWith('#') }
-        .map { it.lowercase().removePrefix("||").removeSuffix("^").trim('.') }
+        .map { it.lowercase(Locale.ROOT).removePrefix("||").removeSuffix("^").trim('.') }
         .filter { rule -> rule.all { it.isLetterOrDigit() || it == '.' || it == '-' } }
         .distinct()
         .toHashSet()
@@ -26,7 +27,7 @@ internal class RequestBlocker(
         .map(String::trim)
         .filter { it.isNotEmpty() && !it.startsWith('#') }
         .mapNotNull { line ->
-            val fields = line.lowercase().split('\t', limit = 2)
+            val fields = line.lowercase(Locale.ROOT).split('\t', limit = 2)
             if (fields.size != 2) return@mapNotNull null
             val requestHost = fields[0].trim('.')
             val pageHost = fields[1].trim('.')
@@ -41,7 +42,7 @@ internal class RequestBlocker(
         .map(String::trim)
         .filter { it.isNotEmpty() && !it.startsWith('#') }
         .mapNotNull { line ->
-            val fields = line.lowercase().split('\t', limit = 2)
+            val fields = line.lowercase(Locale.ROOT).split('\t', limit = 2)
             if (fields.size != 2) return@mapNotNull null
             val requestHost = fields[0].trim('.')
             val pageHostPattern = CosmeticHostPattern.canonicalize(fields[1])
@@ -53,10 +54,10 @@ internal class RequestBlocker(
 
     fun shouldBlock(requestUrl: String, pageUrl: String?): Boolean {
         val request = runCatching { URI(requestUrl) }.getOrNull() ?: return false
-        if (request.scheme?.lowercase() !in WEB_SCHEMES) return false
+        if (request.scheme?.lowercase(Locale.ROOT) !in WEB_SCHEMES) return false
         val requestHost = request.host ?: return false
         val pageHost = pageUrl?.let { url ->
-            runCatching { URI(url).host?.lowercase()?.trim('.') }.getOrNull()
+            runCatching { URI(url).host?.lowercase(Locale.ROOT)?.trim('.') }.getOrNull()
         }
         return shouldBlockHosts(requestHost, pageHost)
     }
@@ -66,9 +67,9 @@ internal class RequestBlocker(
         pageHost: String?,
         strictBlocking: Boolean = false,
     ): Boolean {
-        val normalizedRequestHost = requestHost?.lowercase()?.trim('.')
+        val normalizedRequestHost = requestHost?.lowercase(Locale.ROOT)?.trim('.')
             ?.takeIf { it.isHostRule() } ?: return false
-        val normalizedPageHost = pageHost?.lowercase()?.trim('.')?.takeIf { it.isHostRule() }
+        val normalizedPageHost = pageHost?.lowercase(Locale.ROOT)?.trim('.')?.takeIf { it.isHostRule() }
 
         // Keep the current site functional when a list contains its own host. This mirrors the
         // first-party escape used by DuckDuckGo's Android tracker detector:

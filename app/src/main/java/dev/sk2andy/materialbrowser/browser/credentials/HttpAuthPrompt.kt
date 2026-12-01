@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.credentials
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
 import java.net.IDN
+import java.util.Locale
 
 data class HttpAuthPrompt(
     val id: Long,
@@ -71,8 +72,8 @@ internal object HttpAuthPromptRules {
             ?.takeIf { host -> host.none(::isUnsafeDisplayCharacter) }
             ?: return null
         return runCatching {
-            if (':' in candidate) candidate.lowercase()
-            else IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES or IDN.ALLOW_UNASSIGNED).lowercase()
+            if (':' in candidate) candidate.lowercase(Locale.ROOT)
+            else IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES or IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT)
         }.getOrNull()?.takeIf(String::isNotEmpty)
     }
 

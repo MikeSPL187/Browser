@@ -3,11 +3,12 @@ package dev.sk2andy.materialbrowser.data
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.Locale
 
 internal object FaviconFetchRules {
     fun originIconUrl(pageUrl: String): String? {
         val page = runCatching { URI(pageUrl.trim()) }.getOrNull() ?: return null
-        val scheme = page.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+        val scheme = page.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" }
             ?: return null
         val host = page.host?.takeIf(String::isNotBlank) ?: return null
         if (page.rawUserInfo != null) return null
@@ -28,9 +29,9 @@ internal object FaviconFetchRules {
     }
 
     private fun origin(uri: URI): Origin? {
-        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" }
             ?: return null
-        val host = uri.host?.lowercase()?.takeIf(String::isNotBlank) ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
         val port = when {
             uri.port >= 0 -> uri.port
             scheme == "https" -> 443

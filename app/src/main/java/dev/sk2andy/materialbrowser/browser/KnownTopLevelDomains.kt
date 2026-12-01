@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
+import java.util.Locale
+
 /**
  * The top-level domains a typed address can end in: what separates `example.com` (a site) from
  * `file.txt`, `node.js` or `Dr.Who` (words with a dot, which are searches). Without it every word
@@ -20,7 +22,7 @@ package dev.sk2andy.materialbrowser.browser
 internal object KnownTopLevelDomains {
     /** True for a delegated top-level domain or one of the names networks use among themselves. */
     fun contains(label: String): Boolean {
-        val lower = label.lowercase()
+        val lower = label.lowercase(Locale.ROOT)
         return lower in ROOT_ZONE || lower in LOCAL_USE
     }
 

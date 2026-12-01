@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import java.util.Locale
 
 internal sealed interface FossWebPushServerMessage {
     data class Hello(val uaid: String, val useWebPush: Boolean) : FossWebPushServerMessage
@@ -99,7 +100,7 @@ internal object FossWebPushProtocol {
                 if (data != null && data.length > MAX_DATA_CHARS) return null
                 val headers = (value["headers"] as? JsonObject)?.entries?.associate { (key, item) ->
                     val header = item as? JsonPrimitive ?: return null
-                    key.lowercase() to header.content
+                    key.lowercase(Locale.ROOT) to header.content
                 } ?: emptyMap()
                 FossWebPushServerMessage.Notification(channelId, version, data, headers)
             }

@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
 import java.net.URI
+import java.util.Locale
 
 internal object FaviconRules {
     fun changedSite(previousUrl: String, newUrl: String): Boolean {
@@ -24,9 +25,9 @@ internal object FaviconRules {
         ?.let(::origin)
 
     private fun origin(uri: URI): Origin? {
-        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" }
             ?: return null
-        val host = uri.host?.lowercase()?.takeIf(String::isNotBlank) ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
         if (uri.rawUserInfo != null) return null
         val port = uri.port.takeIf { it >= 0 } ?: if (scheme == "https") 443 else 80
         return Origin(scheme, host, port)

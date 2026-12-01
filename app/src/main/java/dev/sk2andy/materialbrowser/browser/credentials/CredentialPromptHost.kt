@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.credentials
 
 import java.net.IDN
 import java.net.URI
+import java.util.Locale
 
 internal data class CredentialPromptIdentity(
     val tabId: String,
@@ -280,7 +281,7 @@ internal object CredentialPromptRules {
 
     private fun credentialOrigin(value: String?, allowHttp: Boolean): String? {
         val uri = parseWebUri(value, allowHttp) ?: return null
-        val scheme = uri.scheme.lowercase()
+        val scheme = uri.scheme.lowercase(Locale.ROOT)
         return runCatching {
             URI(scheme, null, canonicalDomain(uri.host) ?: return null, uri.port, null, null, null)
                 .toASCIIString()
@@ -307,7 +308,7 @@ internal object CredentialPromptRules {
         ?.takeIf { it.length <= MAX_URL_LENGTH }
         ?.let { candidate -> runCatching { URI(candidate) }.getOrNull() }
         ?.takeIf { uri ->
-            val scheme = uri.scheme?.lowercase()
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)
             uri.isAbsolute && !uri.isOpaque &&
                 (scheme == "https" || allowHttp && scheme == "http") &&
                 uri.rawUserInfo == null && uri.host != null
@@ -321,7 +322,7 @@ internal object CredentialPromptRules {
             ?.takeIf { it.length <= 255 && ':' !in it }
             ?.takeIf { it.none(::isUnsafeTextCharacter) }
             ?: return null
-        return runCatching { IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES).lowercase() }
+        return runCatching { IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES).lowercase(Locale.ROOT) }
             .getOrNull()
             ?.takeIf(String::isNotEmpty)
     }

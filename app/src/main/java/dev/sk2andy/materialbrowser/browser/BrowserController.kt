@@ -4140,7 +4140,7 @@ class BrowserController(
             runtime.pendingInternalNavigationUrl = null
             return GeckoNavigationRequestDecision.Allow
         }
-        val scheme = runCatching { Uri.parse(request.url).scheme }.getOrNull()?.lowercase()
+        val scheme = runCatching { Uri.parse(request.url).scheme }.getOrNull()?.lowercase(java.util.Locale.ROOT)
         val nowElapsedRealtime = SystemClock.elapsedRealtime()
         if (safeHttpUrl != null) {
             runtime.downloadGrant = if (request.hasUserGesture) {
@@ -9591,7 +9591,7 @@ class BrowserController(
         }
         val autoDeAmpRequestGeneration = autoDeAmp.nextRequest(tabId)
         if (request.hasUserGesture) pendingBrowserEngineLoadRequests.remove(tabId)
-        val scheme = runCatching { Uri.parse(request.url).scheme }.getOrNull()?.lowercase()
+        val scheme = runCatching { Uri.parse(request.url).scheme }.getOrNull()?.lowercase(java.util.Locale.ROOT)
         val safeHttpUrl = BrowserUriPolicy.normalizeHttpUrl(request.url)
         if (isQuarantinedPopup(tabId)) return GeckoNavigationRequestDecision.Deny
         if (handlePendingPopupNavigation(tabId, session, request.url).isBlocked) {
@@ -11680,8 +11680,8 @@ class BrowserController(
 
     private fun isSafeFileChooserResult(uri: Uri, acceptTypes: Array<String>, allowedCaptureUri: Uri? = null): Boolean {
         if (uri != allowedCaptureUri) {
-            val authority = uri.authority?.lowercase() ?: return false
-            val ownPackage = activity.packageName.lowercase()
+            val authority = uri.authority?.lowercase(java.util.Locale.ROOT) ?: return false
+            val ownPackage = activity.packageName.lowercase(java.util.Locale.ROOT)
             if (authority == ownPackage || authority.startsWith("$ownPackage.")) return false
         }
         val resolver = activity.contentResolver

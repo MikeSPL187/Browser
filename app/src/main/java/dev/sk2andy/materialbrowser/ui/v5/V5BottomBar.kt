@@ -91,6 +91,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type.tabular
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /*
  * The v5 bottom bar (plan-v5.md V7, system-v5.md section 5.1): a 64 dp strip that runs on under
@@ -587,7 +588,7 @@ internal fun v5BarDomain(url: String): String? {
     } else {
         authority.substringBefore(':')
     }
-    val shown = host.lowercase().removePrefix("www.").removeSuffix(".").takeIf { it.isNotBlank() && it != "[]" }
+    val shown = host.lowercase(Locale.ROOT).removePrefix("www.").removeSuffix(".").takeIf { it.isNotBlank() && it != "[]" }
     return shown?.let(IdnDisplayRules::displayHost)
 }
 
