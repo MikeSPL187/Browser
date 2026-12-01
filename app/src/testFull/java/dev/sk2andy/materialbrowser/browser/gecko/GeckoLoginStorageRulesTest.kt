@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.gecko
 
 import dev.sk2andy.materialbrowser.browser.credentials.CredentialPromptRules
+import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -40,5 +41,51 @@ class GeckoLoginStorageRulesTest {
         assertNull(GeckoLoginStorageRules.draft("https://example.com", null, null, "alice", null))
         assertNull(GeckoLoginStorageRules.draft("https://example.com", null, null, "alice", ""))
         assertNull(GeckoLoginStorageRules.draft(null, null, null, "alice", "hunter2"))
+        assertNull(
+            GeckoLoginStorageRules.draft(
+                "https://example.com",
+                null,
+                null,
+                "alice",
+                GeckoLoginStorageRules.LOCKED_PASSWORD,
+            ),
+        )
+    }
+
+    @Test
+    fun `open vault domain fetch strips passwords to account hints`() {
+        val logins = listOf(
+            VaultLogin(
+                id = "id-1",
+                origin = "https://accounts.example.com",
+                formActionOrigin = "https://accounts.example.com",
+                httpRealm = null,
+                username = "alice",
+                password = "secret-password",
+                createdAtMillis = 1L,
+                updatedAtMillis = 1L,
+                lastUsedAtMillis = 5L,
+                timesUsed = 1,
+            ),
+            VaultLogin(
+                id = "id-2",
+                origin = "https://other.org",
+                formActionOrigin = null,
+                httpRealm = null,
+                username = "bob",
+                password = "other-password",
+                createdAtMillis = 1L,
+                updatedAtMillis = 1L,
+                lastUsedAtMillis = null,
+                timesUsed = 0,
+            ),
+        )
+
+        val hints = GeckoLoginStorageRules.fetchHints(logins, "example.com")
+
+        assertEquals(1, hints.size)
+        assertEquals("id-1", hints.single().id)
+        assertEquals("https://accounts.example.com", hints.single().origin)
+        assertEquals("alice", hints.single().username)
     }
 }

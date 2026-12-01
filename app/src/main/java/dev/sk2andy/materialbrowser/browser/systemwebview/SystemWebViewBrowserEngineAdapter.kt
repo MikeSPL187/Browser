@@ -943,7 +943,7 @@ private class SystemWebViewBrowserEngineSession(
 
     fun setGlobalThirdPartyCookieBlocking(blocked: Boolean) {
         if (closed) return
-        CookieManager.getInstance().setAcceptThirdPartyCookies(
+        cookieManager()?.setAcceptThirdPartyCookies(
             webView,
             !blocked || privacyPolicy.allowThirdPartyCookiesForSite,
         )
