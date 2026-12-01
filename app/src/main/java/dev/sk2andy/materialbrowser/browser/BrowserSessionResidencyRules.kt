@@ -1,7 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
 internal object BrowserSessionResidencyRules {
-    const val DEFAULT_LIMIT = 10
+    const val DEFAULT_LIMIT = 4
     const val MIN_LIMIT = 1
     const val MAX_LIMIT = 20
 
@@ -10,15 +10,24 @@ internal object BrowserSessionResidencyRules {
 
     /**
      * A live background session nobody has opened for this long lets go of its page (it comes back
-     * from the saved state when the tab is selected), as Edge's sleeping tabs do. Shorter only
-     * after measurements.
+     * from the saved state when the tab is selected), as Edge's sleeping tabs do.
      */
-    const val IDLE_UNLOAD_MILLIS = 2 * 60 * 60 * 1000L
+    const val IDLE_UNLOAD_MILLIS = 30 * 60 * 1000L
 
     /** How often the open app looks for idle sessions; in the background nothing polls. */
     const val IDLE_CHECK_INTERVAL_MILLIS = 5 * 60 * 1000L
 
+    /** Delay after TRIM_MEMORY_UI_HIDDEN before trimming background sessions if the user stays away. */
+    const val UI_HIDDEN_TRIM_DELAY_MILLIS = 30_000L
+
     fun normalizedLimit(limit: Int): Int = limit.coerceIn(MIN_LIMIT, MAX_LIMIT)
+
+    /** Adaptive live-tab cap from device memory class and low-RAM status. */
+    fun adaptiveLimit(memoryClassMb: Int, isLowRamDevice: Boolean): Int = when {
+        isLowRamDevice -> 2
+        memoryClassMb < 256 -> DEFAULT_LIMIT
+        else -> 5
+    }
 
     /**
      * The limit to trim to once at an Android memory warning ([android.content.ComponentCallbacks2]
@@ -29,7 +38,7 @@ internal object BrowserSessionResidencyRules {
     fun pressureLimit(level: Int, limit: Int): Int? {
         val reduced = when {
             level >= TRIM_MEMORY_MODERATE -> MIN_LIMIT
-            level >= TRIM_MEMORY_BACKGROUND -> LOW_MEMORY_LIMIT
+            level >= TRIM_MEMORY_BACKGROUND -> MIN_LIMIT
             level >= TRIM_MEMORY_UI_HIDDEN -> return null
             level >= TRIM_MEMORY_RUNNING_CRITICAL -> MIN_LIMIT
             level >= TRIM_MEMORY_RUNNING_LOW -> LOW_MEMORY_LIMIT
@@ -37,6 +46,14 @@ internal object BrowserSessionResidencyRules {
         }
         return reduced.takeIf { it < normalizedLimit(limit) }
     }
+
+    /** Whether [level] asks for a delayed background trim rather than an immediate one. */
+    fun shouldScheduleDelayedUiHiddenTrim(level: Int): Boolean =
+        level >= TRIM_MEMORY_UI_HIDDEN && level < TRIM_MEMORY_BACKGROUND
+
+    /** Target limit for delayed trim after the UI stays hidden, or null when [limit] is already at or below it. */
+    fun delayedUiHiddenLimit(limit: Int): Int? =
+        LOW_MEMORY_LIMIT.takeIf { it < normalizedLimit(limit) }
 
     /** Visual caches (off-screen previews and switcher wallpaper) can be rebuilt from disk on demand. */
     fun shouldTrimVisualCaches(level: Int): Boolean = level >= TRIM_MEMORY_RUNNING_LOW

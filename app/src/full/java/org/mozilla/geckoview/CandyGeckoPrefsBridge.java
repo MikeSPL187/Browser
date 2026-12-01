@@ -58,4 +58,12 @@ public final class CandyGeckoPrefsBridge {
             final boolean value) {
         settings.new Pref<Boolean>(name, value);
     }
+
+    /** Sets {@code name} to {@code value} for the runtime about to be created with {@code settings}. */
+    public static void setStartupPref(
+            @NonNull final GeckoRuntimeSettings settings,
+            @NonNull final String name,
+            final int value) {
+        settings.new Pref<Integer>(name, value);
+    }
 }

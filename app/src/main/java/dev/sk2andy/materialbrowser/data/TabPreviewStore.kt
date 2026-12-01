@@ -37,7 +37,10 @@ class TabPreviewStore(context: Context) {
                     return null
                 }
             }
-            atomicFile.openRead().use { input -> BitmapFactory.decodeStream(input) }
+            val decodeOptions = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            atomicFile.openRead().use { input -> BitmapFactory.decodeStream(input, null, decodeOptions) }
         } catch (_: FileNotFoundException) {
             return null
         } catch (_: Exception) {

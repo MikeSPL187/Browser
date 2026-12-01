@@ -43,7 +43,7 @@ internal object GeckoRuntimeSettingsFactory {
             // Gecko's own default isolates every site in its own process (1), the most memory there
             // is; Firefox for Android isolates only sites someone signed in to or that ask for it.
             setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
-            CandyGeckoPrefsBridge.setStartupPref(this, PROCESS_PRELAUNCH_PREF, false)
+            applyMemoryConservationPrefs()
         }
 }
 
@@ -52,6 +52,30 @@ internal object GeckoRuntimeSettingsFactory {
  * process of memory doing nothing. Off, a page that needs a new process starts one on demand.
  */
 internal const val PROCESS_PRELAUNCH_PREF = "dom.ipc.processPrelaunch.enabled"
+
+/** Conservative mobile Gecko memory limits applied once at runtime creation. */
+internal object GeckoMemoryPrefs {
+    const val SESSION_HISTORY_MAX_TOTAL_VIEWERS_PREF = "browser.sessionhistory.max_total_viewers"
+    const val SESSION_HISTORY_MAX_TOTAL_VIEWERS = 1
+    const val MEMORY_CACHE_CAPACITY_KB_PREF = "browser.cache.memory.capacity"
+    const val MEMORY_CACHE_CAPACITY_KB = 16_384
+    const val MEMORY_CACHE_MAX_ENTRY_SIZE_KB_PREF = "browser.cache.memory.max_entry_size"
+    const val MEMORY_CACHE_MAX_ENTRY_SIZE_KB = 2_048
+
+    val startupIntPrefs: Map<String, Int> = linkedMapOf(
+        SESSION_HISTORY_MAX_TOTAL_VIEWERS_PREF to SESSION_HISTORY_MAX_TOTAL_VIEWERS,
+        MEMORY_CACHE_CAPACITY_KB_PREF to MEMORY_CACHE_CAPACITY_KB,
+        MEMORY_CACHE_MAX_ENTRY_SIZE_KB_PREF to MEMORY_CACHE_MAX_ENTRY_SIZE_KB,
+    )
+}
+
+@UiThread
+internal fun GeckoRuntimeSettings.applyMemoryConservationPrefs() {
+    CandyGeckoPrefsBridge.setStartupPref(this, PROCESS_PRELAUNCH_PREF, false)
+    GeckoMemoryPrefs.startupIntPrefs.forEach { (name, value) ->
+        CandyGeckoPrefsBridge.setStartupPref(this, name, value)
+    }
+}
 
 /** The Gecko preference that exposes the Web Authentication API (passkeys, security keys). */
 internal const val WEB_AUTHN_PREF = "security.webauth.webauthn"
