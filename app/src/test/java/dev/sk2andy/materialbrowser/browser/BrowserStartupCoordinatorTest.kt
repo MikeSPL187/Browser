@@ -239,20 +239,20 @@ class BrowserStartupCoordinatorTest {
         coordinator.attachEngine(target)
 
         assertTrue(coordinator.isEngineAttached)
-        assertEquals(false, target.blockThirdPartyCookies)
-        assertEquals(WebRtcProtectionMode.Block, target.webRtcProtectionMode)
-        assertEquals(updatedDoh, target.dnsOverHttpsSettings)
-        assertEquals(HttpsOnlyMode.PrivateTabs, target.httpsOnlyMode)
-        assertEquals(false, target.globalPrivacyControlEnabled)
-        assertEquals(setOf("updated.example"), target.fingerprintingExceptions)
-        assertEquals(BrowserWebContentColorScheme.Dark, target.webContentColorScheme)
-        assertEquals(true, target.forceDarkWebsites)
-        assertEquals(1.35f, target.webContentFontSizeFactor!!, 0.001f)
-        assertEquals(listOf(script), target.reconciledScripts)
+        assertEquals(false, target.recordedBlockThirdPartyCookies)
+        assertEquals(WebRtcProtectionMode.Block, target.recordedWebRtcProtectionMode)
+        assertEquals(updatedDoh, target.recordedDnsOverHttpsSettings)
+        assertEquals(HttpsOnlyMode.PrivateTabs, target.recordedHttpsOnlyMode)
+        assertEquals(false, target.recordedGlobalPrivacyControlEnabled)
+        assertEquals(setOf("updated.example"), target.recordedFingerprintingExceptions)
+        assertEquals(BrowserWebContentColorScheme.Dark, target.recordedWebContentColorScheme)
+        assertEquals(true, target.recordedForceDarkWebsites)
+        assertEquals(1.35f, target.recordedWebContentFontSizeFactor!!, 0.001f)
+        assertEquals(listOf(script), target.recordedReconciledScripts)
 
         // Post-attach updates forward immediately:
         coordinator.updateHttpsOnlyMode(HttpsOnlyMode.Off)
-        assertEquals(HttpsOnlyMode.Off, target.httpsOnlyMode)
+        assertEquals(HttpsOnlyMode.Off, target.recordedHttpsOnlyMode)
     }
 
     @Test
@@ -422,55 +422,55 @@ class BrowserStartupCoordinatorTest {
     }
 
     private class RecordingEnginePolicyTarget : EnginePolicyTarget {
-        var blockThirdPartyCookies: Boolean? = null
-        var webRtcProtectionMode: WebRtcProtectionMode? = null
-        var dnsOverHttpsSettings: DnsOverHttpsSettings? = null
-        var httpsOnlyMode: HttpsOnlyMode? = null
-        var globalPrivacyControlEnabled: Boolean? = null
-        var fingerprintingExceptions: Set<String>? = null
-        var webContentColorScheme: BrowserWebContentColorScheme? = null
-        var forceDarkWebsites: Boolean? = null
-        var webContentFontSizeFactor: Float? = null
-        var reconciledScripts: List<UserScript>? = null
+        var recordedBlockThirdPartyCookies: Boolean? = null
+        var recordedWebRtcProtectionMode: WebRtcProtectionMode? = null
+        var recordedDnsOverHttpsSettings: DnsOverHttpsSettings? = null
+        var recordedHttpsOnlyMode: HttpsOnlyMode? = null
+        var recordedGlobalPrivacyControlEnabled: Boolean? = null
+        var recordedFingerprintingExceptions: Set<String>? = null
+        var recordedWebContentColorScheme: BrowserWebContentColorScheme? = null
+        var recordedForceDarkWebsites: Boolean? = null
+        var recordedWebContentFontSizeFactor: Float? = null
+        var recordedReconciledScripts: List<UserScript>? = null
 
         override fun setBlockThirdPartyCookies(blocked: Boolean) {
-            blockThirdPartyCookies = blocked
+            recordedBlockThirdPartyCookies = blocked
         }
 
         override fun setWebRtcProtectionMode(mode: WebRtcProtectionMode) {
-            webRtcProtectionMode = mode
+            recordedWebRtcProtectionMode = mode
         }
 
         override fun setDnsOverHttpsSettings(settings: DnsOverHttpsSettings) {
-            dnsOverHttpsSettings = settings
+            recordedDnsOverHttpsSettings = settings
         }
 
         override fun setHttpsOnlyMode(mode: HttpsOnlyMode) {
-            httpsOnlyMode = mode
+            recordedHttpsOnlyMode = mode
         }
 
         override fun setGlobalPrivacyControl(enabled: Boolean) {
-            globalPrivacyControlEnabled = enabled
+            recordedGlobalPrivacyControlEnabled = enabled
         }
 
         override fun setFingerprintingProtectionExceptions(hosts: Set<String>) {
-            fingerprintingExceptions = hosts
+            recordedFingerprintingExceptions = hosts
         }
 
         override fun setWebContentColorScheme(colorScheme: BrowserWebContentColorScheme) {
-            webContentColorScheme = colorScheme
+            recordedWebContentColorScheme = colorScheme
         }
 
         override fun setForceDarkWebsites(enabled: Boolean) {
-            forceDarkWebsites = enabled
+            recordedForceDarkWebsites = enabled
         }
 
         override fun setWebContentFontSizeFactor(factor: Float) {
-            webContentFontSizeFactor = factor
+            recordedWebContentFontSizeFactor = factor
         }
 
         override fun reconcileToppings(scripts: List<UserScript>) {
-            reconciledScripts = scripts
+            recordedReconciledScripts = scripts
         }
     }
 }
