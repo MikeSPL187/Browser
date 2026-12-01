@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.safety.BlockedSite
+import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.DangerousSiteTestTags
 import dev.sk2andy.materialbrowser.ui.theme.v5.SmoothCornerShape
@@ -109,12 +110,14 @@ fun V5DangerousSite(
                     .padding(top = V5Spacing.space6)
                     .semantics { heading() },
             )
-            HostChip(site.host, Modifier.padding(top = V5Spacing.space3))
+            val shownHost = IdnDisplayRules.displayHost(site.host)
+            val shownImitatedHost = imitatedHost?.let(IdnDisplayRules::displayHost)
+            HostChip(shownHost, Modifier.padding(top = V5Spacing.space3))
             Text(
                 when {
-                    imitatedHost != null -> stringResource(R.string.dangerous_site_message, site.host, imitatedHost)
-                    site.reportedBySafeBrowsing -> stringResource(R.string.dangerous_site_safe_browsing_message, site.host)
-                    else -> stringResource(R.string.dangerous_site_listed_message, site.host)
+                    shownImitatedHost != null -> stringResource(R.string.dangerous_site_message, shownHost, shownImitatedHost)
+                    site.reportedBySafeBrowsing -> stringResource(R.string.dangerous_site_safe_browsing_message, shownHost)
+                    else -> stringResource(R.string.dangerous_site_listed_message, shownHost)
                 },
                 style = V5Theme.type.body,
                 color = colors.labelSecondary,
@@ -245,13 +248,14 @@ private fun CheckedCard(source: String, modifier: Modifier = Modifier) {
 @Composable
 private fun Why(site: BlockedSite, onOpenRealSite: () -> Unit) {
     val colors = V5Theme.colors
-    val imitatedHost = site.imitatedHost
+    val shownHost = IdnDisplayRules.displayHost(site.host)
+    val imitatedHost = site.imitatedHost?.let(IdnDisplayRules::displayHost)
     Column(Modifier.fillMaxWidth()) {
         Text(
             when {
-                imitatedHost != null -> stringResource(R.string.v5_danger_why_lookalike, site.host, imitatedHost)
+                imitatedHost != null -> stringResource(R.string.v5_danger_why_lookalike, shownHost, imitatedHost)
                 site.reportedBySafeBrowsing -> stringResource(R.string.v5_danger_why_safe_browsing)
-                else -> stringResource(R.string.v5_danger_why_listed, site.host)
+                else -> stringResource(R.string.v5_danger_why_listed, shownHost)
             },
             style = V5Theme.type.callout,
             color = colors.labelSecondary,

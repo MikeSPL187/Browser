@@ -94,6 +94,8 @@ class GeckoHttpsOnlyErrorPageTest {
         )
         assertEquals("not a uri", GeckoHttpsOnlyErrorPage.displayHost("not a uri"))
         assertEquals("", GeckoHttpsOnlyErrorPage.displayHost(null))
+        assertTrue(GeckoHttpsOnlyErrorPage.displayHost("http://аррӏе.com/login").startsWith("xn--"))
+        assertEquals("evil.com", GeckoHttpsOnlyErrorPage.displayHost("https://google.com@evil.com/login"))
     }
 
     @Test

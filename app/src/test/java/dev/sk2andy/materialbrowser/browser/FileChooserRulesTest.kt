@@ -102,4 +102,13 @@ class FileChooserRulesTest {
         assertTrue(FileChooserRules.keepsCapture(delivered = true, stagedCopy = false, privateTab = true))
         assertFalse(FileChooserRules.keepsCapture(delivered = false, stagedCopy = false, privateTab = false))
     }
+
+    @Test
+    fun ownedCaptureNamesMatchOnlyCandyCaptureMediaFiles() {
+        assertTrue(FileCaptureStore.isOwnedCaptureName("candy-capture-1700000000000.jpg"))
+        assertTrue(FileCaptureStore.isOwnedCaptureName("candy-capture-1700000000000.mp4"))
+        assertFalse(FileCaptureStore.isOwnedCaptureName("IMG_20261201.jpg"))
+        assertFalse(FileCaptureStore.isOwnedCaptureName("candy-capture-1700000000000.txt"))
+        assertFalse(FileCaptureStore.isOwnedCaptureName(null))
+    }
 }

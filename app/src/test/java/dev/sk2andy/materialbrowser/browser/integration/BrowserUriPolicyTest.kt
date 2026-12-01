@@ -42,6 +42,20 @@ class BrowserUriPolicyTest {
         assertFalse(BrowserUriPolicy.canOpenExternally("https"))
         assertFalse(BrowserUriPolicy.canOpenExternally("file"))
         assertFalse(BrowserUriPolicy.canOpenExternally("javascript"))
+        listOf(
+            "vbscript",
+            "view-source",
+            "jar",
+            "resource",
+            "android-app",
+            "chrome",
+            "chrome-extension",
+            "moz-extension",
+            "filesystem",
+        ).forEach { scheme ->
+            assertFalse(scheme, BrowserUriPolicy.canOpenExternally(scheme))
+            assertNull(scheme, BrowserUriPolicy.normalizeExternalUri("$scheme:payload"))
+        }
     }
 
     @Test

@@ -81,4 +81,22 @@ class WebRtcProtectionRulesTest {
             ),
         )
     }
+
+    @Test
+    fun `WebRTC blocker script blocks peer connection APIs and iframe bypass`() {
+        val script = WebRtcBlockerScript.installScript
+        listOf(
+            "RTCPeerConnection",
+            "webkitRTCPeerConnection",
+            "mozRTCPeerConnection",
+            "RTCDataChannel",
+            "RTCSessionDescription",
+            "RTCIceCandidate",
+            "HTMLIFrameElement",
+            "contentWindow",
+            "contentDocument",
+        ).forEach { token ->
+            assertTrue("Expected WebRtcBlockerScript to guard $token", token in script)
+        }
+    }
 }

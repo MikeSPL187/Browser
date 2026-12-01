@@ -26,11 +26,20 @@ object BrowserUriPolicy {
     private val schemePrefix = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private val blockedExternalSchemes = setOf(
         "about",
+        "android-app",
         "blob",
+        "chrome",
+        "chrome-extension",
         "content",
         "data",
         "file",
+        "filesystem",
+        "jar",
         "javascript",
+        "moz-extension",
+        "resource",
+        "vbscript",
+        "view-source",
     )
     private val searchOperatorSchemes = setOf(
         "cache",
