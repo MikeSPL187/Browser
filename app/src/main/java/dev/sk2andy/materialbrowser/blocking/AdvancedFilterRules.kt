@@ -4,6 +4,7 @@ import java.net.URI
 import java.util.Base64
 import java.util.Collections
 import java.util.LinkedHashMap
+import java.util.Locale
 
 internal enum class AdvancedFilterScope { Request, Popup, Popunder }
 
@@ -360,7 +361,7 @@ private data class ParsedWebUrl(
     companion object {
         fun parse(rawUrl: String?): ParsedWebUrl? {
             val uri = runCatching { URI(rawUrl ?: return null) }.getOrNull() ?: return null
-            if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
+            if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return null
             val host = CandyHostCanonicalizer.canonicalHost(uri.host) ?: return null
             val path = uri.rawPath?.takeIf(String::isNotEmpty) ?: "/"
             val query = uri.rawQuery?.let { value -> "?$value" }.orEmpty()
@@ -371,7 +372,7 @@ private data class ParsedWebUrl(
 
         fun parse(rawUrl: String, knownHost: String): ParsedWebUrl? {
             val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return null
-            if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
+            if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return null
             if (CandyHostCanonicalizer.canonicalHost(uri.host) != knownHost) return null
             val path = uri.rawPath?.takeIf(String::isNotEmpty) ?: "/"
             val query = uri.rawQuery?.let { value -> "?$value" }.orEmpty()

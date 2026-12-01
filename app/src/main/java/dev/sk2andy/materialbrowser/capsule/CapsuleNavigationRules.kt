@@ -5,6 +5,7 @@ import com.google.common.net.InetAddresses
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
 import java.net.URI
+import java.util.Locale
 
 enum class CapsuleNavigationDecision {
     StayInCapsule,
@@ -54,7 +55,7 @@ object CapsuleNavigationRules {
             val url = uri.toURL()
             val host = normalizedHost(url.host) ?: return null
             ParsedHttpUrl(
-                scheme = url.protocol.lowercase(),
+                scheme = url.protocol.lowercase(Locale.ROOT),
                 host = host,
                 port = when {
                     url.port >= 0 -> url.port
@@ -92,7 +93,7 @@ object CapsuleNavigationRules {
         }
         return runCatching {
             IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES)
-                .lowercase()
+                .lowercase(Locale.ROOT)
                 .takeIf(InternetDomainName::isValid)
         }.getOrNull()
     }

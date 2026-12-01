@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
 import java.net.URI
+import java.util.Locale
 
 internal object DesktopViewportScript {
     private const val CLEANUP_KEY = "__candyDesktopViewportCleanup"
@@ -22,9 +23,9 @@ internal object DesktopViewportScript {
 
     fun covers(pageUrl: String?, allowedOrigins: Collection<String>): Boolean {
         val uri = runCatching { URI(pageUrl ?: return false) }.getOrNull() ?: return false
-        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" }
             ?: return false
-        val host = uri.host?.lowercase()?.trim('.')?.takeIf(String::isNotEmpty) ?: return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.trim('.')?.takeIf(String::isNotEmpty) ?: return false
         val explicitPort = uri.port.takeIf { port ->
             port >= 0 && !(
                 (scheme == "http" && port == 80) ||

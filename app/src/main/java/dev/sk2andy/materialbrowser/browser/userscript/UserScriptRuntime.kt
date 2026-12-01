@@ -18,6 +18,7 @@ import java.util.UUID
 import java.util.WeakHashMap
 import org.json.JSONTokener
 import org.json.JSONObject
+import java.util.Locale
 
 internal class UserScriptRuntime(
     private val valueStore: UserScriptValueStore,
@@ -226,7 +227,7 @@ internal class UserScriptRuntime(
             installed[sourceView]?.any { candidate -> candidate === registration } != true ||
             (registration.script.effectiveFrameScope == ToppingFrameScope.Top && !isMainFrame)
         ) return
-        if (sourceOrigin.scheme?.lowercase() !in WEB_SCHEMES) return
+        if (sourceOrigin.scheme?.lowercase(Locale.ROOT) !in WEB_SCHEMES) return
         val request = UserScriptBridgeContract.parse(rawMessage) ?: return
         if (
             request !is UserScriptBridgeRequest.DisposeDocument &&
@@ -501,7 +502,7 @@ internal class UserScriptRuntime(
 
     private fun sameOrigin(url: String, origin: Uri): Boolean {
         val current = BrowserUriPolicy.parseHttpParts(url) ?: return false
-        val originScheme = origin.scheme?.lowercase() ?: return false
+        val originScheme = origin.scheme?.lowercase(Locale.ROOT) ?: return false
         val originHost = origin.host?.let { host -> BrowserUriPolicy.parseHttpParts("$originScheme://$host")?.asciiHost }
             ?: return false
         val originPort = origin.port.takeIf { value -> value >= 0 } ?: defaultPort(originScheme)

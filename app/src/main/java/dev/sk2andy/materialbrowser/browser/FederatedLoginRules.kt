@@ -4,6 +4,7 @@ import dev.sk2andy.materialbrowser.blocking.PrivacyPartyClassifier
 import dev.sk2andy.materialbrowser.blocking.PrivacyPartyRelation
 import dev.sk2andy.materialbrowser.blocking.PrivacyRequestSanitizer
 import java.net.URI
+import java.util.Locale
 
 enum class FederatedLoginProvider(val displayName: String) {
     Google("Google"),
@@ -53,7 +54,7 @@ object FederatedLoginRules {
     fun isProviderNavigation(url: String): Boolean {
         val uri = secureWebUri(url) ?: return false
         val host = PrivacyRequestSanitizer.webHost(url) ?: return false
-        val path = uri.path?.lowercase() ?: return false
+        val path = uri.path?.lowercase(Locale.ROOT) ?: return false
         return host == GOOGLE_ACCOUNTS_HOST && GOOGLE_AUTH_PATH_PREFIXES.any(path::startsWith)
     }
 
@@ -64,11 +65,11 @@ object FederatedLoginRules {
         .trim()
 
     private fun webPath(url: String): String? {
-        return secureWebUri(url)?.path?.lowercase()
+        return secureWebUri(url)?.path?.lowercase(Locale.ROOT)
     }
 
     private fun secureWebUri(url: String): URI? = runCatching { URI(url) }.getOrNull()
-        ?.takeIf { uri -> uri.scheme?.lowercase() == "https" }
+        ?.takeIf { uri -> uri.scheme?.lowercase(Locale.ROOT) == "https" }
 
     private const val GOOGLE_ACCOUNTS_HOST = "accounts.google.com"
     private val GOOGLE_SDK_PATHS = setOf("/gsi/client", "/gsi/fedcm.json")

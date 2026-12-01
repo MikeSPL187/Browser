@@ -5,6 +5,7 @@ import dev.sk2andy.materialbrowser.browser.suggestions.SearchSuggestionProvider
 import dev.sk2andy.materialbrowser.shared.browser.BrowserUrlRules
 import java.net.IDN
 import java.net.URI
+import java.util.Locale
 
 data class SearxngSettings(
     val instanceUrl: String = "",
@@ -38,7 +39,7 @@ object SearxngRules {
             append(asciiHost)
             if (uri.port >= 0) append(':').append(uri.port)
         }
-        return "${uri.scheme.lowercase()}://$authority${uri.rawPath.orEmpty()}".trimEnd('/')
+        return "${uri.scheme.lowercase(Locale.ROOT)}://$authority${uri.rawPath.orEmpty()}".trimEnd('/')
     }
 
     fun buildSearchUrl(

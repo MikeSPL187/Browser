@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.blocking
 import java.net.IDN
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
 
 enum class PrivacyRequestCategory {
     Advertising,
@@ -148,15 +149,15 @@ object PrivacyRequestSanitizer {
 
     fun webHost(url: String): String? {
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() !in WEB_SCHEMES) return null
+        if (uri.scheme?.lowercase(Locale.ROOT) !in WEB_SCHEMES) return null
         val host = uri.host ?: runCatching { uri.toURL().host }.getOrNull()
         return normalizeHost(host)
     }
 
     fun normalizeHost(host: String?): String? {
-        val candidate = host?.trim()?.trim('.')?.lowercase()?.takeIf(String::isNotEmpty)
+        val candidate = host?.trim()?.trim('.')?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
             ?: return null
-        return runCatching { IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES).lowercase() }
+        return runCatching { IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES).lowercase(Locale.ROOT) }
             .getOrNull()
             ?.takeIf { ascii ->
                 ascii.length <= MAX_HOST_LENGTH &&

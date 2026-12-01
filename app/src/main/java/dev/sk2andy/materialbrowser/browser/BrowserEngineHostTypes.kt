@@ -4,6 +4,7 @@ import android.net.Uri
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.integration.ExternalAppHandoff
 import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationGrant
+import java.util.Locale
 
 /*
  * Bookkeeping types of BrowserController, kept apart so the controller stays within its size
@@ -18,16 +19,16 @@ internal data class FirefoxExtensionOptionsTabChrome(
 ) {
     fun owns(url: String): Boolean {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
-        return uri.scheme?.lowercase() == scheme &&
-            uri.host?.lowercase() == host &&
+        return uri.scheme?.lowercase(Locale.ROOT) == scheme &&
+            uri.host?.lowercase(Locale.ROOT) == host &&
             uri.port == port
     }
 
     companion object {
         fun create(title: String, url: String): FirefoxExtensionOptionsTabChrome? {
             val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase() ?: return null
-            val host = uri.host?.lowercase()?.takeIf(String::isNotBlank) ?: return null
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+            val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
             if (scheme != "moz-extension") return null
             return FirefoxExtensionOptionsTabChrome(
                 title = title,

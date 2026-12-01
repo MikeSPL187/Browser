@@ -4,6 +4,7 @@ import android.content.Context
 import dev.sk2andy.materialbrowser.blocking.SortedHostIndex
 import java.net.IDN
 import java.util.concurrent.CompletableFuture
+import java.util.Locale
 
 /**
  * Known phishing, malware and scam hosts (HaGeZi Threat Intelligence Feeds, stage S2), bundled with
@@ -25,7 +26,7 @@ internal class ThreatHostList(private val index: CompletableFuture<SortedHostInd
 
     /** The list stores hosts in ASCII (punycode for international names), lowercase. */
     private fun asciiHost(host: String): String? = runCatching {
-        IDN.toASCII(host.trim().trim('.'), IDN.ALLOW_UNASSIGNED).lowercase()
+        IDN.toASCII(host.trim().trim('.'), IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT)
     }.getOrNull()?.takeIf(String::isNotEmpty)
 
     companion object {

@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser
 import dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer
 import dev.sk2andy.materialbrowser.blocking.CandyPublicSuffixRules
 import java.net.URI
+import java.util.Locale
 
 internal data class PendingPopupNavigation(
     val openerTabId: String,
@@ -50,7 +51,7 @@ internal object PopupNavigationRules {
         val uri = runCatching { URI(targetUrl) }.getOrNull()
             ?: return PopupNavigationDecision.KeepPending
         val targetHost = CandyHostCanonicalizer.canonicalHost(uri.host)
-        if (uri.scheme?.lowercase() !in setOf("http", "https") || targetHost == null) {
+        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || targetHost == null) {
             return PopupNavigationDecision.KeepPending
         }
         if (!pending.hadUserGesture || !blockerEnabled || pending.sitePaused) {
@@ -69,7 +70,7 @@ internal object PopupNavigationRules {
 
     private fun isCrossSite(targetHost: String, openerUrl: String): Boolean {
         val opener = runCatching { URI(openerUrl) }.getOrNull() ?: return false
-        if (opener.scheme?.lowercase() !in setOf("http", "https")) return false
+        if (opener.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return false
         val openerHost = CandyHostCanonicalizer.canonicalHost(opener.host) ?: return false
         val targetSite = CandyPublicSuffixRules.registrableDomain(targetHost) ?: targetHost
         val openerSite = CandyPublicSuffixRules.registrableDomain(openerHost) ?: openerHost

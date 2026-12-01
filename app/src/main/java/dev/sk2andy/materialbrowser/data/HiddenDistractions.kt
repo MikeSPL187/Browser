@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * The page blocks a person hid with «Hide distracting items» (v5 V20), as CSS selectors per site.
@@ -23,7 +24,7 @@ internal object HiddenDistractionsRules {
     private val SELECTOR = Regex("^[A-Za-z0-9_\\-#.>:() ]+$")
     private val HOST = Regex("^[a-z0-9.-]+$")
 
-    fun siteOf(host: String?): String? = host?.trim()?.trimEnd('.')?.lowercase()
+    fun siteOf(host: String?): String? = host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
         ?.removePrefix("www.")
         ?.takeIf { it.length in 1..253 && HOST.matches(it) }
 

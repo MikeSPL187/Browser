@@ -75,7 +75,7 @@ class DangerousSiteGuard(
 
     /** A web page off the stopped host; a page of that site itself is no safety. */
     private fun isSafePage(url: String, blockedHost: String): Boolean {
-        val scheme = url.substringBefore(':').lowercase()
+        val scheme = url.substringBefore(':').lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") return false
         val host = readableHost(url)?.removePrefix("www.") ?: return false
         return host != blockedHost

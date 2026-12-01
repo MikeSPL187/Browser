@@ -40,7 +40,7 @@ matches Android tab switching:
 24% viewport travel, or a direction-matching 900-point/second fling after 24 points. Editing the
 address and vertical-dominant gestures suppress switching.
 
-`TabOverviewHeroPager`, `CompactTabGrid`, `CompactTabList`, `ProfileSwitcher` and
+`TabOverviewHeroPager`, `CompactTabList`, `ProfileSwitcher` and
 `TabOverviewBottomChrome` are the existing
 Android production sources moved into `commonMain` and called by Android and iOS. Entry/exit hero motion
 and the production `TabActionsMenu` call site are shared as well. The overview background extends below
@@ -48,7 +48,7 @@ the iOS home indicator while its controls consume the navigation inset. Current 
 profile editing/reorder orchestration, favicon and incognito artwork adapters, feature implementations behind history/snooze menu
 entries, and the native Find sheet.
 
-`ReaderStudioScreen`, `CandyTrailScreenContent`, their models and deterministic rules also live in
+`ReaderStudioScreen`, its models and deterministic rules also live in
 `commonMain`. iOS maps bounded WebKit extraction and history snapshots into those contracts; it does not
 own parallel Reader or Trail UI. iOS Reader storage and Trail state are currently session-memory-only, and
 iOS speech is exposed as unavailable until a native speech adapter is connected.
