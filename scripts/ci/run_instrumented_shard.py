@@ -581,16 +581,35 @@ class AdbDevice:
         )
         return False
 
-    def install_apk(self, apk_path: Path, *, force_queryable: bool = False) -> None:
+    def install_apk(
+        self,
+        apk_path: Path,
+        *,
+        force_queryable: bool = False,
+        max_attempts: int = 3,
+    ) -> None:
         args = ["install"]
         if force_queryable:
             args.append("--force-queryable")
         args.extend(["-r", "-t", str(apk_path)])
-        result = self.adb(*args, timeout=180)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"Failed to install {apk_path}: {result.stdout.strip()} {result.stderr.strip()}"
-            )
+        last_error = ""
+        for attempt in range(1, max_attempts + 1):
+            try:
+                result = self.adb(*args, timeout=180)
+                if result.returncode == 0:
+                    return
+                last_error = f"{result.stdout.strip()} {result.stderr.strip()}".strip()
+            except subprocess.TimeoutExpired:
+                last_error = "adb install timed out"
+            if attempt < max_attempts:
+                print(
+                    f"::warning::Shard {self.shard}: install {apk_path.name} failed "
+                    f"(attempt {attempt}/{max_attempts}): {last_error}; retrying",
+                    flush=True,
+                )
+                self._sleep(5.0)
+                self.ensure_device(f"retrying install {apk_path.name}")
+        raise RuntimeError(f"Failed to install {apk_path}: {last_error}")
 
     def resolve_services_apk(self) -> str:
         res = self.adb("shell", "pm", "path", "androidx.test.services", timeout=30)
@@ -922,6 +941,7 @@ def execute_shard_entry_with_resume(
                 if consecutive_start_failures > max_consecutive_start_failures:
                     return False
                 retrying_transient = True
+                device._sleep(2.0)
                 break
 
             consecutive_start_failures = 0

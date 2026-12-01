@@ -449,6 +449,65 @@ class EnsureDeviceTest(unittest.TestCase):
         )
 
 
+class InstallApkTest(unittest.TestCase):
+    def test_install_apk_retries_transient_failures_and_succeeds(self):
+        sleeps = []
+        commands = []
+        responses = [
+            subprocess.CompletedProcess(
+                ["adb", "install"], 1, "Performing Streamed Install", "adb: failed to install"
+            ),
+            subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(
+                ["adb", "install"], 1, "", "cmd: Can't find service: package"
+            ),
+            subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "install"], 0, "Success\n", ""),
+        ]
+
+        def fake_run(cmd, **_kwargs):
+            commands.append(cmd)
+            return responses.pop(0)
+
+        device = runner.AdbDevice(
+            shard="4",
+            runner=fake_run,
+            sleep_fn=sleeps.append,
+        )
+        device.install_apk(Path("/tmp/orchestrator-1.6.1.apk"), force_queryable=True)
+        self.assertEqual([5.0, 5.0], sleeps)
+        self.assertEqual(
+            [
+                ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
+                ["adb", "get-state"],
+                ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
+                ["adb", "get-state"],
+                ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
+            ],
+            commands,
+        )
+
+    def test_install_apk_raises_after_exhausting_max_attempts(self):
+        sleeps = []
+        responses = [
+            subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 1"),
+            subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 2"),
+            subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 3"),
+        ]
+
+        device = runner.AdbDevice(
+            shard="4",
+            runner=lambda *_a, **_kw: responses.pop(0),
+            sleep_fn=sleeps.append,
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            device.install_apk(Path("/tmp/orchestrator-1.6.1.apk"), max_attempts=3)
+        self.assertIn("failed 3", str(ctx.exception))
+        self.assertEqual([5.0, 5.0], sleeps)
+
+
 class ShardEndToEndTest(unittest.TestCase):
     def _create_apks(self, root: Path, *, with_diagnostics: bool = True) -> Path:
         apks = root / "apks"
