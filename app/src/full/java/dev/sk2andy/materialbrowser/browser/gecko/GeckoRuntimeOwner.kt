@@ -109,9 +109,15 @@ internal object GeckoRuntimeOwner {
     @Volatile
     private var runtime: GeckoRuntimeHandle? = null
 
+    @Volatile
+    private var pendingWebAuthnDelegate: GeckoRuntime.ActivityDelegate? = null
+
     fun getOrCreate(factory: GeckoRuntimeFactory): GeckoRuntimeHandle =
         runtime ?: synchronized(lock) {
-            runtime ?: factory.create().also { created -> runtime = created }
+            runtime ?: factory.create().also { created ->
+                runtime = created
+                pendingWebAuthnDelegate?.let(created::bindWebAuthnActivityDelegate)
+            }
         }
 
     fun getOrCreate(context: Context): GeckoRuntimeHandle = getOrCreate {
@@ -123,12 +129,25 @@ internal object GeckoRuntimeOwner {
         context: Context,
         delegate: GeckoRuntime.ActivityDelegate,
     ) {
-        getOrCreate(context).bindWebAuthnActivityDelegate(delegate)
+        bindWebAuthnActivityDelegate(delegate)
+    }
+
+    @UiThread
+    fun bindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) {
+        synchronized(lock) {
+            pendingWebAuthnDelegate = delegate
+            runtime
+        }?.bindWebAuthnActivityDelegate(delegate)
     }
 
     @UiThread
     fun unbindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) {
-        runtime?.unbindWebAuthnActivityDelegate(delegate)
+        synchronized(lock) {
+            if (pendingWebAuthnDelegate === delegate) {
+                pendingWebAuthnDelegate = null
+            }
+            runtime
+        }?.unbindWebAuthnActivityDelegate(delegate)
     }
 
     @VisibleForTesting
@@ -140,6 +159,7 @@ internal object GeckoRuntimeOwner {
     fun resetForTesting() {
         synchronized(lock) {
             runtime = null
+            pendingWebAuthnDelegate = null
         }
     }
 }

@@ -90,11 +90,95 @@ internal interface GeckoPrivacyBinding {
     fun close()
 }
 
-internal class GeckoViewPrivacyHostRuntime(
+internal interface GeckoPrivacyHostEdge {
+    fun ensureBuiltIn(
+        location: String,
+        id: String,
+        onInstalled: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    )
+
+    fun allowInPrivateBrowsing(
+        extension: WebExtension,
+        onSuccess: () -> Unit,
+        onError: (Throwable?) -> Unit,
+    )
+
+    fun post(action: Runnable)
+
+    fun postDelayed(action: Runnable, delayMillis: Long)
+
+    fun removeCallbacks(action: Runnable)
+
+    fun createDomProbe(): GeckoDomProbeRequest
+
+    fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest
+
+    fun logError(tag: String, message: String, error: Throwable)
+}
+
+private class AndroidGeckoPrivacyHostEdge(
     private val controller: WebExtensionController,
-    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val mainHandler: Handler,
+) : GeckoPrivacyHostEdge {
+    override fun ensureBuiltIn(
+        location: String,
+        id: String,
+        onInstalled: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        controller.ensureBuiltIn(location, id)
+            .withHandler(mainHandler)
+            .accept(
+                { installed -> onInstalled(installed) },
+                { error -> onError(error) },
+            )
+    }
+
+    override fun allowInPrivateBrowsing(
+        extension: WebExtension,
+        onSuccess: () -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        controller.setAllowedInPrivateBrowsing(extension, true)
+            .withHandler(mainHandler)
+            .accept(
+                { _ -> onSuccess() },
+                { error -> onError(error) },
+            )
+    }
+
+    override fun post(action: Runnable) {
+        mainHandler.post(action)
+    }
+
+    override fun postDelayed(action: Runnable, delayMillis: Long) {
+        mainHandler.postDelayed(action, delayMillis)
+    }
+
+    override fun removeCallbacks(action: Runnable) {
+        mainHandler.removeCallbacks(action)
+    }
+
+    override fun createDomProbe(): GeckoDomProbeRequest = GeckoDomProbeRequest(mainHandler)
+
+    override fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest =
+        GeckoTextInputOcclusionRequest(mainHandler)
+
+    override fun logError(tag: String, message: String, error: Throwable) {
+        Log.e(tag, message, error)
+    }
+}
+
+internal class GeckoViewPrivacyHostRuntime internal constructor(
+    private val edge: GeckoPrivacyHostEdge,
     initializationBarrier: GeckoToppingHostRuntime? = null,
 ) {
+    constructor(
+        controller: WebExtensionController,
+        mainHandler: Handler = Handler(Looper.getMainLooper()),
+        initializationBarrier: GeckoToppingHostRuntime? = null,
+    ) : this(AndroidGeckoPrivacyHostEdge(controller, mainHandler), initializationBarrier)
     private data class Binding(
         val token: String,
         val session: GeckoSession,
@@ -144,7 +228,7 @@ internal class GeckoViewPrivacyHostRuntime(
 
     private val bindings = linkedMapOf<String, Binding>()
     private val performanceDiagnosticsStateListener: () -> Unit = {
-        mainHandler.post {
+        edge.post {
             bindings.values.toList().forEach { binding ->
                 if (!binding.session.settings.usePrivateMode) {
                     runWhenReady(binding) { publishPerformanceDiagnosticsState(binding) }
@@ -153,7 +237,7 @@ internal class GeckoViewPrivacyHostRuntime(
         }
     }
     private val performanceDiagnosticsGapListener: () -> Unit = {
-        mainHandler.post {
+        edge.post {
             if (GeckoPerformanceDiagnostics.isRecording) {
                 bindings.values.toList().forEach { binding ->
                     if (!binding.session.settings.usePrivateMode &&
@@ -227,13 +311,12 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun beginInitialization() {
-        mainHandler.postDelayed(initializationTimeout, INITIALIZATION_TIMEOUT_MILLIS)
-        controller.ensureBuiltIn(
-            CandyPrivacyHostContract.EXTENSION_LOCATION,
-            CandyPrivacyHostContract.EXTENSION_ID,
-        ).withHandler(mainHandler).accept(
-            { installed -> acceptExtension(installed) },
-            { error -> fail(error ?: IllegalStateException("Privacy host installation failed")) },
+        edge.postDelayed(initializationTimeout, INITIALIZATION_TIMEOUT_MILLIS)
+        edge.ensureBuiltIn(
+            location = CandyPrivacyHostContract.EXTENSION_LOCATION,
+            id = CandyPrivacyHostContract.EXTENSION_ID,
+            onInstalled = ::acceptExtension,
+            onError = { error -> fail(error ?: IllegalStateException("Privacy host installation failed")) },
         )
     }
 
@@ -254,8 +337,8 @@ internal class GeckoViewPrivacyHostRuntime(
         val binding = Binding(
             token = token,
             session = session,
-            domProbe = GeckoDomProbeRequest(mainHandler),
-            textInputOcclusionProbe = GeckoTextInputOcclusionRequest(mainHandler),
+            domProbe = edge.createDomProbe(),
+            textInputOcclusionProbe = edge.createTextInputOcclusionProbe(),
             sink = sink,
             onScrollMetrics = onScrollMetrics,
             onMainFrameResponse = onMainFrameResponse,
@@ -522,12 +605,13 @@ internal class GeckoViewPrivacyHostRuntime(
         }
         extension = installed
         installed.setMessageDelegate(GlobalMessageDelegate(), CandyPrivacyHostContract.NATIVE_APP)
-        controller.setAllowedInPrivateBrowsing(installed, true).withHandler(mainHandler).accept(
-            {
+        edge.allowInPrivateBrowsing(
+            extension = installed,
+            onSuccess = {
                 hostPermissionsReady = true
                 releaseIfReady()
             },
-            { error -> fail(error ?: IllegalStateException("Privacy private policy failed")) },
+            onError = { error -> fail(error ?: IllegalStateException("Privacy private policy failed")) },
         )
     }
 
@@ -588,7 +672,7 @@ internal class GeckoViewPrivacyHostRuntime(
             "webrtc-policy-ready" -> {
                 if (value.optLong("revision", -1) != webRtcPolicyRevision) return
                 webRtcPolicyReady = true
-                mainHandler.removeCallbacks(reconnectTimeout)
+                edge.removeCallbacks(reconnectTimeout)
                 republishActiveBindings()
                 releaseIfReady()
                 val callbacks = webRtcPolicyReadyCallbacks.toList()
@@ -727,7 +811,7 @@ internal class GeckoViewPrivacyHostRuntime(
         binding.readerTimeout = Runnable {
             if (binding.readerRequestId == requestId) completeReaderRequest(binding, null)
         }.also { timeout ->
-            mainHandler.postDelayed(timeout, READER_EXTRACTION_TIMEOUT_MILLIS)
+            edge.postDelayed(timeout, READER_EXTRACTION_TIMEOUT_MILLIS)
         }
         val failedResult = runCatching {
             port?.postMessage(
@@ -840,7 +924,7 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun clearReaderRequest(binding: Binding): ((String?) -> Unit)? {
-        binding.readerTimeout?.let(mainHandler::removeCallbacks)
+        binding.readerTimeout?.let(edge::removeCallbacks)
         binding.readerTimeout = null
         binding.readerRequestId = null
         return binding.readerResult.also { binding.readerResult = null }
@@ -1031,7 +1115,7 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun refreshInlineVideoOpenTimeout(binding: Binding) {
-        binding.inlineVideoOpenTimeout?.let(mainHandler::removeCallbacks)
+        binding.inlineVideoOpenTimeout?.let(edge::removeCallbacks)
         binding.inlineVideoOpenTimeout = null
         val deadline = binding.inlineVideoOpenGate.pendingDeadlineMillis ?: return
         binding.inlineVideoOpenTimeout = Runnable {
@@ -1041,7 +1125,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 cancelPendingInlineVideoOpen(binding)
             }
         }.also { timeout ->
-            mainHandler.postDelayed(timeout, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            edge.postDelayed(timeout, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0))
         }
     }
 
@@ -1115,7 +1199,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 clearPictureInPicturePreparationRequest(binding)?.invoke(null)
             }
         }.also { timeout ->
-            mainHandler.postDelayed(timeout, PICTURE_IN_PICTURE_PREPARATION_TIMEOUT_MILLIS)
+            edge.postDelayed(timeout, PICTURE_IN_PICTURE_PREPARATION_TIMEOUT_MILLIS)
         }
         connectedPort.postMessage(
             pictureInPicturePreparationMessage(
@@ -1157,7 +1241,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 clearPictureInPictureRestorationRequest(binding)?.invoke(false)
             }
         }.also { timeout ->
-            mainHandler.postDelayed(timeout, PICTURE_IN_PICTURE_PREPARATION_TIMEOUT_MILLIS)
+            edge.postDelayed(timeout, PICTURE_IN_PICTURE_PREPARATION_TIMEOUT_MILLIS)
         }
         connectedPort.postMessage(
             pictureInPictureRestorationMessage(
@@ -1207,7 +1291,7 @@ internal class GeckoViewPrivacyHostRuntime(
     private fun clearPictureInPictureRestorationRequest(
         binding: Binding,
     ): ((Boolean) -> Unit)? {
-        binding.pictureInPictureRestorationTimeout?.let(mainHandler::removeCallbacks)
+        binding.pictureInPictureRestorationTimeout?.let(edge::removeCallbacks)
         binding.pictureInPictureRestorationTimeout = null
         binding.pictureInPictureRestorationRequestId = null
         return binding.pictureInPictureRestorationResult.also {
@@ -1218,7 +1302,7 @@ internal class GeckoViewPrivacyHostRuntime(
     private fun clearPictureInPicturePreparationRequest(
         binding: Binding,
     ): ((GeckoPictureInPicturePreparation?) -> Unit)? {
-        binding.pictureInPicturePreparationTimeout?.let(mainHandler::removeCallbacks)
+        binding.pictureInPicturePreparationTimeout?.let(edge::removeCallbacks)
         binding.pictureInPicturePreparationTimeout = null
         binding.pictureInPicturePreparationRequestId = null
         binding.pictureInPicturePreparationIdentity = null
@@ -1276,7 +1360,7 @@ internal class GeckoViewPrivacyHostRuntime(
                 clearInlineVideoPresentationRequest(binding)?.invoke(false)
             }
         }.also { timeout ->
-            mainHandler.postDelayed(timeout, INLINE_VIDEO_PRESENTATION_TIMEOUT_MILLIS)
+            edge.postDelayed(timeout, INLINE_VIDEO_PRESENTATION_TIMEOUT_MILLIS)
         }
         connectedPort.postMessage(
             inlineVideoPresentationMessage(
@@ -1303,7 +1387,7 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun clearInlineVideoPresentationRequest(binding: Binding): ((Boolean) -> Unit)? {
-        binding.inlineVideoPresentationTimeout?.let(mainHandler::removeCallbacks)
+        binding.inlineVideoPresentationTimeout?.let(edge::removeCallbacks)
         binding.inlineVideoPresentationTimeout = null
         binding.inlineVideoPresentationRequestId = null
         return binding.inlineVideoPresentationResult.also {
@@ -1344,7 +1428,7 @@ internal class GeckoViewPrivacyHostRuntime(
             }
         }
         binding.timeout = timeout
-        mainHandler.postDelayed(timeout, BINDING_TIMEOUT_MILLIS)
+        edge.postDelayed(timeout, BINDING_TIMEOUT_MILLIS)
     }
 
     private fun refreshTimeout(binding: Binding) {
@@ -1379,8 +1463,8 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun scheduleReconnectTimeout() {
-        mainHandler.removeCallbacks(reconnectTimeout)
-        mainHandler.postDelayed(reconnectTimeout, INITIALIZATION_TIMEOUT_MILLIS)
+        edge.removeCallbacks(reconnectTimeout)
+        edge.postDelayed(reconnectTimeout, INITIALIZATION_TIMEOUT_MILLIS)
     }
 
     private fun republishActiveBindings() {
@@ -1398,7 +1482,7 @@ internal class GeckoViewPrivacyHostRuntime(
     }
 
     private fun cancelTimeout(binding: Binding) {
-        binding.timeout?.let(mainHandler::removeCallbacks)
+        binding.timeout?.let(edge::removeCallbacks)
         binding.timeout = null
     }
 
@@ -1410,7 +1494,7 @@ internal class GeckoViewPrivacyHostRuntime(
             failureDescription != null
         ) return
         initializationComplete = true
-        mainHandler.removeCallbacks(initializationTimeout)
+        edge.removeCallbacks(initializationTimeout)
         val actions = pendingUntilReady.toList()
         pendingUntilReady.clear()
         actions.forEach { action -> action() }
@@ -1435,8 +1519,8 @@ internal class GeckoViewPrivacyHostRuntime(
 
     private fun fail(error: Throwable) {
         if (failureDescription != null) return
-        mainHandler.removeCallbacks(initializationTimeout)
-        mainHandler.removeCallbacks(reconnectTimeout)
+        edge.removeCallbacks(initializationTimeout)
+        edge.removeCallbacks(reconnectTimeout)
         pendingUntilReady.clear()
         val webRtcCallbacks = webRtcPolicyReadyCallbacks.toList()
         webRtcPolicyReadyCallbacks.clear()
@@ -1476,7 +1560,7 @@ internal class GeckoViewPrivacyHostRuntime(
         policyCallbacks.forEach { callback -> callback() }
         readerResults.forEach { result -> result(null) }
         sessionCallbacks.forEach { callback -> callback() }
-        Log.e(TAG, "Candy Privacy host unavailable", error)
+        edge.logError(TAG, "Candy Privacy host unavailable", error)
     }
 
     private inner class GlobalMessageDelegate : WebExtension.MessageDelegate {
