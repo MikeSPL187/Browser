@@ -332,17 +332,17 @@ android {
 
     sourceSets {
         getByName("main").assets.srcDir(
-            layout.buildDirectory.dir("generated/candySyncIcons/assets"),
+            layout.buildDirectory.dir("generated/candySyncIcons/assets").get().asFile,
         )
         getByName("main").assets.srcDir(
-            layout.buildDirectory.dir("generated/releaseNotes/assets"),
+            layout.buildDirectory.dir("generated/releaseNotes/assets").get().asFile,
         )
         getByName("full").assets.srcDir(
-            layout.buildDirectory.dir("generated/geckoPrivacy/assets"),
+            layout.buildDirectory.dir("generated/geckoPrivacy/assets").get().asFile,
         )
         getByName("full").assets.srcDir("src/gecko/assets")
         getByName("systemwebview").assets.srcDir(
-            layout.buildDirectory.dir("generated/systemWebViewNotices/assets"),
+            layout.buildDirectory.dir("generated/systemWebViewNotices/assets").get().asFile,
         )
         // Network filter lists: System WebView reads them as app assets; the Gecko build packs them
         // into the candy_privacy extension instead (generateGeckoPrivacyRuleAssets), never both.
