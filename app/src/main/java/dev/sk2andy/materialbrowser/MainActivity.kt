@@ -44,6 +44,7 @@ import androidx.core.view.ViewCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
@@ -54,6 +55,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserHardwareInputRules
 import dev.sk2andy.materialbrowser.browser.BrowserHardwareKey
 import dev.sk2andy.materialbrowser.browser.BrowserHardwareKeyStroke
 import dev.sk2andy.materialbrowser.browser.BrowserInputDiagnostics
+import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.WorkspaceAccent
 import dev.sk2andy.materialbrowser.browser.BrowserMediaSystemSession
 import dev.sk2andy.materialbrowser.browser.BrowserMediaPlaybackService
@@ -155,6 +157,8 @@ class MainActivity : AppCompatActivity() {
     private var pictureInPictureReturnRestorationPending by mutableStateOf(false)
     private var isTabOverviewPortraitLocked = false
     private var incomingBrowserNavigationRequestId by mutableIntStateOf(0)
+    private var incomingReadLaterSnapshotRequest by mutableStateOf<Pair<Int, String>?>(null)
+    private var nextReadLaterSnapshotRequestId = 0
     private var launcherAddressEditorRequestId by mutableIntStateOf(0)
     private var hardwareTabChangeRequestId by mutableIntStateOf(0)
     private var onboardingVisible by mutableStateOf(false)
@@ -232,6 +236,10 @@ class MainActivity : AppCompatActivity() {
             HistoryActivityContract.clearRequestsFrom(result.data),
         )
         if (result.resultCode != Activity.RESULT_OK) return@libraryLauncher
+        HistoryActivityContract.readLaterSnapshotIdFrom(result.data)?.let { snapshotId ->
+            incomingReadLaterSnapshotRequest = (++nextReadLaterSnapshotRequestId) to snapshotId
+            return@libraryLauncher
+        }
         HistoryActivityContract.navigationRequestFrom(result.data)?.let { request ->
             browserController.openHistoryEntry(request.url, request.profileId) { opened ->
                 if (opened) incomingBrowserNavigationRequestId++
@@ -336,6 +344,19 @@ class MainActivity : AppCompatActivity() {
             profileProtectionSupported = { profileBiometricAuthenticator.isAvailable },
             authenticateProfile = profileBiometricAuthenticator::authenticate,
         ) }
+        val retainedPrivateTabsViewModel = ViewModelProvider(this)[RetainedPrivateTabsViewModel::class.java]
+        val retainedPrivateTabs = if (savedInstanceState != null) {
+            retainedPrivateTabsViewModel.consume()
+        } else {
+            retainedPrivateTabsViewModel.clear()
+            null
+        }
+        retainedPrivateTabs?.let { retained ->
+            browserController.restoreRetainedPrivateTabs(
+                retainedTabs = retained.tabs,
+                selectedPrivateTabId = retained.selectedPrivateTabId,
+            )
+        }
         browserController.reconcilePendingTaskRemoval(
             isRestoredTask = savedInstanceState != null,
         )
@@ -516,6 +537,8 @@ class MainActivity : AppCompatActivity() {
                             .takeIf { fullscreenVideoGesturesActive },
                         incomingBrowserNavigationRequestId =
                             incomingBrowserNavigationRequestId,
+                        incomingReadLaterSnapshotRequest =
+                            incomingReadLaterSnapshotRequest,
                         externalLaunchTabId = externalLaunchTabId,
                         onReturnToExternalApp = {
                             browserController.dismissExternalLinkPreview()
@@ -1177,12 +1200,26 @@ class MainActivity : AppCompatActivity() {
             browserMediaSystemSession.stopAndClear()
         }
         if (::browserController.isInitialized) {
+            val retainedPrivateTabsViewModel =
+                ViewModelProvider(this)[RetainedPrivateTabsViewModel::class.java]
+            if (isChangingConfigurations) {
+                val privateTabs = browserController.tabs.filter(BrowserTab::isIncognito)
+                retainedPrivateTabsViewModel.retain(
+                    tabs = privateTabs,
+                    selectedPrivateTabId = browserController.selectedTabId,
+                )
+            } else {
+                retainedPrivateTabsViewModel.clear()
+            }
             if (isFinishing && !isChangingConfigurations) {
                 browserController.onTaskRemoved(
                     protectedTabIds = setOfNotNull(geckoWebAuthnActivityIdentity?.tabId),
                 )
             }
-            browserController.destroy(lockClosedProfiles = !isChangingConfigurations)
+            browserController.destroy(
+                lockClosedProfiles = !isChangingConfigurations,
+                isChangingConfigurations = isChangingConfigurations,
+            )
         }
         if (::browserMediaSystemSession.isInitialized) browserMediaSystemSession.release()
         super.onDestroy()

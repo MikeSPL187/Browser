@@ -114,9 +114,7 @@ class HistoryActivity : ComponentActivity() {
                     LaunchedEffect(Unit) { if (readLater == null) loadReadLater() }
                     ReadLaterLibraryV5(
                         snapshots = readLater,
-                        onOpen = { snapshot ->
-                            openEntry(HistoryEntry(snapshot.document.sourceUrl, snapshot.document.title, 0L, activeProfileId))
-                        },
+                        onOpen = ::openReadLater,
                         onDelete = ::deleteReadLater,
                         onSwitch = { next ->
                             if (next == V5LibrarySegment.History) segment = next else switchLibrary(next)
@@ -246,6 +244,17 @@ class HistoryActivity : ComponentActivity() {
 
     private fun openEntry(entry: HistoryEntry) = whenMutationsSaved {
         setResult(Activity.RESULT_OK, HistoryActivityContract.resultIntent(entry, clearRequests))
+        finish()
+    }
+
+    private fun openReadLater(snapshot: ReaderSnapshot) = whenMutationsSaved {
+        setResult(
+            Activity.RESULT_OK,
+            HistoryActivityContract.resultIntent(
+                clearRequests = clearRequests,
+                snapshotId = snapshot.id,
+            ),
+        )
         finish()
     }
 

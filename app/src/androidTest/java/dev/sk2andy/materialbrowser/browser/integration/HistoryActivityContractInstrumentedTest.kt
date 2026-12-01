@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.sk2andy.materialbrowser.data.HistoryClearRequest
 import dev.sk2andy.materialbrowser.data.HistoryEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -55,5 +56,30 @@ class HistoryActivityContractInstrumentedTest {
             listOf(request),
             HistoryActivityContract.clearRequestsFrom(savedInstanceState),
         )
+    }
+
+    @Test
+    fun readLaterSnapshotIdAndClearRequestsRoundTripTogether() {
+        val request = HistoryClearRequest(
+            profileIds = setOf("personal"),
+            sinceInclusiveMillis = 10L,
+            untilExclusiveMillis = 20L,
+        )
+
+        val result = HistoryActivityContract.resultIntent(
+            clearRequests = listOf(request),
+            snapshotId = "snap-123",
+        )
+
+        assertEquals("snap-123", HistoryActivityContract.readLaterSnapshotIdFrom(result))
+        assertNull(HistoryActivityContract.navigationRequestFrom(result))
+        assertEquals(listOf(request), HistoryActivityContract.clearRequestsFrom(result))
+    }
+
+    @Test
+    fun blankReadLaterSnapshotIdIsIgnored() {
+        val result = HistoryActivityContract.resultIntent(snapshotId = "   ")
+
+        assertNull(HistoryActivityContract.readLaterSnapshotIdFrom(result))
     }
 }

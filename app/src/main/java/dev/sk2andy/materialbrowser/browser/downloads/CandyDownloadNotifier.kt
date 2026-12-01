@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -30,15 +31,20 @@ internal class CandyDownloadNotifier(
     private val accentColor = ContextCompat.getColor(appContext, R.color.candy_notification_accent)
 
     fun ensureChannel() {
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                appContext.getString(R.string.download_notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = appContext.getString(R.string.download_notification_channel_description)
-            },
-        )
+        if (channelEnsured) return
+        synchronized(channelLock) {
+            if (channelEnsured) return
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    appContext.getString(R.string.download_notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = appContext.getString(R.string.download_notification_channel_description)
+                },
+            )
+            channelEnsured = true
+        }
     }
 
     fun started(transferId: Int) {
@@ -49,10 +55,14 @@ internal class CandyDownloadNotifier(
 
     fun progress(transferId: Int) {
         val entry = DownloadRuntimeRegistry.entryForTransfer(transferId) ?: return
+        if (!entry.status.isActive) return
+        val progress = progressPercent(entry.bytes, entry.total)
+        if (!progressThrottle.shouldNotify(transferId, progress)) return
         active(transferId, entry)
     }
 
     fun paused(transferId: Int) {
+        progressThrottle.clear(transferId)
         DownloadRuntimeRegistry.entryForTransfer(transferId)?.let { entry ->
             active(transferId, entry)
         }
@@ -64,6 +74,7 @@ internal class CandyDownloadNotifier(
         mimeType: String,
         uri: Uri,
     ) {
+        progressThrottle.clear(transferId)
         val openIntent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mimeType)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -87,6 +98,7 @@ internal class CandyDownloadNotifier(
     }
 
     fun cancel(transferId: Int) {
+        progressThrottle.clear(transferId)
         synchronized(notificationLock) {
             pendingNotifications.remove(notificationId(transferId))
             manager.cancel(notificationId(transferId))
@@ -257,13 +269,50 @@ internal class CandyDownloadNotifier(
         return appContext.hasPostNotificationsPermission() && manager.areNotificationsEnabled()
     }
 
+    internal class ProgressThrottle(
+        private val throttleMillis: Long = PROGRESS_THROTTLE_MILLIS,
+        private val nowMillis: () -> Long,
+    ) {
+        private val lastNotifiedAtMs = ConcurrentHashMap<Int, Long>()
+
+        fun shouldNotify(transferId: Int, progressPercent: Int?): Boolean {
+            val now = nowMillis()
+            if (progressPercent == PROGRESS_MAX) {
+                lastNotifiedAtMs[transferId] = now
+                return true
+            }
+            var allowed = false
+            lastNotifiedAtMs.compute(transferId) { _, previous ->
+                if (previous == null || now - previous >= throttleMillis) {
+                    allowed = true
+                    now
+                } else {
+                    previous
+                }
+            }
+            return allowed
+        }
+
+        fun clear(transferId: Int) {
+            lastNotifiedAtMs.remove(transferId)
+        }
+    }
+
     internal companion object {
         const val CHANNEL_ID = "candy_downloads"
         const val ACTION_CANCEL = "dev.sk2andy.materialbrowser.action.CANCEL_DOWNLOAD"
         const val ACTION_TOGGLE_PAUSE = "dev.sk2andy.materialbrowser.action.TOGGLE_DOWNLOAD_PAUSE"
         const val EXTRA_TRANSFER_ID = "download_transfer_id"
+        internal const val PROGRESS_THROTTLE_MILLIS = 400L
         private const val PROGRESS_MAX = 100
         private const val NOTIFICATION_ID_NAMESPACE = 0x40000000
+        private val channelLock = Any()
+        @Volatile
+        private var channelEnsured = false
+        private val progressThrottle = ProgressThrottle(
+            throttleMillis = PROGRESS_THROTTLE_MILLIS,
+            nowMillis = SystemClock::elapsedRealtime,
+        )
         private val notificationLock = Any()
         private val pendingNotifications = ConcurrentHashMap<Int, Notification>()
         private var permissionRequestPending = false

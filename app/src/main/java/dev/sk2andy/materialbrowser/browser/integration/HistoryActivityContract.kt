@@ -15,6 +15,7 @@ internal data class HistoryNavigationRequest(
 internal object HistoryActivityContract {
     private const val EXTRA_URL = "history_url"
     private const val EXTRA_PROFILE_ID = "history_profile_id"
+    private const val EXTRA_READ_LATER_SNAPSHOT_ID = "read_later_snapshot_id"
     private const val EXTRA_CLEAR_REQUESTS = "history_clear_requests"
     private const val EXTRA_CLEAR_PROFILE_IDS = "profile_ids"
     private const val EXTRA_CLEAR_SINCE = "since"
@@ -31,10 +32,14 @@ internal object HistoryActivityContract {
     fun resultIntent(
         entry: HistoryEntry? = null,
         clearRequests: Collection<HistoryClearRequest> = emptyList(),
+        snapshotId: String? = null,
     ): Intent = Intent().apply {
         entry?.let { selected ->
             putExtra(EXTRA_URL, selected.url)
             putExtra(EXTRA_PROFILE_ID, selected.profileId)
+        }
+        normalizeSnapshotId(snapshotId)?.let { id ->
+            putExtra(EXTRA_READ_LATER_SNAPSHOT_ID, id)
         }
         putParcelableArrayListExtra(EXTRA_CLEAR_REQUESTS, encodeClearRequests(clearRequests))
     }
@@ -54,6 +59,12 @@ internal object HistoryActivityContract {
             ?: return null
         return HistoryNavigationRequest(url = url, profileId = profileId)
     }
+
+    fun readLaterSnapshotIdFrom(intent: Intent?): String? =
+        normalizeSnapshotId(intent?.getStringExtra(EXTRA_READ_LATER_SNAPSHOT_ID))
+
+    internal fun normalizeSnapshotId(snapshotId: String?): String? =
+        snapshotId?.takeIf(String::isNotBlank)
 
     @Suppress("DEPRECATION")
     fun clearRequestsFrom(intent: Intent?): List<HistoryClearRequest> = intent

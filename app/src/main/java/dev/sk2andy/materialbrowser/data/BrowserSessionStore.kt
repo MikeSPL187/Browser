@@ -78,12 +78,11 @@ class BrowserSessionStore internal constructor(
 
     fun flush(): Boolean = preferences.edit().commit()
 
-    @Synchronized
     fun saveTabsAndSnoozedImmediately(
         tabs: List<BrowserTab>,
         selectedTabId: String,
         snoozedTabs: List<SnoozedTab>,
-    ): Boolean {
+    ): Boolean = synchronized(STORE_LOCK) {
         val encodedTabs = encodeTabs(tabs)
         val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
         val encodedSnoozed = SnoozedTabStore.encodeTabs(snoozedTabs)
@@ -94,18 +93,18 @@ class BrowserSessionStore internal constructor(
             encodedTabs == originalTabs &&
             persistentSelection == originalSelection &&
             encodedSnoozed == originalSnoozedTabs
-        ) return true
+        ) return@synchronized true
         val committed = tabsEditor(encodedTabs, persistentSelection)
             .putString(SnoozedTabStore.KEY_TABS, encodedSnoozed)
             .commit()
-        if (committed) return true
+        if (committed) return@synchronized true
 
         preferences.edit()
             .restoreString(KEY_TABS, originalTabs)
             .restoreString(KEY_SELECTED_TAB, originalSelection)
             .restoreString(SnoozedTabStore.KEY_TABS, originalSnoozedTabs)
             .commit()
-        return false
+        false
     }
 
     private fun SharedPreferences.Editor.restoreString(
@@ -215,36 +214,40 @@ class BrowserSessionStore internal constructor(
         preferences.edit().putBoolean(KEY_PROFILES_ENABLED, enabled).apply()
     }
 
-    @Synchronized
-    fun loadHistory(): List<HistoryEntry> = HistoryJsonCodec.decode(
-        historyFile?.read(preferences, KEY_HISTORY) ?: preferences.getString(KEY_HISTORY, null),
-    )
+    fun loadHistory(): List<HistoryEntry> = synchronized(STORE_LOCK) {
+        HistoryJsonCodec.decode(
+            historyFile?.read(preferences, KEY_HISTORY) ?: preferences.getString(KEY_HISTORY, null),
+        )
+    }
 
-    @Synchronized
     fun saveHistory(history: List<HistoryEntry>) {
-        commitHistory(history)
+        synchronized(STORE_LOCK) {
+            commitHistory(history)
+        }
     }
 
     /** Changes whenever the saved history may have; null when it lives in the preferences. */
     internal fun historyStamp(): String? = historyFile?.stamp()
 
-    internal fun commitHistory(history: List<HistoryEntry>): Boolean {
+    internal fun commitHistory(history: List<HistoryEntry>): Boolean = synchronized(STORE_LOCK) {
         val text = encodeHistory(history)
-        return historyFile?.write(text, clearing = history.isEmpty())
+        historyFile?.write(text, clearing = history.isEmpty())
             ?: preferences.edit().putString(KEY_HISTORY, text).commit()
     }
 
     internal fun saveHistoryAndSessionState(
         history: List<HistoryEntry>,
         sessionActive: Boolean,
-    ): Boolean = commitHistory(history) &&
-        preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+    ): Boolean = synchronized(STORE_LOCK) {
+        commitHistory(history) &&
+            preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+    }
 
     internal fun saveHistoryAndTrailRedaction(
         history: List<HistoryEntry>,
         redaction: PendingCandyTrailRedaction,
         sessionActive: Boolean? = null,
-    ): Boolean = synchronized(HISTORY_TRAIL_JOURNAL_LOCK) {
+    ): Boolean = synchronized(STORE_LOCK) {
         val pending = loadPendingCandyTrailRedactions()
             .filterNot { existing -> existing.id == redaction.id } + redaction
         // The trail's redaction is journaled first: if the history then fails to save, the trail
@@ -259,28 +262,29 @@ class BrowserSessionStore internal constructor(
             .commit() && commitHistory(history)
     }
 
-    @Synchronized
     internal fun loadPendingCandyTrailRedactions(): List<PendingCandyTrailRedaction> =
-        loadArray(KEY_PENDING_CANDY_TRAIL_REDACTIONS) { item ->
-            PendingCandyTrailRedaction(
-                id = item.getString("id"),
-                tabIds = buildSet {
-                    val values = item.getJSONArray("tabIds")
-                    repeat(values.length()) { index ->
-                        values.optString(index).takeIf(String::isNotBlank)?.let(::add)
-                    }
-                },
-                sinceInclusiveMillis = item.getLong("sinceInclusiveMillis"),
-                untilExclusiveMillis = item.getLong("untilExclusiveMillis"),
-            )
-        }.filter { redaction ->
-            redaction.id.isNotBlank() &&
-                redaction.tabIds.isNotEmpty() &&
-                redaction.sinceInclusiveMillis < redaction.untilExclusiveMillis
+        synchronized(STORE_LOCK) {
+            loadArray(KEY_PENDING_CANDY_TRAIL_REDACTIONS) { item ->
+                PendingCandyTrailRedaction(
+                    id = item.getString("id"),
+                    tabIds = buildSet {
+                        val values = item.getJSONArray("tabIds")
+                        repeat(values.length()) { index ->
+                            values.optString(index).takeIf(String::isNotBlank)?.let(::add)
+                        }
+                    },
+                    sinceInclusiveMillis = item.getLong("sinceInclusiveMillis"),
+                    untilExclusiveMillis = item.getLong("untilExclusiveMillis"),
+                )
+            }.filter { redaction ->
+                redaction.id.isNotBlank() &&
+                    redaction.tabIds.isNotEmpty() &&
+                    redaction.sinceInclusiveMillis < redaction.untilExclusiveMillis
+            }
         }
 
     internal fun removePendingCandyTrailRedaction(id: String): Boolean =
-        synchronized(HISTORY_TRAIL_JOURNAL_LOCK) {
+        synchronized(STORE_LOCK) {
             val retained = loadPendingCandyTrailRedactions().filterNot { redaction ->
                 redaction.id == id
             }
@@ -312,22 +316,23 @@ class BrowserSessionStore internal constructor(
     fun loadActiveProfileId(): String = loadStoredProfiles().activeProfileId
 
     // Each profile keeps its own favorites (v5 V11); `FavoriteProfileKeys` says where.
-    @Synchronized
-    private fun favoritesKey(profileId: String): String {
+    private fun favoritesKey(profileId: String): String = synchronized(STORE_LOCK) {
         val owner = preferences.getString(KEY_FAVORITES_LEGACY_OWNER, null)
             ?: FavoriteProfileKeys.legacyOwner(loadStoredProfiles().profiles.map(BrowserProfile::id)).also { owner ->
                 preferences.edit().putString(KEY_FAVORITES_LEGACY_OWNER, owner).apply()
             }
-        return FavoriteProfileKeys.key(profileId, owner)
+        FavoriteProfileKeys.key(profileId, owner)
     }
 
-    @Synchronized
     fun loadFavorites(profileId: String = loadActiveProfileId()): List<FavoriteEntry> =
-        loadFavoriteLibrary(profileId).favorites
+        synchronized(STORE_LOCK) {
+            loadFavoriteLibrary(profileId).favorites
+        }
 
-    @Synchronized
     fun loadFavoriteLibrary(profileId: String = loadActiveProfileId()): FavoriteLibrary =
-        readFavoriteLibrary(preferences.getString(favoritesKey(profileId), null))
+        synchronized(STORE_LOCK) {
+            readFavoriteLibrary(preferences.getString(favoritesKey(profileId), null))
+        }
 
     private fun readFavoriteLibrary(raw: String?): FavoriteLibrary {
         raw ?: return FavoriteLibrary()
@@ -341,29 +346,33 @@ class BrowserSessionStore internal constructor(
     }
 
     /** Every profile's favorites, for cleaning icons no profile uses any more. */
-    @Synchronized
-    fun loadAllFavoriteLibraries(): List<FavoriteLibrary> = preferences.all
-        .filterKeys(FavoriteProfileKeys::isFavoritesKey)
-        .values
-        .map { raw -> readFavoriteLibrary(raw as? String) }
+    fun loadAllFavoriteLibraries(): List<FavoriteLibrary> = synchronized(STORE_LOCK) {
+        preferences.all
+            .filterKeys(FavoriteProfileKeys::isFavoritesKey)
+            .values
+            .map { raw -> readFavoriteLibrary(raw as? String) }
+    }
 
-    @Synchronized
     fun deleteFavorites(profileId: String) {
-        preferences.edit().remove(favoritesKey(profileId)).apply()
+        synchronized(STORE_LOCK) {
+            preferences.edit().remove(favoritesKey(profileId)).apply()
+        }
     }
 
-    @Synchronized
     fun saveFavorites(favorites: List<FavoriteEntry>, profileId: String = loadActiveProfileId()) {
-        saveFavoriteLibrary(FavoriteLibrary(favorites), profileId)
+        synchronized(STORE_LOCK) {
+            saveFavoriteLibrary(FavoriteLibrary(favorites), profileId)
+        }
     }
 
-    @Synchronized
     fun saveFavoriteLibrary(library: FavoriteLibrary, profileId: String = loadActiveProfileId()) {
-        saveArray(
-            key = favoritesKey(profileId),
-            values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
-            write = ::writeFavoriteLibraryEntry,
-        )
+        synchronized(STORE_LOCK) {
+            saveArray(
+                key = favoritesKey(profileId),
+                values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
+                write = ::writeFavoriteLibraryEntry,
+            )
+        }
     }
 
     internal fun saveFavoritesCommitted(
@@ -381,23 +390,21 @@ class BrowserSessionStore internal constructor(
         expectedCurrent: FavoriteLibrary? = null,
         profileId: String = loadActiveProfileId(),
     ): Boolean =
-        synchronized(FAVORITES_COMMIT_LOCK) {
-            synchronized(this) favoriteWrite@{
-                if (expectedCurrent != null && loadFavoriteLibrary(profileId) != expectedCurrent) {
-                    return@favoriteWrite false
-                }
-                saveArrayCommitted(
-                    key = favoritesKey(profileId),
-                    values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
-                    write = ::writeFavoriteLibraryEntry,
-                )
+        synchronized(STORE_LOCK) favoriteWrite@{
+            if (expectedCurrent != null && loadFavoriteLibrary(profileId) != expectedCurrent) {
+                return@favoriteWrite false
             }
+            saveArrayCommitted(
+                key = favoritesKey(profileId),
+                values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
+                write = ::writeFavoriteLibraryEntry,
+            )
         }
 
     internal fun mergeImportedFavoritesCommitted(
         imported: List<FavoriteEntry>,
         profileId: String = loadActiveProfileId(),
-    ): FavoriteBookmarkMergeResult? = synchronized(FAVORITES_COMMIT_LOCK) {
+    ): FavoriteBookmarkMergeResult? = synchronized(STORE_LOCK) {
         val current = loadFavoriteLibrary(profileId)
         val result = FavoriteBookmarkImportRules.merge(
             current = current.favorites,
@@ -435,175 +442,181 @@ class BrowserSessionStore internal constructor(
             .apply()
     }
 
-    @Synchronized
-    fun loadPermanentSiteExceptions(): Map<String, Set<String>> =
+    fun loadPermanentSiteExceptions(): Map<String, Set<String>> = synchronized(STORE_LOCK) {
         loadProfileHosts(KEY_SITE_EXCEPTIONS)
+    }
 
-    @Synchronized
     fun savePermanentSiteExceptions(exceptions: Map<String, Set<String>>) {
-        saveProfileHosts(KEY_SITE_EXCEPTIONS, exceptions)
+        synchronized(STORE_LOCK) {
+            saveProfileHosts(KEY_SITE_EXCEPTIONS, exceptions)
+        }
     }
 
-    @Synchronized
-    fun loadMutedDomains(): Map<String, Set<String>> =
+    fun loadMutedDomains(): Map<String, Set<String>> = synchronized(STORE_LOCK) {
         loadProfileHosts(
             key = KEY_MUTED_DOMAINS,
             normalizeHost = DomainMuteRules::normalizedDomain,
             limit = DomainMuteRules.MAX_PER_PROFILE,
         )
+    }
 
-    @Synchronized
     fun saveMutedDomains(domainsByProfile: Map<String, Set<String>>) {
-        saveProfileHosts(
-            key = KEY_MUTED_DOMAINS,
-            hostsByProfile = domainsByProfile,
-            normalizeHost = DomainMuteRules::normalizedDomain,
-            limit = DomainMuteRules.MAX_PER_PROFILE,
-        )
-    }
-
-    @Synchronized
-    fun loadDesktopViewDomains(): Map<String, Set<String>> =
-        loadProfileHosts(
-            key = KEY_DESKTOP_VIEW_DOMAINS,
-            normalizeHost = DesktopSiteRules::normalizedDomain,
-            limit = DesktopSiteRules.MAX_PER_PROFILE,
-        )
-
-    @Synchronized
-    fun saveDesktopViewDomains(domainsByProfile: Map<String, Set<String>>) {
-        saveProfileHosts(
-            key = KEY_DESKTOP_VIEW_DOMAINS,
-            hostsByProfile = domainsByProfile,
-            normalizeHost = DesktopSiteRules::normalizedDomain,
-            limit = DesktopSiteRules.MAX_PER_PROFILE,
-        )
-    }
-
-    @Synchronized
-    fun loadAlwaysBlockPopupDomains(): Map<String, Set<String>> =
-        loadProfileHosts(
-            key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
-            normalizeHost = PopupSiteRules::normalizedDomain,
-            limit = PopupSiteRules.MAX_PER_PROFILE,
-        )
-
-    @Synchronized
-    fun saveAlwaysBlockPopupDomains(domainsByProfile: Map<String, Set<String>>) {
-        saveProfileHosts(
-            key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
-            hostsByProfile = domainsByProfile,
-            normalizeHost = PopupSiteRules::normalizedDomain,
-            limit = PopupSiteRules.MAX_PER_PROFILE,
-        )
-    }
-
-    @Synchronized
-    fun loadSitePrivacyOverrides(): Map<String, Map<String, SitePrivacyOverrides>> =
-        loadArray(KEY_SITE_PRIVACY_OVERRIDES) { item ->
-            Triple(
-                item.optString("profileId"),
-                item.optString("host"),
-                SitePrivacyOverrides(
-                    cookieBannerRemovalDisabled = when {
-                        item.has("cookieBannerRemovalDisabledOverride") ->
-                            item.optBoolean("cookieBannerRemovalDisabledOverride")
-                        item.optBoolean("cookieBannerRemovalDisabled", false) -> true
-                        else -> null
-                    },
-                    forceVerticalScrolling = when {
-                        item.has("forceVerticalScrollingOverride") ->
-                            item.optBoolean("forceVerticalScrollingOverride")
-                        item.optBoolean("forceVerticalScrolling", false) -> true
-                        else -> null
-                    },
-                    forcePageZooming = item.optBoolean("forcePageZoomingOverride", false)
-                        .takeIf { item.has("forcePageZoomingOverride") },
-                    forceSafeArea = item.optBoolean("forceSafeAreaOverride", false)
-                        .takeIf { item.has("forceSafeAreaOverride") },
-                    thirdPartyLoginAllowed = item.optBoolean(
-                        "thirdPartyLoginAllowedOverride",
-                        false,
-                    ).takeIf { item.has("thirdPartyLoginAllowedOverride") },
-                    captchaCompatibilityAllowed = item.optBoolean(
-                        "captchaCompatibilityAllowedOverride",
-                        false,
-                    ).takeIf { item.has("captchaCompatibilityAllowedOverride") },
-                    strictProtection = item.optBoolean("strictProtectionOverride", false)
-                        .takeIf { item.has("strictProtectionOverride") },
-                    deAmpDisabled = item.optBoolean("deAmpDisabledOverride", false)
-                        .takeIf { item.has("deAmpDisabledOverride") },
-                    fingerprintingProtectionDisabled = item.optBoolean(
-                        "fingerprintingProtectionDisabledOverride",
-                        false,
-                    ).takeIf { item.has("fingerprintingProtectionDisabledOverride") },
-                ),
+        synchronized(STORE_LOCK) {
+            saveProfileHosts(
+                key = KEY_MUTED_DOMAINS,
+                hostsByProfile = domainsByProfile,
+                normalizeHost = DomainMuteRules::normalizedDomain,
+                limit = DomainMuteRules.MAX_PER_PROFILE,
             )
-        }.mapNotNull { (profileId, host, overrides) ->
-            val safeProfileId = profileId.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
-            val safeHost = SiteExceptionRules.normalizedException(host) ?: return@mapNotNull null
-            if (overrides.isDefault) return@mapNotNull null
-            Triple(safeProfileId, safeHost, overrides)
-        }.groupBy(Triple<String, String, SitePrivacyOverrides>::first)
-            .mapValues { (_, entries) ->
-                entries.asSequence()
-                    .distinctBy { it.second }
-                    .take(SiteExceptionRules.MAX_PER_PROFILE)
-                    .associate { (_, host, overrides) -> host to overrides }
-            }
+        }
+    }
 
-    @Synchronized
+    fun loadDesktopViewDomains(): Map<String, Set<String>> = synchronized(STORE_LOCK) {
+        loadProfileHosts(
+            key = KEY_DESKTOP_VIEW_DOMAINS,
+            normalizeHost = DesktopSiteRules::normalizedDomain,
+            limit = DesktopSiteRules.MAX_PER_PROFILE,
+        )
+    }
+
+    fun saveDesktopViewDomains(domainsByProfile: Map<String, Set<String>>) {
+        synchronized(STORE_LOCK) {
+            saveProfileHosts(
+                key = KEY_DESKTOP_VIEW_DOMAINS,
+                hostsByProfile = domainsByProfile,
+                normalizeHost = DesktopSiteRules::normalizedDomain,
+                limit = DesktopSiteRules.MAX_PER_PROFILE,
+            )
+        }
+    }
+
+    fun loadAlwaysBlockPopupDomains(): Map<String, Set<String>> = synchronized(STORE_LOCK) {
+        loadProfileHosts(
+            key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
+            normalizeHost = PopupSiteRules::normalizedDomain,
+            limit = PopupSiteRules.MAX_PER_PROFILE,
+        )
+    }
+
+    fun saveAlwaysBlockPopupDomains(domainsByProfile: Map<String, Set<String>>) {
+        synchronized(STORE_LOCK) {
+            saveProfileHosts(
+                key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
+                hostsByProfile = domainsByProfile,
+                normalizeHost = PopupSiteRules::normalizedDomain,
+                limit = PopupSiteRules.MAX_PER_PROFILE,
+            )
+        }
+    }
+
+    fun loadSitePrivacyOverrides(): Map<String, Map<String, SitePrivacyOverrides>> =
+        synchronized(STORE_LOCK) {
+            loadArray(KEY_SITE_PRIVACY_OVERRIDES) { item ->
+                Triple(
+                    item.optString("profileId"),
+                    item.optString("host"),
+                    SitePrivacyOverrides(
+                        cookieBannerRemovalDisabled = when {
+                            item.has("cookieBannerRemovalDisabledOverride") ->
+                                item.optBoolean("cookieBannerRemovalDisabledOverride")
+                            item.optBoolean("cookieBannerRemovalDisabled", false) -> true
+                            else -> null
+                        },
+                        forceVerticalScrolling = when {
+                            item.has("forceVerticalScrollingOverride") ->
+                                item.optBoolean("forceVerticalScrollingOverride")
+                            item.optBoolean("forceVerticalScrolling", false) -> true
+                            else -> null
+                        },
+                        forcePageZooming = item.optBoolean("forcePageZoomingOverride", false)
+                            .takeIf { item.has("forcePageZoomingOverride") },
+                        forceSafeArea = item.optBoolean("forceSafeAreaOverride", false)
+                            .takeIf { item.has("forceSafeAreaOverride") },
+                        thirdPartyLoginAllowed = item.optBoolean(
+                            "thirdPartyLoginAllowedOverride",
+                            false,
+                        ).takeIf { item.has("thirdPartyLoginAllowedOverride") },
+                        captchaCompatibilityAllowed = item.optBoolean(
+                            "captchaCompatibilityAllowedOverride",
+                            false,
+                        ).takeIf { item.has("captchaCompatibilityAllowedOverride") },
+                        strictProtection = item.optBoolean("strictProtectionOverride", false)
+                            .takeIf { item.has("strictProtectionOverride") },
+                        deAmpDisabled = item.optBoolean("deAmpDisabledOverride", false)
+                            .takeIf { item.has("deAmpDisabledOverride") },
+                        fingerprintingProtectionDisabled = item.optBoolean(
+                            "fingerprintingProtectionDisabledOverride",
+                            false,
+                        ).takeIf { item.has("fingerprintingProtectionDisabledOverride") },
+                    ),
+                )
+            }.mapNotNull { (profileId, host, overrides) ->
+                val safeProfileId = profileId.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                val safeHost = SiteExceptionRules.normalizedException(host) ?: return@mapNotNull null
+                if (overrides.isDefault) return@mapNotNull null
+                Triple(safeProfileId, safeHost, overrides)
+            }.groupBy(Triple<String, String, SitePrivacyOverrides>::first)
+                .mapValues { (_, entries) ->
+                    entries.asSequence()
+                        .distinctBy { it.second }
+                        .take(SiteExceptionRules.MAX_PER_PROFILE)
+                        .associate { (_, host, overrides) -> host to overrides }
+                }
+        }
+
     fun saveSitePrivacyOverrides(
         overridesByProfile: Map<String, Map<String, SitePrivacyOverrides>>,
     ) {
-        val values = overridesByProfile.asSequence()
-            .flatMap { (profileId, overridesByHost) ->
-                val safeProfileId = profileId.trim()
-                if (safeProfileId.isEmpty()) return@flatMap emptySequence()
-                overridesByHost.asSequence()
-                    .mapNotNull { (host, overrides) ->
-                        val safeHost = SiteExceptionRules.normalizedException(host)
-                            ?: return@mapNotNull null
-                        if (overrides.isDefault) null else Triple(safeProfileId, safeHost, overrides)
-                    }
-                    .distinctBy { it.second }
-                    .take(SiteExceptionRules.MAX_PER_PROFILE)
-            }
-            .sortedWith(compareBy({ it.first }, { it.second }))
-            .toList()
-        saveArray(KEY_SITE_PRIVACY_OVERRIDES, values) { (profileId, host, overrides) ->
-            JSONObject()
-                .put("profileId", profileId)
-                .put("host", host)
-                .also { item ->
-                    overrides.cookieBannerRemovalDisabled?.let { disabled ->
-                        item.put("cookieBannerRemovalDisabledOverride", disabled)
-                    }
-                    overrides.forceVerticalScrolling?.let { enabled ->
-                        item.put("forceVerticalScrollingOverride", enabled)
-                    }
-                    overrides.forcePageZooming?.let { enabled ->
-                        item.put("forcePageZoomingOverride", enabled)
-                    }
-                    overrides.forceSafeArea?.let { enabled ->
-                        item.put("forceSafeAreaOverride", enabled)
-                    }
-                    overrides.thirdPartyLoginAllowed?.let { enabled ->
-                        item.put("thirdPartyLoginAllowedOverride", enabled)
-                    }
-                    overrides.captchaCompatibilityAllowed?.let { enabled ->
-                        item.put("captchaCompatibilityAllowedOverride", enabled)
-                    }
-                    overrides.strictProtection?.let { strict ->
-                        item.put("strictProtectionOverride", strict)
-                    }
-                    overrides.deAmpDisabled?.let { disabled ->
-                        item.put("deAmpDisabledOverride", disabled)
-                    }
-                    overrides.fingerprintingProtectionDisabled?.let { disabled ->
-                        item.put("fingerprintingProtectionDisabledOverride", disabled)
-                    }
+        synchronized(STORE_LOCK) {
+            val values = overridesByProfile.asSequence()
+                .flatMap { (profileId, overridesByHost) ->
+                    val safeProfileId = profileId.trim()
+                    if (safeProfileId.isEmpty()) return@flatMap emptySequence()
+                    overridesByHost.asSequence()
+                        .mapNotNull { (host, overrides) ->
+                            val safeHost = SiteExceptionRules.normalizedException(host)
+                                ?: return@mapNotNull null
+                            if (overrides.isDefault) null else Triple(safeProfileId, safeHost, overrides)
+                        }
+                        .distinctBy { it.second }
+                        .take(SiteExceptionRules.MAX_PER_PROFILE)
                 }
+                .sortedWith(compareBy({ it.first }, { it.second }))
+                .toList()
+            saveArray(KEY_SITE_PRIVACY_OVERRIDES, values) { (profileId, host, overrides) ->
+                JSONObject()
+                    .put("profileId", profileId)
+                    .put("host", host)
+                    .also { item ->
+                        overrides.cookieBannerRemovalDisabled?.let { disabled ->
+                            item.put("cookieBannerRemovalDisabledOverride", disabled)
+                        }
+                        overrides.forceVerticalScrolling?.let { enabled ->
+                            item.put("forceVerticalScrollingOverride", enabled)
+                        }
+                        overrides.forcePageZooming?.let { enabled ->
+                            item.put("forcePageZoomingOverride", enabled)
+                        }
+                        overrides.forceSafeArea?.let { enabled ->
+                            item.put("forceSafeAreaOverride", enabled)
+                        }
+                        overrides.thirdPartyLoginAllowed?.let { enabled ->
+                            item.put("thirdPartyLoginAllowedOverride", enabled)
+                        }
+                        overrides.captchaCompatibilityAllowed?.let { enabled ->
+                            item.put("captchaCompatibilityAllowedOverride", enabled)
+                        }
+                        overrides.strictProtection?.let { strict ->
+                            item.put("strictProtectionOverride", strict)
+                        }
+                        overrides.deAmpDisabled?.let { disabled ->
+                            item.put("deAmpDisabledOverride", disabled)
+                        }
+                        overrides.fingerprintingProtectionDisabled?.let { disabled ->
+                            item.put("fingerprintingProtectionDisabledOverride", disabled)
+                        }
+                    }
+            }
         }
     }
 
@@ -1379,7 +1392,9 @@ class BrowserSessionStore internal constructor(
     }
 
     internal companion object {
-        private val HISTORY_TRAIL_JOURNAL_LOCK = Any()
+        // Process-wide lock shared across all BrowserSessionStore instances (activities, workers)
+        // to serialize read-modify-write sequences and prevent cross-instance races.
+        private val STORE_LOCK = Any()
         const val PREFERENCES_NAME = "browser_session"
         const val KEY_TABS = "tabs"
         const val KEY_SELECTED_TAB = "selected_tab"
@@ -1400,7 +1415,6 @@ class BrowserSessionStore internal constructor(
         const val KEY_HISTORY_SESSION_ACTIVE = "history_session_active"
         const val KEY_PENDING_CANDY_TRAIL_REDACTIONS = "pending_candy_trail_redactions"
         const val KEY_FAVORITES_LEGACY_OWNER = "favorites_legacy_owner"
-        private val FAVORITES_COMMIT_LOCK = Any()
         const val KEY_INACTIVE_TAB_LIFETIME = "inactive_tab_lifetime"
         const val KEY_ARCHIVE_INACTIVE_TABS = "archive_inactive_tabs"
         const val KEY_PRIVATE_TABS_LOCK_ENABLED = "private_tabs_lock_enabled"

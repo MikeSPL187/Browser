@@ -3355,7 +3355,7 @@ private class GeckoViewBrowserSession(
         pageTranslation.close()
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) GeckoDomDiagnostics.unregisterSession(session)
         if (active) extensionController.setTabActive(session, false)
-        downloadTransfers.cancelOwner(session)
+        if (isPrivate) downloadTransfers.cancelOwner(session)
         extensionRuntime.detachChromeSession(session)
         extensionIdentity = null
         active = false
