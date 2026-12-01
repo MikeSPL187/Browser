@@ -14,6 +14,7 @@ data class ListenItem(
     val sourceUrl: String,
     val text: String,
     val isPrivate: Boolean,
+    val profileId: String? = null,
 )
 
 /** Where listening to a page from the menu stands before the voice takes over (V19c). */
@@ -44,6 +45,18 @@ object ListenRules {
 
     /** A private page's title stays out of a normal tab's bar. */
     fun showsTitle(item: ListenItem, selectedTabPrivate: Boolean): Boolean = !item.isPrivate || selectedTabPrivate
+
+    /** Stops listening when a private tab's session ends/locks or its profile becomes locked. */
+    fun shouldStopForLockedAccess(
+        item: ListenItem?,
+        lockedProfileIds: Set<String>,
+        privateTabsLocked: Boolean,
+        hasPrivateTabs: Boolean,
+    ): Boolean {
+        item ?: return false
+        if (item.isPrivate && (privateTabsLocked || !hasPrivateTabs)) return true
+        return item.profileId != null && item.profileId in lockedProfileIds
+    }
 
     /** The speeds the mini player's capsule steps through, from the usual one up and back to slower. */
     val SPEEDS = listOf(1f, 1.2f, 1.5f, 2f, 0.8f)
@@ -110,10 +123,15 @@ class ListenSession private constructor(private val context: Context) {
      * Listening to a page from the menu: the article is taken out of the page first. Returns the id
      * that [prepared] or [failed] answers with.
      */
-    fun prepare(title: String, sourceUrl: String, isPrivate: Boolean): Int {
+    fun prepare(
+        title: String,
+        sourceUrl: String,
+        isPrivate: Boolean,
+        profileId: String? = null,
+    ): Int {
         speech?.close()
         speech = null
-        item = ListenItem(title, sourceUrl, text = "", isPrivate = isPrivate)
+        item = ListenItem(title, sourceUrl, text = "", isPrivate = isPrivate, profileId = profileId)
         preparation = ListenPreparation.Preparing
         return ++preparationId
     }
@@ -168,10 +186,27 @@ class ListenSession private constructor(private val context: Context) {
 
     /** Stops listening and lets the voice go. */
     fun close() {
+        preparationId++
         speech?.close()
         speech = null
         item = null
         preparation = null
+    }
+
+    /** Stops listening if the active article belongs to a private tab. */
+    fun closeIfPrivate() {
+        if (item?.isPrivate == true) close()
+    }
+
+    /** Stops listening if the active article belongs to a locked profile or locked/closed private session. */
+    fun closeForLockedAccess(
+        lockedProfileIds: Set<String>,
+        privateTabsLocked: Boolean,
+        hasPrivateTabs: Boolean,
+    ) {
+        if (ListenRules.shouldStopForLockedAccess(item, lockedProfileIds, privateTabsLocked, hasPrivateTabs)) {
+            close()
+        }
     }
 
     /**

@@ -28,7 +28,11 @@ public abstract class CandyGeckoViewSafeAreaBridge extends GeckoView {
         GeckoSession session = getSession();
         GeckoDisplay display = session != null ? session.getDisplay() : null;
         if (display != null) {
-            display.safeAreaInsetsChanged(top, right, bottom, left);
+            try {
+                display.safeAreaInsetsChanged(top, right, bottom, left);
+            } catch (RuntimeException ignored) {
+                // Ignore transient detach/disposal races when GeckoView tears down its display.
+            }
         }
     }
 
@@ -37,10 +41,17 @@ public abstract class CandyGeckoViewSafeAreaBridge extends GeckoView {
      * does not invoke GeckoView's keyboard listener, which is registered on the Activity root.
      */
     protected final void dispatchCandyWindowInsets(WindowInsetsCompat insets) {
+        if (insets == null) {
+            return;
+        }
         GeckoSession session = getSession();
         GeckoDisplay display = session != null ? session.getDisplay() : null;
         if (display != null) {
-            display.windowInsetsChanged(insets);
+            try {
+                display.windowInsetsChanged(insets);
+            } catch (RuntimeException ignored) {
+                // Ignore transient detach/disposal races when GeckoView tears down its display.
+            }
         }
     }
 
@@ -54,8 +65,16 @@ public abstract class CandyGeckoViewSafeAreaBridge extends GeckoView {
         if (session == null) {
             return;
         }
-        GeckoBundle bundle = new GeckoBundle();
-        bundle.putBoolean("force", true);
-        session.getEventDispatcher().dispatch("GeckoView:ZoomToInput", bundle);
+        try {
+            org.mozilla.gecko.EventDispatcher dispatcher = session.getEventDispatcher();
+            if (dispatcher == null) {
+                return;
+            }
+            GeckoBundle bundle = new GeckoBundle();
+            bundle.putBoolean("force", true);
+            dispatcher.dispatch("GeckoView:ZoomToInput", bundle);
+        } catch (RuntimeException ignored) {
+            // Ignore transient close races on GeckoSession.
+        }
     }
 }

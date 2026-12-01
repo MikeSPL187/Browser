@@ -70,4 +70,18 @@ class ProfileSiteDomainsTest {
         assertFalse(domains.contains("home", isPrivate = false, url = "https://video.example/"))
         assertTrue(stored.isEmpty())
     }
+
+    @Test
+    fun keepProfilesSkipsSaveWhenUnchangedAndPreservesWhenProfilesUnreadable() {
+        domains.keepProfiles(setOf("home"), storedProfilesUnreadable = true)
+        assertEquals(setOf("home", "gone"), stored.keys)
+        assertEquals(0, saves)
+
+        domains.keepProfiles(setOf("home", "gone"))
+        assertEquals(0, saves)
+
+        domains.keepProfiles(setOf("home"))
+        assertEquals(setOf("home"), stored.keys)
+        assertEquals(1, saves)
+    }
 }

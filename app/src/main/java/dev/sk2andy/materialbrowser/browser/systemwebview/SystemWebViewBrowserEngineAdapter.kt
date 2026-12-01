@@ -161,7 +161,12 @@ internal class SystemWebViewBrowserEngineFactory(
     private val context: Context,
 ) : AndroidBrowserEngineFactory {
     override val kind = AndroidBrowserEngineKind.SystemWebView
-    override val capabilities = AndroidBrowserEngineCapabilities.SystemWebView
+    override val capabilities = AndroidBrowserEngineRules.capabilities(
+        kind = AndroidBrowserEngineKind.SystemWebView,
+        systemWebViewToppingsSupported = WebViewFeature.isFeatureSupported(
+            WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD,
+        ),
+    )
     override val runtimeVersionName: String?
         get() = WebView.getCurrentWebViewPackage()?.versionName
 
