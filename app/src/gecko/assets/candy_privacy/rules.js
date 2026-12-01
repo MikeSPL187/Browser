@@ -26,27 +26,54 @@
   const SENSITIVE_HOSTS = ["accounts.google.*", "mail.google.*", "maps.google.*"];
   const SIMPLE_SELECTOR = /^([.#])([A-Za-z_][A-Za-z0-9_-]*)$/;
   const GENERIC_POLICY_CACHE_SIZE = 128;
+  const REGISTRABLE_DOMAIN_CACHE_SIZE = 1024;
   const MAX_GENERIC_NAMES = 2048;
   const MAX_GENERIC_COMPLEX = 1024;
   // Shared by every cosmetic rule without host exclusions: one frozen array, not 40 000 empty ones.
   const NO_HOSTS = Object.freeze([]);
+  const UTF8_DECODER = typeof TextDecoder === "function" ?
+    new TextDecoder("utf-8", { fatal: true }) : null;
+  const registrableDomainCache = new Map();
 
-  function lines(text) {
-    return text.split(/\r?\n/).map((line) => line.trim())
-      .filter((line) => line && !line.startsWith("#"));
+  function forEachLineAndComment(text, callback) {
+    const length = text.length;
+    let start = 0;
+    while (start < length) {
+      let end = text.indexOf("\n", start);
+      if (end < 0) end = length;
+      let lineStart = start;
+      let lineEnd = end;
+      while (lineStart < lineEnd && text.charCodeAt(lineStart) <= 32) lineStart++;
+      while (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) <= 32) lineEnd--;
+      if (lineEnd > lineStart) {
+        let line = text.slice(lineStart, lineEnd);
+        if (line.charCodeAt(0) > 127 || line.charCodeAt(line.length - 1) > 127) {
+          line = line.trim();
+        }
+        if (line) callback(line, line.charCodeAt(0) === 35);
+      }
+      start = end + 1;
+    }
+  }
+
+  function forEachLine(text, callback) {
+    forEachLineAndComment(text, (line, isComment) => {
+      if (!isComment) callback(line);
+    });
   }
 
   function decode(value) {
+    if (!UTF8_DECODER) throw new Error("TextDecoder unavailable");
     const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
-    return new TextDecoder("utf-8", { fatal: true }).decode(
-      Uint8Array.from(binary, (character) => character.charCodeAt(0)),
-    );
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return UTF8_DECODER.decode(bytes);
   }
 
-  function declaredCount(text, prefix) {
-    const line = text.split(/\r?\n/).map((value) => value.trim())
-      .find((value) => value.startsWith(prefix));
-    const count = line ? Number(line.slice(prefix.length).trim()) : NaN;
+  function parseCountValue(line, prefix) {
+    const count = Number(line.slice(prefix.length).trim());
     if (!Number.isSafeInteger(count) || count < 0) throw new Error(`Missing ${prefix}`);
     return count;
   }
@@ -73,7 +100,8 @@
 
   // A list of domains, one per line (financial_sites.txt): whether a host is one of them or under one.
   function parseSiteList(text) {
-    const sites = new Set(lines(text).map((line) => line.toLowerCase()));
+    const sites = new Set();
+    forEachLine(text, (line) => sites.add(line.toLowerCase()));
     return function listed(host) {
       if (typeof host !== "string" || !host) return false;
       for (let candidate = host; ; candidate = candidate.slice(candidate.indexOf(".") + 1)) {
@@ -88,13 +116,29 @@
   }
 
   function registrableDomain(host) {
+    if (typeof host !== "string" || !host) return null;
+    const cached = registrableDomainCache.get(host);
+    if (cached !== undefined) {
+      registrableDomainCache.delete(host);
+      registrableDomainCache.set(host, cached);
+      return cached;
+    }
     const labels = host.split(".");
-    if (labels.length < 2) return null;
-    const lastTwo = labels.slice(-2).join(".");
-    const suffixLength = labels.length >= 4 && isUsK12Suffix(labels.slice(-3)) ? 3 :
-      MULTI_LABEL_SUFFIXES.has(lastTwo) ||
-        (labels[labels.length - 1].length === 2 && COMMON_SECOND_LEVEL.has(labels[labels.length - 2])) ? 2 : 1;
-    return labels.length > suffixLength ? labels.slice(-(suffixLength + 1)).join(".") : null;
+    let result = null;
+    if (labels.length >= 2) {
+      const lastTwo = labels.slice(-2).join(".");
+      const suffixLength = labels.length >= 4 && isUsK12Suffix(labels.slice(-3)) ? 3 :
+        MULTI_LABEL_SUFFIXES.has(lastTwo) ||
+          (labels[labels.length - 1].length === 2 && COMMON_SECOND_LEVEL.has(labels[labels.length - 2])) ? 2 : 1;
+      result = labels.length > suffixLength ? labels.slice(-(suffixLength + 1)).join(".") : null;
+    }
+    if (host.length <= 256) {
+      if (registrableDomainCache.size >= REGISTRABLE_DOMAIN_CACHE_SIZE) {
+        registrableDomainCache.delete(registrableDomainCache.keys().next().value);
+      }
+      registrableDomainCache.set(host, result);
+    }
+    return result;
   }
 
   function urlPatternMatches(value, pattern) {
@@ -140,30 +184,56 @@
 
   function parseAdvanced(text) {
     if (!text.startsWith("candy-advanced-filter:2")) throw new Error("Invalid advanced header");
-    const rows = lines(text).slice(1);
-    if (rows.length !== declaredCount(text, "# Rules:")) throw new Error("Advanced count mismatch");
-    return rows.map((row) => {
-      const fields = row.split("\t");
+    let expectedCount = null;
+    let sawHeader = false;
+    let rowCount = 0;
+    const rules = [];
+    forEachLineAndComment(text, (line, isComment) => {
+      if (isComment) {
+        if (expectedCount === null && line.startsWith("# Rules:")) {
+          expectedCount = parseCountValue(line, "# Rules:");
+        }
+        return;
+      }
+      if (!sawHeader) {
+        sawHeader = true;
+        return;
+      }
+      rowCount++;
+      const fields = line.split("\t");
       if (fields.length !== 8) throw new Error("Invalid advanced rule");
-      return {
+      if (fields[1] !== "N") return;
+      rules.push({
         action: fields[0], scope: fields[1], target: fields[2] === "*" ? null : fields[2],
         pattern: decode(fields[3]), pages: fields[4] === "-" ? [] : fields[4].split(","),
         excluded: fields[5] === "-" ? [] : fields[5].split(","), party: fields[6],
-      };
-    }).filter((rule) => rule.scope === "N");
+      });
+    });
+    if (expectedCount === null) throw new Error("Missing # Rules:");
+    if (rowCount !== expectedCount) throw new Error("Advanced count mismatch");
+    return rules;
   }
 
   // uAssets `$popup` rules marked "W": on these pages window.open opens nothing (System WebView's
   // CandyWindowOpenDefuserScript).
   function parseWindowOpenDefusers(text) {
     if (!text.startsWith("candy-advanced-filter:2")) throw new Error("Invalid advanced header");
-    return lines(text).slice(1).map((row) => row.split("\t"))
-      .filter((fields) => fields.length === 8 && fields[0] === "B" && fields[1] === "P" && fields[7] === "W")
-      .map((fields) => ({
-        pages: fields[4] === "-" ? [] : fields[4].split(","),
-        excluded: fields[5] === "-" ? [] : fields[5].split(","),
-      }))
-      .filter((rule) => rule.pages.length);
+    let sawHeader = false;
+    const defusers = [];
+    forEachLine(text, (line) => {
+      if (!sawHeader) {
+        sawHeader = true;
+        return;
+      }
+      const fields = line.split("\t");
+      if (fields.length === 8 && fields[0] === "B" && fields[1] === "P" && fields[7] === "W" && fields[4] !== "-") {
+        defusers.push({
+          pages: fields[4].split(","),
+          excluded: fields[5] === "-" ? [] : fields[5].split(","),
+        });
+      }
+    });
+    return defusers;
   }
 
   function defusesWindowOpen(defusers, pageHost) {
@@ -172,10 +242,19 @@
       !rule.excluded.some((pattern) => hostPatternMatches(pageHost, pattern)));
   }
 
-  function advancedDecision(rules, rawUrl, pageHost) {
-    let target;
-    try { target = new URL(rawUrl); } catch (_) { return null; }
-    const targetHost = target.hostname.toLowerCase().replace(/\.$/, "");
+  function advancedDecision(rules, rawUrl, pageHost, parsedUrl = null) {
+    let targetHost;
+    let pathnameSearch;
+    const preParsed = parsedUrl || (rawUrl && typeof rawUrl === "object" ? rawUrl : null);
+    if (preParsed && typeof preParsed.host === "string" && typeof preParsed.pathnameSearch === "string") {
+      targetHost = preParsed.host.toLowerCase().replace(/\.$/, "");
+      pathnameSearch = preParsed.pathnameSearch;
+    } else {
+      let target;
+      try { target = new URL(rawUrl); } catch (_) { return null; }
+      targetHost = target.hostname.toLowerCase().replace(/\.$/, "");
+      pathnameSearch = target.pathname + target.search;
+    }
     const targetParty = registrableDomain(targetHost);
     const pageParty = pageHost ? registrableDomain(pageHost) : null;
     const thirdParty = pageHost ? targetParty !== pageParty : null;
@@ -187,7 +266,7 @@
       if (rule.party !== "*" && thirdParty === null) continue;
       if (rule.party === "1" && thirdParty) continue;
       if (rule.party === "3" && !thirdParty) continue;
-      if (!urlPatternMatches(target.pathname + target.search, rule.pattern)) continue;
+      if (!urlPatternMatches(pathnameSearch, rule.pattern)) continue;
       if (rule.action === "A") return "A";
       blocked = true;
     }
@@ -196,22 +275,53 @@
 
   function parseCosmetic(text, expectedHeader) {
     if (!text.startsWith(expectedHeader)) throw new Error("Invalid cosmetic header");
-    const rows = lines(text).slice(1);
-    const rules = rows.map((row) => {
-      const fields = row.split("\t");
-      if (fields.length !== 4) throw new Error("Invalid cosmetic rule");
-      return {
-        action: fields[0], host: fields[1],
-        excluded: fields[2] === "-" ? NO_HOSTS : fields[2].split(","),
-        selector: fields[3] === "-" ? "" : decode(fields[3]),
-      };
+    let expectedHide = null;
+    let expectedAllow = null;
+    let expectedDisabled = null;
+    let sawHeader = false;
+    let hideCount = 0;
+    let allowCount = 0;
+    let disabledCount = 0;
+    const rules = [];
+    forEachLineAndComment(text, (line, isComment) => {
+      if (isComment) {
+        if (expectedHide === null && line.startsWith("# Hide rules:")) {
+          expectedHide = parseCountValue(line, "# Hide rules:");
+        } else if (expectedAllow === null && line.startsWith("# Exception rules:")) {
+          expectedAllow = parseCountValue(line, "# Exception rules:");
+        } else if (expectedDisabled === null && line.startsWith("# Generic hide exceptions:")) {
+          expectedDisabled = parseCountValue(line, "# Generic hide exceptions:");
+        }
+        return;
+      }
+      if (!sawHeader) {
+        sawHeader = true;
+        return;
+      }
+      const firstTab = line.indexOf("\t");
+      const secondTab = firstTab < 0 ? -1 : line.indexOf("\t", firstTab + 1);
+      const thirdTab = secondTab < 0 ? -1 : line.indexOf("\t", secondTab + 1);
+      if (firstTab < 0 || secondTab < 0 || thirdTab < 0 || line.indexOf("\t", thirdTab + 1) >= 0) {
+        throw new Error("Invalid cosmetic rule");
+      }
+      const action = line.slice(0, firstTab);
+      const host = line.slice(firstTab + 1, secondTab);
+      const excludedRaw = line.slice(secondTab + 1, thirdTab);
+      const selectorRaw = line.slice(thirdTab + 1);
+      if (action === "H") hideCount++;
+      else if (action === "A") allowCount++;
+      else if (action === "D") disabledCount++;
+      rules.push({
+        action,
+        host,
+        excluded: excludedRaw === "-" ? NO_HOSTS : excludedRaw.split(","),
+        selector: selectorRaw === "-" ? "" : decode(selectorRaw),
+      });
     });
-    const hideCount = rules.filter((rule) => rule.action === "H").length;
-    const allowCount = rules.filter((rule) => rule.action === "A").length;
-    const disabledCount = rules.filter((rule) => rule.action === "D").length;
-    if (hideCount !== declaredCount(text, "# Hide rules:") ||
-        allowCount !== declaredCount(text, "# Exception rules:") ||
-        disabledCount !== declaredCount(text, "# Generic hide exceptions:")) {
+    if (expectedHide === null) throw new Error("Missing # Hide rules:");
+    if (expectedAllow === null) throw new Error("Missing # Exception rules:");
+    if (expectedDisabled === null) throw new Error("Missing # Generic hide exceptions:");
+    if (hideCount !== expectedHide || allowCount !== expectedAllow || disabledCount !== expectedDisabled) {
       throw new Error("Cosmetic count mismatch");
     }
     return rules;
@@ -219,27 +329,58 @@
 
   function parseProcedural(text) {
     if (!text.startsWith("candy-procedural-cosmetic:1")) throw new Error("Invalid procedural header");
-    const rows = lines(text).slice(1);
-    if (rows.length !== declaredCount(text, "# Rules:")) throw new Error("Procedural count mismatch");
-    return rows.map((row) => {
-      const fields = row.split("\t");
-      if (fields.length !== 5) throw new Error("Invalid procedural rule");
-      return {
-        action: fields[0], host: fields[1], selector: decode(fields[2]),
-        text: fields[3] === "-" ? "" : decode(fields[3]), ignoreCase: fields[4] === "i",
-      };
+    let expectedCount = null;
+    let sawHeader = false;
+    const rules = [];
+    forEachLineAndComment(text, (line, isComment) => {
+      if (isComment) {
+        if (expectedCount === null && line.startsWith("# Rules:")) {
+          expectedCount = parseCountValue(line, "# Rules:");
+        }
+        return;
+      }
+      if (!sawHeader) {
+        sawHeader = true;
+        return;
+      }
+      const firstTab = line.indexOf("\t");
+      const secondTab = firstTab < 0 ? -1 : line.indexOf("\t", firstTab + 1);
+      const thirdTab = secondTab < 0 ? -1 : line.indexOf("\t", secondTab + 1);
+      const fourthTab = thirdTab < 0 ? -1 : line.indexOf("\t", thirdTab + 1);
+      if (firstTab < 0 || secondTab < 0 || thirdTab < 0 || fourthTab < 0 ||
+          line.indexOf("\t", fourthTab + 1) >= 0) {
+        throw new Error("Invalid procedural rule");
+      }
+      const textRaw = line.slice(thirdTab + 1, fourthTab);
+      rules.push({
+        action: line.slice(0, firstTab),
+        host: line.slice(firstTab + 1, secondTab),
+        selector: decode(line.slice(secondTab + 1, thirdTab)),
+        text: textRaw === "-" ? "" : decode(textRaw),
+        ignoreCase: line.slice(fourthTab + 1) === "i",
+      });
     });
+    if (expectedCount === null) throw new Error("Missing # Rules:");
+    if (rules.length !== expectedCount) throw new Error("Procedural count mismatch");
+    return rules;
   }
 
   function parseCandyDefaults(text) {
     if (!text.startsWith("candy-rules:1")) throw new Error("Invalid Candy defaults header");
-    return lines(text).slice(1).map((row) => {
-      const fields = row.split("\t");
+    let sawHeader = false;
+    const rules = [];
+    forEachLine(text, (line) => {
+      if (!sawHeader) {
+        sawHeader = true;
+        return;
+      }
+      const fields = line.split("\t");
       if (fields.length !== 9 || fields[0] !== "rule" || fields[1] !== "css") {
         throw new Error("Invalid Candy default rule");
       }
-      return { host: fields[3], selector: decode(fields[4]), group: fields[7] };
+      rules.push({ host: fields[3], selector: decode(fields[4]), group: fields[7] });
     });
+    return rules;
   }
 
   // Strings stored as one joined string and their offsets: no string object per entry. `find`

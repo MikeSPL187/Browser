@@ -330,7 +330,7 @@ test('background gap relay contains only static type and current revision', () =
     '../app/src/gecko/assets/candy_privacy/background.js', import.meta.url,
   ), 'utf8');
   const helper = source.split('function publishPerformanceDiagnosticsGap(message) {')[1]
-    .split('function scheduleContentPolicy')[0];
+    .split('function publishInlineVideoState')[0];
   const policy = { revision: 7, performanceDiagnosticsEnabled: false };
   const policies = new Map([['session', policy]]);
   const messages = [];

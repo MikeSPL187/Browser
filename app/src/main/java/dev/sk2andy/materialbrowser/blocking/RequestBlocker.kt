@@ -163,15 +163,14 @@ internal class RequestBlocker(
 
 internal class SortedHostIndex private constructor(
     private val bytes: ByteArray,
-    private val starts: IntArray,
-    private val ends: IntArray,
+    private val offsets: IntArray,
 ) {
     val size: Int
-        get() = starts.size
+        get() = if (offsets.isEmpty()) 0 else offsets.size - 1
 
     operator fun contains(host: String): Boolean {
         var low = 0
-        var high = starts.lastIndex
+        var high = size - 1
         while (low <= high) {
             val middle = (low + high).ushr(1)
             val comparison = compare(host, middle)
@@ -185,8 +184,8 @@ internal class SortedHostIndex private constructor(
     }
 
     private fun compare(host: String, index: Int): Int {
-        val start = starts[index]
-        val length = ends[index] - start
+        val start = offsets[index]
+        val length = offsets[index + 1] - start
         val commonLength = minOf(host.length, length)
         for (offset in 0 until commonLength) {
             val difference = host[offset].code - bytes[start + offset].toUByte().toInt()
@@ -196,30 +195,34 @@ internal class SortedHostIndex private constructor(
     }
 
     companion object {
-        val Empty = SortedHostIndex(ByteArray(0), IntArray(0), IntArray(0))
+        val Empty = SortedHostIndex(ByteArray(0), IntArray(0))
 
         fun from(bytes: ByteArray): SortedHostIndex {
             var count = 0
-            forEachRuleLine(bytes) { _, _ -> count++ }
-            if (count == 0) return Empty
-            val starts = IntArray(count)
-            val ends = IntArray(count)
-            var index = 0
+            var totalBytes = 0
+            var prevStart = -1
+            var prevEnd = -1
             forEachRuleLine(bytes) { start, end ->
                 require(
-                    index == 0 || compareLines(
-                        bytes,
-                        starts[index - 1],
-                        ends[index - 1],
-                        start,
-                        end,
-                    ) < 0,
+                    prevStart < 0 || compareLines(bytes, prevStart, prevEnd, start, end) < 0,
                 ) { "Host index must be strictly sorted" }
-                starts[index] = start
-                ends[index] = end
-                index++
+                prevStart = start
+                prevEnd = end
+                count++
+                totalBytes += end - start
             }
-            return SortedHostIndex(bytes, starts, ends)
+            if (count == 0) return Empty
+            val packedBytes = ByteArray(totalBytes)
+            val offsets = IntArray(count + 1)
+            var index = 0
+            var writePos = 0
+            forEachRuleLine(bytes) { start, end ->
+                val length = end - start
+                System.arraycopy(bytes, start, packedBytes, writePos, length)
+                writePos += length
+                offsets[++index] = writePos
+            }
+            return SortedHostIndex(packedBytes, offsets)
         }
 
         private fun compareLines(
