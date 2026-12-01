@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -48,13 +49,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -84,6 +87,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.launch
 
@@ -530,14 +534,37 @@ private fun PinnedTile(
         ) {
             val icon = site.icon
             if (icon != null) {
-                // The site's own colors behind it, without anyone choosing them.
-                Image(
-                    icon,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().blur(V5Sizes.pinnedBlur),
-                )
-                Box(Modifier.matchParentSize().background(colors.surface.copy(alpha = PINNED_VEIL_ALPHA)))
+                val opaque = rememberV5OpaqueMaterials()
+                val blurred: ImageBitmap? = remember(icon, opaque) {
+                    if (!V5NewTabRules.showsPinnedBlur(hasIcon = true, opaque = opaque)) {
+                        null
+                    } else {
+                        val source = icon.asAndroidBitmap()
+                        if (!source.isRecycled && source.width > 0 && source.height > 0) {
+                            val (width, height) = V5NewTabRules.pinnedBlurredSize(source.width, source.height)
+                            if (width > 0 && height > 0) {
+                                Bitmap.createScaledBitmap(source, width, height, true).asImageBitmap()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+                if (blurred != null) {
+                    // The site's own colors behind it, without anyone choosing them.
+                    Image(
+                        bitmap = blurred,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    Box(Modifier.matchParentSize().background(colors.surface.copy(alpha = PINNED_VEIL_ALPHA)))
+                } else {
+                    Box(Modifier.matchParentSize().background(colors.surface))
+                }
                 Image(
                     icon,
                     contentDescription = null,

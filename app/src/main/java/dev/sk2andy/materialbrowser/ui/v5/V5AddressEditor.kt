@@ -555,12 +555,14 @@ private fun SuggestionRow(
     val shape = if (best) {
         V5Theme.shapes.m
     } else {
-        SmoothCornerShape(
-            topStart = if (first) radius else 0.dp,
-            topEnd = if (first) radius else 0.dp,
-            bottomEnd = if (last) radius else 0.dp,
-            bottomStart = if (last) radius else 0.dp,
-        )
+        remember(first, last, radius) {
+            SmoothCornerShape(
+                topStart = if (first) radius else 0.dp,
+                topEnd = if (first) radius else 0.dp,
+                bottomEnd = if (last) radius else 0.dp,
+                bottomStart = if (last) radius else 0.dp,
+            )
+        }
     }
     val container = if (highlighted) colors.fill else colors.surface
     val separator = colors.separator

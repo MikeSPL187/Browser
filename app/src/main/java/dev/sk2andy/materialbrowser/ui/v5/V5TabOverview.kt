@@ -92,6 +92,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -679,10 +680,11 @@ private fun Toolbar(
     onProfileStep: ((Int) -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
+    val opaque = rememberV5OpaqueMaterials()
     Row(
         Modifier
             .fillMaxWidth()
-            .background(V5Materials.regular.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = false))
+            .background(V5Materials.regular.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = opaque))
             // A sideways swipe on the bar pages through the profiles; on the grid it closes a card.
             .v5ProfileSwipe(dots, onProfileStep)
             .navigationBarsPadding()
