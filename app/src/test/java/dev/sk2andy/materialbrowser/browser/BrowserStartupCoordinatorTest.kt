@@ -213,7 +213,7 @@ class BrowserStartupCoordinatorTest {
         coordinator.seedInitialEnginePolicies(
             blockThirdPartyCookies = true,
             webRtcProtectionMode = WebRtcProtectionMode.Default,
-            dnsOverHttpsSettings = DnsOverHttpsSettings(DnsOverHttpsProvider.Off),
+            dnsOverHttpsSettings = DnsOverHttpsSettings(DnsOverHttpsProvider.System),
             httpsOnlyMode = HttpsOnlyMode.Always,
             globalPrivacyControlEnabled = true,
             fingerprintingExceptions = setOf("initial.example"),
@@ -224,7 +224,7 @@ class BrowserStartupCoordinatorTest {
 
         // Mutate several policies before first frame / engine creation:
         coordinator.updateBlockThirdPartyCookies(false)
-        coordinator.updateWebRtcProtectionMode(WebRtcProtectionMode.Disabled)
+        coordinator.updateWebRtcProtectionMode(WebRtcProtectionMode.Block)
         val updatedDoh = DnsOverHttpsSettings(DnsOverHttpsProvider.Quad9)
         coordinator.updateDnsOverHttpsSettings(updatedDoh)
         coordinator.updateHttpsOnlyMode(HttpsOnlyMode.PrivateTabs)
@@ -240,7 +240,7 @@ class BrowserStartupCoordinatorTest {
 
         assertTrue(coordinator.isEngineAttached)
         assertEquals(false, target.blockThirdPartyCookies)
-        assertEquals(WebRtcProtectionMode.Disabled, target.webRtcProtectionMode)
+        assertEquals(WebRtcProtectionMode.Block, target.webRtcProtectionMode)
         assertEquals(updatedDoh, target.dnsOverHttpsSettings)
         assertEquals(HttpsOnlyMode.PrivateTabs, target.httpsOnlyMode)
         assertEquals(false, target.globalPrivacyControlEnabled)
@@ -363,6 +363,7 @@ class BrowserStartupCoordinatorTest {
         assertFalse(coordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending = false))
 
         main.drainAll()
+        assertTrue(liveSnoozed.isEmpty())
         assertTrue(coordinator.shouldRunResumeSnoozeMaintenance(deferredStalePrunePending))
         assertFalse(coordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending = true))
     }

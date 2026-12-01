@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.gecko
 
+import dev.sk2andy.materialbrowser.browser.engine.CandyPrivacyHostContract
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParseResult
@@ -94,6 +95,7 @@ class GeckoLazyHostStartupTest {
             initializationBarrier = null,
         )
 
+        assertEquals(GeckoToppingHostState.Ready, toppingHost.state)
         assertEquals(0, toppingEdge.ensureBuiltInCalls)
         assertEquals(1, privacyEdge.ensureBuiltInCalls)
         assertEquals(
