@@ -1,0 +1,40 @@
+Cold start (am start -W, 5 runs): average 3484 ms, min 3410 ms, max 3641 ms
+Startup timeline (median of 5 runs, ms since process start):
+  ProviderCreated: 370
+  ActivityCreateStart: 542
+  ActivityCreateEnd: 995
+  ActivityResumed: 1070
+  FirstFrame: 2121
+  BrowserScreenComposeStart: 1448
+  Composed.AddressChrome: 1911
+  Composed.FirefoxExtensionChrome: 1911
+  Composed.ModalSurfaces: 5005
+  Composed.SettingsOverlay: 5005
+  Composed.TabOverview: 5005
+  Composed.TransientOverlays: 5005
+  Composed.Viewport: 1911
+  ContentComposeStart: 1320
+Durations (median, ms):
+  Compose.AddressChrome (main): 107
+  Compose.FirefoxExtensionChrome (main): 3
+  Compose.ModalSurfaces (main): 23
+  Compose.SettingsOverlay (main): 11
+  Compose.TabOverview (main): 12
+  Compose.TransientOverlays (main): 2
+  Compose.Viewport (main): 174
+  ControllerCreate (main): 238
+  GeckoRuntimeCreate (main): 44
+  LoadFavorites (main): 0
+  LoadFilterRules (main): 0
+  LoadHistory (main): 6
+  LoadProfiles (main): 1
+  LoadSnoozedTabs (main): 0
+  LoadTabs (main): 12
+  RestoreEssentials (main): 1
+  RestoreProtectionReport (main): 4
+  TrailRedactions (main): 0
+Slowest main-thread messages in the first 15 s (worst run, ms, top 8):
+  3445: Handler (android.view.Choreographer$FrameHandler)  android.view.Choreographer$FrameDisplayEventReceiver: 0
+  659: Handler (android.app.ActivityThread$H)  null: 159
+  71: Handler (android.os.Handler)  androidx.compose.ui.platform.AndroidUiDispatcher$dispatchCallback$1: 0
+  56: Handler (android.os.Handler)  org.mozilla.gecko.EventDispatcher$2: 0
