@@ -47,6 +47,7 @@ import dev.sk2andy.materialbrowser.blocking.CandyDecisionAction
 import dev.sk2andy.materialbrowser.blocking.CandyMatcherSnapshot
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineCapabilities
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingScript
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptRequest
@@ -163,9 +164,7 @@ internal class SystemWebViewBrowserEngineFactory(
     override val kind = AndroidBrowserEngineKind.SystemWebView
     override val capabilities = AndroidBrowserEngineRules.capabilities(
         kind = AndroidBrowserEngineKind.SystemWebView,
-        systemWebViewToppingsSupported = WebViewFeature.isFeatureSupported(
-            WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD,
-        ),
+        systemWebViewToppingsSupported = isToppingsSupported(),
     )
     override val runtimeVersionName: String?
         get() = WebView.getCurrentWebViewPackage()?.versionName
@@ -335,6 +334,9 @@ internal class SystemWebViewBrowserEngineFactory(
 
         fun supportsMultiProfile(): Boolean =
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+        fun isToppingsSupported(): Boolean =
+            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
 
         private fun cleanupStalePrivateProfiles() {
             if (!supportsMultiProfile()) return

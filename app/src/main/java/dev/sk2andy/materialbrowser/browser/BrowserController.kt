@@ -36,7 +36,6 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
-import androidx.webkit.WebViewFeature
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.blocking.BlockerSettings
@@ -329,7 +328,7 @@ class BrowserController(
     internal val browserEngineCapabilities = AndroidBrowserEngineRules.capabilities(
         kind = browserEngineKind,
         systemWebViewToppingsSupported = browserEngineKind != AndroidBrowserEngineKind.SystemWebView ||
-            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD),
+            SystemWebViewBrowserEngineFactory.isToppingsSupported(),
     )
 
     val usesGeckoEngine: Boolean
