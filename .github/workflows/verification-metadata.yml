@@ -1,0 +1,145 @@
+# Refreshes gradle/verification-metadata.xml on a target branch or pull request from an empty
+# GRADLE_USER_HOME so parent POMs, .module files, and artifact checksums are always recorded for
+# clean CI runners. Use clean=true to prune stale component versions and recalculate from scratch.
+
+name: Refresh verification metadata
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Target branch to refresh (optional when pr_number is set; defaults to current ref)
+        required: false
+        default: ""
+        type: string
+      pr_number:
+        description: Pull request number whose head branch should be refreshed
+        required: false
+        default: ""
+        type: string
+      clean:
+        description: Reset <components> and recalculate every sha256 from scratch
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-metadata-${{ inputs.pr_number || inputs.branch || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  refresh:
+    name: Refresh verification-metadata.xml
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+
+    steps:
+      - name: Resolve target branch
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+          INPUT_BRANCH: ${{ inputs.branch }}
+          INPUT_PR: ${{ inputs.pr_number }}
+          DEFAULT_REF: ${{ github.ref_name }}
+        run: |
+          branch="$INPUT_BRANCH"
+          if [ -n "$INPUT_PR" ]; then
+            pr_json="$(gh pr view "$INPUT_PR" --repo "$GITHUB_REPOSITORY" \
+              --json headRefName,isCrossRepository)"
+            is_fork="$(jq -r '.isCrossRepository' <<< "$pr_json")"
+            if [ "$is_fork" = "true" ]; then
+              echo "::error::Pull request #${INPUT_PR} comes from a fork and cannot be pushed to."
+              exit 1
+            fi
+            branch="$(jq -r '.headRefName' <<< "$pr_json")"
+          fi
+          if [ -z "$branch" ]; then
+            branch="$DEFAULT_REF"
+          fi
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out target branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.branch }}
+          token: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+
+      # Do not enable cache: gradle here: a warm cache hides parent POMs and .module files.
+      - name: Set up JDK 17
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK platform
+        run: |
+          sdkmanager "$(sed -nE 's/^  ANDROID_PLATFORM: "(.*)"$/\1/p' .github/workflows/build.yml)"
+
+      - name: Refresh verification metadata
+        env:
+          CLEAN: ${{ inputs.clean }}
+        run: |
+          export GRADLE_USER_HOME="$RUNNER_TEMP/gradle-verification-home"
+          rm -rf "$GRADLE_USER_HOME"
+          mkdir -p "$GRADLE_USER_HOME"
+
+          # Reset here as well as supporting --clean in the script, so older PR branches
+          # (e.g. Dependabot branches predating --clean) still work with clean=true.
+          if [ "$CLEAN" = "true" ]; then
+            python3 -c '
+          from pathlib import Path
+          Path("gradle/verification-metadata.xml").write_text(
+              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+              "<verification-metadata xmlns=\"https://schema.gradle.org/dependency-verification\" "
+              "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
+              "xsi:schemaLocation=\"https://schema.gradle.org/dependency-verification "
+              "https://schema.gradle.org/dependency-verification/dependency-verification-1.4.xsd\">\n"
+              "   <configuration>\n"
+              "      <verify-metadata>true</verify-metadata>\n"
+              "      <verify-signatures>false</verify-signatures>\n"
+              "   </configuration>\n"
+              "   <components/>\n"
+              "</verification-metadata>\n",
+              encoding="utf-8",
+          )
+          '
+          fi
+
+          bash scripts/ci/refresh_verification_metadata.sh
+
+      - name: Commit and push updated metadata
+        env:
+          GH_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+          HAS_PR_BOT_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN != '' }}
+          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          if [ -z "$(git status --porcelain -- gradle/verification-metadata.xml)" ]; then
+            echo "::notice::gradle/verification-metadata.xml is already up to date on ${TARGET_BRANCH}."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradle/verification-metadata.xml
+          git commit -m "build: refresh Gradle verification metadata"
+          git push origin "HEAD:${TARGET_BRANCH}"
+
+          if [ "${HAS_PR_BOT_TOKEN}" != "true" ]; then
+            gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$TARGET_BRANCH"
+          fi
