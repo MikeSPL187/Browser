@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.integration
 
+import dev.sk2andy.materialbrowser.data.HistoryClearRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -9,7 +10,10 @@ class HistoryActivityContractTest {
     fun `null intent yields no snapshot id, navigation request, or clear requests`() {
         assertNull(HistoryActivityContract.readLaterSnapshotIdFrom(null))
         assertNull(HistoryActivityContract.navigationRequestFrom(null))
-        assertEquals(emptyList<Any>(), HistoryActivityContract.clearRequestsFrom(null as android.content.Intent?))
+        assertEquals(
+            emptyList<HistoryClearRequest>(),
+            HistoryActivityContract.clearRequestsFrom(null as android.content.Intent?),
+        )
     }
 
     @Test

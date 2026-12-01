@@ -54,6 +54,7 @@ class BrowserSessionStoreLockTest {
                                             FavoriteEntry(
                                                 url = "https://fav-$worker-$step.example/",
                                                 title = "Fav",
+                                                addedAt = step.toLong(),
                                             ),
                                         ),
                                     ),
