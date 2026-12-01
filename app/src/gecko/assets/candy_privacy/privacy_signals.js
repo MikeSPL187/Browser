@@ -45,15 +45,16 @@
     return headers;
   }
 
+  const installedDocumentSignalRevisions = typeof WeakMap === "function" ? new WeakMap() : null;
+
   function installDocumentSignals(target, policy) {
     const targetNavigator = target?.navigator;
     if (!targetNavigator) return false;
     const revision = Number.isSafeInteger(policy?.privacySignalRevision) &&
       policy.privacySignalRevision >= 0 ? policy.privacySignalRevision : 0;
-    const revisionKey = "__candyPrivacySignalRevision";
     try {
-      const descriptor = Object.getOwnPropertyDescriptor(targetNavigator, revisionKey);
-      if (Number.isSafeInteger(descriptor?.value) && descriptor.value > revision) return false;
+      const installedRevision = installedDocumentSignalRevisions?.get(targetNavigator);
+      if (Number.isSafeInteger(installedRevision) && installedRevision > revision) return false;
     } catch (_) { }
     const defineSignal = (name, value) => {
       try {
@@ -68,12 +69,7 @@
     defineSignal("doNotTrack", policy?.doNotTrackEnabled === true ? "1" : null);
     defineSignal("globalPrivacyControl", policy?.globalPrivacyControlEnabled === true);
     try {
-      Object.defineProperty(targetNavigator, revisionKey, {
-        configurable: true,
-        enumerable: false,
-        value: revision,
-        writable: false,
-      });
+      installedDocumentSignalRevisions?.set(targetNavigator, revision);
     } catch (_) { }
     return true;
   }
@@ -84,16 +80,13 @@
     const globalPrivacyControl = policy?.globalPrivacyControlEnabled === true;
     return `(() => {
   "use strict";
-  const page = globalThis.wrappedJSObject || globalThis;
+  const sandbox = globalThis;
+  const page = sandbox.wrappedJSObject || sandbox;
   const pageNavigator = page.navigator;
   if (!pageNavigator) return;
   const revisionKey = "__candyPrivacySignalRevision";
-  let installedRevision = -1;
-  try {
-    const descriptor = Object.getOwnPropertyDescriptor(pageNavigator, revisionKey);
-    if (Number.isSafeInteger(descriptor?.value)) installedRevision = descriptor.value;
-  } catch (_) {}
-  if (installedRevision > ${safeRevision}) return;
+  const installedRevision = sandbox[revisionKey];
+  if (Number.isSafeInteger(installedRevision) && installedRevision > ${safeRevision}) return;
   try {
     Object.defineProperty(pageNavigator, "doNotTrack", {
       configurable: true,
@@ -110,14 +103,7 @@
       writable: false,
     });
   } catch (_) {}
-  try {
-    Object.defineProperty(pageNavigator, revisionKey, {
-      configurable: true,
-      enumerable: false,
-      value: ${safeRevision},
-      writable: false,
-    });
-  } catch (_) {}
+  sandbox[revisionKey] = ${safeRevision};
 })();`;
   }
 

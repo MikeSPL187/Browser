@@ -163,15 +163,16 @@ internal class VaultCredentialPromptHost(
         activity.lifecycleScope.launch {
             var dispatched = false
             try {
+                val wasOpen = CredentialVaultSession.isOpen(vault)
                 val (hints, openLogins) = withContext(Dispatchers.IO) {
                     val loadedHints = vault.loginHints()
-                    val loadedOpen = vault.loginsFor(origin).takeIf { CredentialVaultSession.isOpen(vault) }
+                    val loadedOpen = if (wasOpen) vault.loginsFor(origin) else null
                     loadedHints to loadedOpen
                 }
                 if (closed) return@launch
                 val question = VaultPromptRules.saveQuestion(
                     hints = hints,
-                    openLogins = openLogins,
+                    openLogins = openLogins?.takeIf { CredentialVaultSession.isOpen(vault) },
                     origin = origin,
                     login = prompt.login,
                 )
