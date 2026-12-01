@@ -75,7 +75,7 @@ class PrivateTabsLock internal constructor(
     var isPrivateOverviewVisible by mutableStateOf(false)
         private set
 
-    fun setPrivateOverviewVisible(visible: Boolean) {
+    fun onPrivateOverviewVisibilityChanged(visible: Boolean) {
         isPrivateOverviewVisible = visible
     }
 

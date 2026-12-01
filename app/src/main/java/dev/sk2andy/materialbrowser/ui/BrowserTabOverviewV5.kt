@@ -185,8 +185,8 @@ private fun OverviewContent(
         mutableStateOf(V5TabOverviewRules.initialSegmentIsPrivate(controller.selectedTab.isIncognito, counts))
     }
     DisposableEffect(visible, privateSegment) {
-        controller.privateTabsLock.setPrivateOverviewVisible(visible && privateSegment)
-        onDispose { controller.privateTabsLock.setPrivateOverviewVisible(false) }
+        controller.privateTabsLock.onPrivateOverviewVisibilityChanged(visible && privateSegment)
+        onDispose { controller.privateTabsLock.onPrivateOverviewVisibilityChanged(false) }
     }
     // The tabs «Close all» asked about: the ones on screen when it was chosen (О-1).
     var closeAllIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
