@@ -160,4 +160,28 @@ class OnDeviceTranslationControllerTest {
         controller.detach("tab")
         assertFalse(controller.stateOf("tab").offered)
     }
+
+    @Test
+    fun `stale port callbacks and in-flight translate after showOriginal are ignored and detachAll clears all`() {
+        controller.attach("tab", port)
+        val staleListener = port.current
+        val replacement = FakePort()
+        controller.attach("tab", replacement)
+
+        staleListener?.onOffer()
+        staleListener?.onStateChanged(english)
+        assertFalse(controller.stateOf("tab").offered)
+        assertEquals(PageTranslationState(), controller.stateOf("tab").page)
+
+        controller.translate("tab", pair, allowModelDownload = true)
+        val inFlightTranslate = replacement.answer
+        controller.showOriginal("tab")
+        inFlightTranslate?.invoke(PageTranslationResult.Failed(PageTranslationError.ModelDownloadFailed))
+        assertNull(controller.stateOf("tab").error)
+        assertNull(controller.stateOf("tab").pair)
+
+        controller.detachAll()
+        assertNull(replacement.current)
+        assertEquals(OnDeviceTranslationUiState(), controller.stateOf("tab"))
+    }
 }

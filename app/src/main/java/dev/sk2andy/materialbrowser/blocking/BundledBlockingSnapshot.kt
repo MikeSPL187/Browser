@@ -11,6 +11,15 @@ internal data class BundledBlockingSnapshot(
     val exemptSites: ExemptSites = ExemptSites.None,
 )
 
+internal object BundledBlockingSnapshotRules {
+    /** Never stalls the UI thread waiting for initial list parsing; background callers await readiness. */
+    fun resolveSnapshot(
+        isMainThread: Boolean,
+        readySnapshot: BundledBlockingSnapshot?,
+        awaitSnapshot: () -> BundledBlockingSnapshot,
+    ): BundledBlockingSnapshot? = readySnapshot ?: if (isMainThread) null else awaitSnapshot()
+}
+
 internal class BundledBlockingSnapshotProvider private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val requestBlockerFuture = CompletableFuture.supplyAsync {

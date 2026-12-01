@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.blocking
 
 import android.content.Context
+import android.os.Looper
 import androidx.annotation.VisibleForTesting
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.io.ByteArrayOutputStream
@@ -97,15 +98,18 @@ class ContentBlocker(context: Context) {
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
         strictBlocking: Boolean = false,
-    ): Boolean = ContentBlockerDecisionRules.shouldBlockRequest(
-        requestUrl = requestUrl,
-        requestHost = requestHost,
-        pageHost = pageHost,
-        snapshot = bundledBlockingSnapshot.snapshot(),
-        sitePaused = sitePaused,
-        blockerEnabled = blockerEnabled,
-        strictBlocking = strictBlocking,
-    )
+    ): Boolean {
+        val snapshot = snapshotForCaller() ?: return false
+        return ContentBlockerDecisionRules.shouldBlockRequest(
+            requestUrl = requestUrl,
+            requestHost = requestHost,
+            pageHost = pageHost,
+            snapshot = snapshot,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+            strictBlocking = strictBlocking,
+        )
+    }
 
     fun shouldBlock(
         requestUrl: String,
@@ -143,22 +147,25 @@ class ContentBlocker(context: Context) {
         openerUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
-    ): AdvancedFilterAction? = ContentBlockerDecisionRules.decidePopup(
-        targetUrl = targetUrl,
-        openerUrl = openerUrl,
-        snapshot = bundledBlockingSnapshot.snapshot(),
-        sitePaused = sitePaused,
-        blockerEnabled = blockerEnabled,
-    )
+    ): AdvancedFilterAction? {
+        val snapshot = snapshotForCaller() ?: return null
+        return ContentBlockerDecisionRules.decidePopup(
+            targetUrl = targetUrl,
+            openerUrl = openerUrl,
+            snapshot = snapshot,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+        )
+    }
 
     internal fun decidePopunder(
         openerTargetUrl: String,
         childUrl: String?,
-    ): AdvancedFilterAction? = bundledBlockingSnapshot.snapshot().advancedRules
-        .decidePopunder(openerTargetUrl, childUrl)
+    ): AdvancedFilterAction? = snapshotForCaller()?.advancedRules
+        ?.decidePopunder(openerTargetUrl, childUrl)
 
     fun shouldBlockPopupWithoutTarget(openerUrl: String?): Boolean =
-        bundledBlockingSnapshot.snapshot().advancedRules.shouldBlockPopupWithoutTarget(openerUrl)
+        snapshotForCaller()?.advancedRules?.shouldBlockPopupWithoutTarget(openerUrl) == true
 
     fun windowOpenDefuserScript(
         pageUrl: String?,
@@ -175,7 +182,13 @@ class ContentBlocker(context: Context) {
     }
 
     fun shouldBlockHosts(requestHost: String?, pageHost: String?): Boolean =
-        bundledBlockingSnapshot.snapshot().requestBlocker.shouldBlockHosts(requestHost, pageHost)
+        snapshotForCaller()?.requestBlocker?.shouldBlockHosts(requestHost, pageHost) == true
+
+    private fun snapshotForCaller(): BundledBlockingSnapshot? = BundledBlockingSnapshotRules.resolveSnapshot(
+        isMainThread = Looper.myLooper() == Looper.getMainLooper(),
+        readySnapshot = bundledBlockingSnapshot.snapshotIfReady(),
+        awaitSnapshot = bundledBlockingSnapshot::snapshot,
+    )
 
     fun adCosmeticSelectors(
         pageUrl: String?,

@@ -111,7 +111,8 @@ internal class ProfileFavorites(
             FavoriteLibrary(entries = listOf(updated.first()) + library.entries)
         }
         apply(updatedLibrary)
-        storage.save(id, library)
+        val snapshot = library
+        runInBackground { storage.save(id, snapshot) }
         pruneUnusedIcons()
         return FavoriteMutation(
             before = before,
@@ -139,7 +140,8 @@ internal class ProfileFavorites(
         } ?: return false
         revision++
         apply(changed)
-        storage.save(id, library)
+        val snapshot = library
+        runInBackground { storage.save(id, snapshot) }
         pruneUnusedIcons()
         return true
     }

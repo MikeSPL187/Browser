@@ -85,13 +85,16 @@ internal object AppDataTransferLock {
         stateDirectory: File,
         packageName: String,
         inspector: AppDataTransferProcessInspector = ProcFsProcessInspector,
-    ): Boolean = withGuard(stateDirectory) {
-        val lock = lockFile(stateDirectory)
-        val owner = readOwner(lock) ?: return@withGuard false
-        if (owner.isAlive(packageName, inspector)) return@withGuard true
-        lock.delete()
-        false
-    } ?: true
+    ): Boolean {
+        if (!lockFile(stateDirectory).exists()) return false
+        return withGuard(stateDirectory) {
+            val lock = lockFile(stateDirectory)
+            val owner = readOwner(lock) ?: return@withGuard false
+            if (owner.isAlive(packageName, inspector)) return@withGuard true
+            lock.delete()
+            false
+        } ?: true
+    }
 
     fun release(context: Context, token: String) {
         release(stateDirectory(context), token)

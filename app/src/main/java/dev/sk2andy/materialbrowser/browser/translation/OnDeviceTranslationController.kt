@@ -29,10 +29,12 @@ internal class OnDeviceTranslationController(
                 // The engine's own moment: a page in a language the user does not read, on a site
                 // not set to «never» and not offered yet this session.
                 override fun onOffer() {
+                    if (ports[tabId] !== port) return
                     update(tabId) { it.copy(offered = true) }
                 }
 
                 override fun onStateChanged(state: PageTranslationState) {
+                    if (ports[tabId] !== port) return
                     update(tabId) { current ->
                         current.copy(
                             page = state,
@@ -49,6 +51,13 @@ internal class OnDeviceTranslationController(
     fun detach(tabId: String) {
         ports.remove(tabId)?.setListener(null)
         states.remove(tabId)
+    }
+
+    /** Detaches every tab's engine port when the browser controller is destroyed. */
+    fun detachAll() {
+        ports.values.forEach { it.setListener(null) }
+        ports.clear()
+        states.clear()
     }
 
     /** What [tabId]'s page is in and how far its translation got; read from a screen, it follows changes. */
@@ -87,8 +96,10 @@ internal class OnDeviceTranslationController(
     /** Shows [tabId]'s page as it was written. */
     fun showOriginal(tabId: String, onResult: (PageTranslationResult) -> Unit = {}) {
         val port = ports[tabId] ?: return onResult(PageTranslationResult.Unsupported)
+        val request = ++lastRequest
+        update(tabId) { it.copy(request = request, inProgress = false, error = null) }
         port.restoreOriginal { result ->
-            if (ports[tabId] !== port) return@restoreOriginal onResult(result)
+            if (ports[tabId] !== port || stateOf(tabId).request != request) return@restoreOriginal onResult(result)
             update(tabId) { current ->
                 when (result) {
                     PageTranslationResult.Done -> current.copy(pair = null, inProgress = false, error = null)

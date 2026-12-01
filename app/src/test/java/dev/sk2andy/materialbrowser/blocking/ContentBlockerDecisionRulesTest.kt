@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.blocking
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -172,5 +173,42 @@ class ContentBlockerDecisionRulesTest {
         assertTrue(policy.isPausedFor("https://sub.news.example/article"))
         assertFalse(policy.isPausedFor("https://othernews.example/article"))
         assertFalse(policy.isPausedFor("https://blog.example/"))
+    }
+
+    @Test
+    fun `snapshot resolution never blocks main thread before lists are ready`() {
+        var awaited = 0
+        val mainUnready = BundledBlockingSnapshotRules.resolveSnapshot(
+            isMainThread = true,
+            readySnapshot = null,
+            awaitSnapshot = {
+                awaited++
+                snapshot
+            },
+        )
+        assertNull(mainUnready)
+        assertEquals(0, awaited)
+
+        val mainReady = BundledBlockingSnapshotRules.resolveSnapshot(
+            isMainThread = true,
+            readySnapshot = snapshot,
+            awaitSnapshot = {
+                awaited++
+                snapshot
+            },
+        )
+        assertEquals(snapshot, mainReady)
+        assertEquals(0, awaited)
+
+        val backgroundUnready = BundledBlockingSnapshotRules.resolveSnapshot(
+            isMainThread = false,
+            readySnapshot = null,
+            awaitSnapshot = {
+                awaited++
+                snapshot
+            },
+        )
+        assertEquals(snapshot, backgroundUnready)
+        assertEquals(1, awaited)
     }
 }
