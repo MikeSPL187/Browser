@@ -163,7 +163,7 @@ internal fun BrowserV5Bar(
                     // On the site's color the accent may not show; the bar's own ink does.
                     DownloadsMenuButton(
                         downloads = downloadRing,
-                        ink = if (siteColor != null) tint.onTint else V5Theme.colors.accent,
+                        ink = if (!tint.neutral) tint.onTint else V5Theme.colors.accent,
                         onClick = { menuExpanded = true },
                     )
                 },

@@ -43,6 +43,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 
 object V5DistractionsPanelTestTags {
     const val Panel = "v5_distractions_panel"
@@ -88,6 +89,7 @@ fun V5DistractionsPanel(
         exit = if (animated) slideOutVertically { -it } + fadeOut() else fadeOut(V5Motion.reducedFade()),
     ) {
         val colors = V5Theme.colors
+        val opaque = rememberV5OpaqueMaterials()
         val shape = V5Theme.shapes.l
         val title = stringResource(R.string.v5_distractions_hint)
         Column(
@@ -96,7 +98,7 @@ fun V5DistractionsPanel(
                 .padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space2)
                 .fillMaxWidth()
                 .clip(shape)
-                .background(V5Materials.thick.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = false))
+                .background(V5Materials.thick.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = opaque))
                 .border(V5Spacing.hairline, colors.edge, shape)
                 .semantics { paneTitle = title }
                 .padding(V5Spacing.space4)

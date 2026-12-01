@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
@@ -25,9 +26,11 @@ import dev.sk2andy.materialbrowser.browser.SplitViewFrames
 import dev.sk2andy.materialbrowser.browser.SplitViewRules
 import dev.sk2andy.materialbrowser.browser.SplitViewState
 import dev.sk2andy.materialbrowser.ui.theme.VolaFrame
-import dev.sk2andy.materialbrowser.ui.theme.VolaIsland
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
 import dev.sk2andy.materialbrowser.ui.theme.VolaSplit
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import kotlin.math.roundToInt
 
 /** Split View on screen: its state, the card it splits, and the two cards it makes. */
@@ -107,23 +110,32 @@ internal fun rememberBrowserPageFrames(
             with(density) { (addressBarHeight + ADDRESS_BAR_VERTICAL_MARGIN).toPx() }
         },
     )
-    val expandedContentFrame = framedContent(
+    val contentFrame = framedContent(
         addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
     )
-    val dynamicContentFrame = contentFramed &&
-        !splitShown &&
-        !addressBarDocked &&
-        controller.supportsDynamicContentFrame
-    val contentFrame = if (dynamicContentFrame) {
-        framedContent(VolaIsland.compactHeight)
+    val dynamicContentFrame = DynamicContentFrameRules.isEnabled(
+        unframedGeckoPage = unframedGeckoPage,
+        addressBarDocked = addressBarDocked,
+        supportsDynamicContentFrame = controller.supportsDynamicContentFrame,
+    )
+    val barExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
+        V5Sizes.barLargeFont
     } else {
-        expandedContentFrame
+        V5Sizes.bar
     }
-    val dynamicBottomMaxPx = if (dynamicContentFrame) {
-        (expandedContentFrame.bottomPx - contentFrame.bottomPx).coerceAtLeast(0)
-    } else {
+    val navBottomPx = if (controller.isFullImmersiveModeEnabled) {
         0
+    } else {
+        WindowInsets.navigationBars.getBottom(density)
     }
+    val dynamicCover = DynamicContentFrameRules.resolve(
+        enabled = dynamicContentFrame,
+        expandedBarPx = with(density) { barExpandedDp.roundToPx() },
+        collapsedBarPx = with(density) { V5Sizes.barCollapsed.roundToPx() },
+        chromeOverheadPx = with(density) { (V5Spacing.hairline + V5Sizes.barProgress).roundToPx() },
+        navBottomPx = navBottomPx,
+    )
+    val dynamicBottomMaxPx = dynamicCover.expandedPx
     val split = if (splitShown && splitState != null && companion != null) {
         SplitViewLayout(
             state = splitState,
@@ -142,8 +154,8 @@ internal fun rememberBrowserPageFrames(
     val primaryFrame = split?.frames?.of(split.state.activePane) ?: contentFrame
     val coveredBottomPx = remember { Animatable(0f) }
     var coveredBottomMaxPx by remember { mutableIntStateOf(0) }
-    LaunchedEffect(dynamicBottomMaxPx, addressBarCompactShown) {
-        val target = if (addressBarCompactShown) 0f else dynamicBottomMaxPx.toFloat()
+    LaunchedEffect(dynamicCover, addressBarCompactShown) {
+        val target = dynamicCover.targetPx(addressBarCompactShown).toFloat()
         if (coveredBottomMaxPx != dynamicBottomMaxPx) {
             // A new card size is not a bar transition: settle at once.
             coveredBottomMaxPx = dynamicBottomMaxPx

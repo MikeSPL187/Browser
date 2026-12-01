@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -165,7 +166,7 @@ fun V5DangerousSite(
 /** The warning's red tile and its glyph, glowing in its own color. */
 @Composable
 private fun DangerTile() {
-    val shape = SmoothCornerShape(V5Sizes.dangerTileRadius)
+    val shape = remember { SmoothCornerShape(V5Sizes.dangerTileRadius) }
     Box(
         Modifier
             .size(V5Sizes.dangerTile)
