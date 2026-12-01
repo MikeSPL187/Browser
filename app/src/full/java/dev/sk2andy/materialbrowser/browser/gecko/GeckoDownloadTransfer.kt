@@ -175,7 +175,9 @@ internal class GeckoDownloadTransferManager(
         referrer: String?,
         listener: GeckoDownloadTransferListener,
     ): GeckoDownloadCancellation? {
-        if (closed.get() || owner.profileId.isBlank() || response.body == null) {
+        val validUri = response.uri.startsWith("blob:", ignoreCase = true) ||
+            BrowserDownloadRequestFactory.create(url = response.uri) != null
+        if (closed.get() || owner.profileId.isBlank() || response.body == null || !validUri) {
             runCatching { response.body?.close() }
             dispatch { listener.onFailed(GeckoDownloadFailure.InvalidRequest) }
             return null
@@ -349,7 +351,7 @@ internal class GeckoDownloadTransferManager(
         }
         val contentType = response.header("content-type")
         val contentDisposition = response.header("content-disposition")
-            ?: suggestedFileName?.let { name -> "attachment; filename=\"$name\"" }
+            ?: GeckoDownloadResponseRules.syntheticContentDisposition(suggestedFileName)
         val candidateMimeType = SafeDownloadValues.mimeType(contentType, response.uri)
         val safeFileName = SafeDownloadValues.fileName(
             response.uri,
@@ -427,7 +429,15 @@ internal class GeckoDownloadTransferManager(
             )
             dispatch { listener.onStarted(started) }
             notifier.started(started.id)
-            io.execute { copy(id, operation, body, started, listener) }
+            if (closed.get() || io.isShutdown || runCatching { io.execute { copy(id, operation, body, started, listener) } }.isFailure) {
+                operation.terminal.set(true)
+                runCatching(body::close)
+                runCatching(entry::abort)
+                operations.remove(id, operation)
+                DownloadRuntimeRegistry.failed(id, cancelled = true, updatedAt = System.currentTimeMillis())
+                notifier.cancel(id)
+                dispatch { listener.onFailed(GeckoDownloadFailure.Cancelled) }
+            }
         }
     }
 

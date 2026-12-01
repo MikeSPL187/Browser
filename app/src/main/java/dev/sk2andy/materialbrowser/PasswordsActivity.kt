@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport
 import dev.sk2andy.materialbrowser.browser.credentials.PasswordImportFile
@@ -228,6 +229,7 @@ class PasswordsActivity : FragmentActivity() {
         val appearanceSettings = store.loadAppearanceSettings()
         val workspaceAccent = store.loadActiveWorkspaceAccent()
         if (model.route == null) {
+            CredentialVaultSession.lockIfExpired(vault)
             model.launchedForImport = intent.getBooleanExtra(PasswordsActivityContract.EXTRA_IMPORT, false)
             model.route = if (model.launchedForImport) PasswordsRoute.Import else startRoute()
         }
@@ -245,18 +247,22 @@ class PasswordsActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        CredentialVaultSession.lockIfExpired()
+        CredentialVaultSession.lockIfExpired(vault)
         SensitiveClipboard.clearIfExpired(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyFullImmersiveMode(isFullImmersiveModeEnabled)
+        if (hasFocus) {
+            applyFullImmersiveMode(isFullImmersiveModeEnabled)
+            CredentialVaultSession.lockIfExpired(vault)
+            SensitiveClipboard.clearIfExpired(this)
+        }
     }
 
     private fun startRoute(): PasswordsRoute = when {
         !vault.exists -> PasswordsRoute.Intro
-        vault.isUnlocked -> PasswordsRoute.Logins
+        CredentialVaultSession.isOpen(vault) -> PasswordsRoute.Logins
         else -> PasswordsRoute.Locked
     }
 
@@ -265,7 +271,7 @@ class PasswordsActivity : FragmentActivity() {
         val route = model.route ?: return
         val lockGeneration = CredentialVaultSession.lockGeneration
         LaunchedEffect(lockGeneration) {
-            if (!vault.isUnlocked && model.route?.needsOpenVault == true) model.route = PasswordsRoute.Locked
+            if (!CredentialVaultSession.isOpen(vault) && model.route?.needsOpenVault == true) model.route = PasswordsRoute.Locked
         }
         // Files that waited for the vault come in as soon as it is open and nothing else runs.
         LaunchedEffect(model.resumeImport, model.busy) {
@@ -453,7 +459,7 @@ class PasswordsActivity : FragmentActivity() {
             }
             is PasswordsRoute.ImportGuide -> PasswordsRoute.Import
             // Bookmarks alone, or no open vault: nothing to show here, back to where the user came from.
-            is PasswordsRoute.ImportDone -> if (vault.isUnlocked && (route.report.hadPasswords || !model.launchedForImport)) {
+            is PasswordsRoute.ImportDone -> if (CredentialVaultSession.isOpen(vault) && (route.report.hadPasswords || !model.launchedForImport)) {
                 PasswordsRoute.Logins
             } else {
                 finish()
@@ -525,7 +531,7 @@ class PasswordsActivity : FragmentActivity() {
 
     /** Runs a screen action on the open vault and keeps it open for another five minutes. */
     private inline fun use(action: () -> Unit) {
-        if (!vault.isUnlocked) {
+        if (!CredentialVaultSession.isOpen(vault)) {
             model.route = PasswordsRoute.Locked
             return
         }
@@ -657,7 +663,7 @@ class PasswordsActivity : FragmentActivity() {
     private fun importFrom(files: List<Uri>) {
         if (files.isEmpty() || model.busy) return
         val source = model.importSource
-        if (vault.isUnlocked) CredentialVaultSession.touch(vault)
+        if (CredentialVaultSession.isOpen(vault)) CredentialVaultSession.touch(vault)
         runBusy {
             when (val outcome = withContext(Dispatchers.IO) { importFiles(files, source) }) {
                 is ImportOutcome.Done -> model.route = outcome.route
@@ -849,14 +855,24 @@ class PasswordsActivity : FragmentActivity() {
      */
     private fun startExport() = use {
         if (model.busy) return@use
-        val pick = { runCatching { exportTarget.launch(PasswordExportRules.FILE_NAME) } }
+        val pick = {
+            if (!isDestroyed && !isFinishing && CredentialVaultSession.isOpen(vault)) {
+                CredentialVaultSession.touch(vault)
+                runCatching { exportTarget.launch(PasswordExportRules.FILE_NAME) }
+            }
+        }
         if (canAuthenticate()) authenticate { pick() } else pick()
     }
 
     private fun exportTo(target: Uri) {
         // The picker may outlast the five minutes: a vault that locked meanwhile writes nothing.
-        if (!vault.isUnlocked) {
+        if (!CredentialVaultSession.isOpen(vault)) {
+            deleteExportTargetQuietly(target)
             model.route = PasswordsRoute.Locked
+            return
+        }
+        if (model.busy) {
+            deleteExportTargetQuietly(target)
             return
         }
         CredentialVaultSession.touch(vault)
@@ -869,10 +885,12 @@ class PasswordsActivity : FragmentActivity() {
                     val csv = PasswordExportRules.csv(logins) { login -> PasswordsRules.displaySite(login.origin) }
                     resolver.openOutputStream(target, "wt")?.use { output ->
                         output.write(csv.toByteArray(Charsets.UTF_8))
+                        output.flush()
                         true
                     } ?: false
                 }.getOrDefault(false)
             }
+            if (!written) withContext(Dispatchers.IO) { deleteExportTargetQuietly(target) }
             val text = if (written) {
                 appContext.resources.getQuantityString(R.plurals.passwords_exported, logins.size, logins.size)
             } else {
@@ -882,8 +900,21 @@ class PasswordsActivity : FragmentActivity() {
         }
     }
 
+    private fun deleteExportTargetQuietly(target: Uri) {
+        val resolver = applicationContext.contentResolver
+        runCatching { DocumentsContract.deleteDocument(resolver, target) }
+            .onFailure { runCatching { resolver.delete(target, null, null) } }
+    }
+
     private fun lockNow() {
+        model.leakJob?.cancel()
+        model.leakJob = null
+        model.leakStatus = LeakCheckStatus.Off
+        model.leakAnswers = emptyMap()
+        model.pendingImport = null
+        model.resumeImport = null
         CredentialVaultSession.lockNow()
+        SensitiveClipboard.clearIfExpired(this)
         model.route = PasswordsRoute.Locked
     }
 

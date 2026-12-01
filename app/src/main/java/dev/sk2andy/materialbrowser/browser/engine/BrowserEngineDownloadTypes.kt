@@ -73,6 +73,16 @@ internal object GeckoDownloadResponseRules {
         if (allowHttpErrors || statusCode in 200..299) return false
         return statusCode != 0 || !uri.startsWith("blob:", ignoreCase = true)
     }
+
+    /** Formats a fallback Content-Disposition safely without header-parameter or CR/LF injection. */
+    fun syntheticContentDisposition(suggestedFileName: String?): String? {
+        val cleaned = suggestedFileName
+            ?.filterNot { ch -> ch == '"' || ch == '\\' || ch == ';' || ch.code <= 0x1F || ch.code == 0x7F }
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?: return null
+        return "attachment; filename=\"$cleaned\""
+    }
 }
 
 /** What a failed transfer may do again (V22): a retry fetches the file from the start by GET. */

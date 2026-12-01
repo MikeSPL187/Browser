@@ -139,6 +139,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileBiometricAuthenticator: ProfileBiometricAuthenticator
     private val profileProcessLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockIfExpired(); dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(applicationContext)
             if (::browserController.isInitialized) browserController.onAppForegrounded()
         }
 
@@ -415,7 +416,7 @@ class MainActivity : AppCompatActivity() {
         SideEffect {
             applyAppearanceNightMode(appearanceSettings.appearanceMode)
             applyAppearanceSystemBars(appearanceDark)
-            setRecentsPreviewEnabled(activeProfile?.protection == null && !privateMode)
+            setRecentsPreviewEnabled(!dev.sk2andy.materialbrowser.browser.PrivateTabsLockRules.hidesRecentsPreview(activeProfile?.protection != null, privateMode, browserController.privateTabsLock.isPrivateOverviewVisible))
         }
         CandyTheme(
             settings = appearanceSettings,
@@ -1145,16 +1146,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (appDataTransferActive) return
+        dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockIfExpired(); dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(this)
         fullscreenVideoSystemControls.onAppResumed()
-        if (::pictureInPictureController.isInitialized) {
-            pictureInPictureController.reconcileStateOnResume()
-        }
+        if (::pictureInPictureController.isInitialized) pictureInPictureController.reconcileStateOnResume()
         if (::browserController.isInitialized) browserController.onResume()
         // «Move to Vola» may have added bookmarks from the Passwords window.
         if (::browserController.isInitialized && FavoriteLibrarySignal.consumeChanged()) browserController.reloadFavorites()
-        if (::browserController.isInitialized) {
-            privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
-        }
+        if (::browserController.isInitialized) privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
         geckoActivityIntegration?.onHostResumed()
         updatePictureInPictureParams()
     }
@@ -1168,13 +1166,13 @@ class MainActivity : AppCompatActivity() {
         firefoxExtensionManager = null
         geckoActivityIntegration?.close()
         geckoActivityIntegration = null
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(profileProcessLifecycleObserver)
         if (appDataTransferActive) {
             super.onDestroy()
             return
         }
         if (::pictureInPictureController.isInitialized) pictureInPictureController.onDestroy()
         if (::castSessionController.isInitialized) castSessionController.release()
-        ProcessLifecycleOwner.get().lifecycle.removeObserver(profileProcessLifecycleObserver)
         if (!isChangingConfigurations && ::browserMediaSystemSession.isInitialized) {
             browserMediaSystemSession.stopAndClear()
         }
