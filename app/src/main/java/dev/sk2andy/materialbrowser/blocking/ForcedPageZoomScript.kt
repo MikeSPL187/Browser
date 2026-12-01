@@ -19,6 +19,8 @@ internal object ForcedPageZoomScript {
               if (!forcedHosts.includes(host)) return;
 
               let observer = null;
+              let observedHead = null;
+              let headObserver = null;
               let applying = false;
               let startListener = null;
               const forceViewport = () => {
@@ -43,17 +45,46 @@ internal object ForcedPageZoomScript {
                 });
                 applying = false;
               };
-              const start = () => {
-                startListener = null;
-                if (!document.documentElement) return;
+              const attachHeadObserver = () => {
+                const head = document.head;
+                if (!head) {
+                  if (observer) {
+                    observer.disconnect();
+                    observer = null;
+                    observedHead = null;
+                  }
+                  return false;
+                }
+                if (observedHead === head) return true;
+                if (observer) observer.disconnect();
+                observedHead = head;
                 observer = new MutationObserver(forceViewport);
-                observer.observe(document.documentElement, {
+                observer.observe(head, {
+                  childList: true,
                   attributes: true,
                   attributeFilter: ['name', 'content'],
-                  childList: true,
                   subtree: true
                 });
                 forceViewport();
+                return true;
+              };
+              const start = () => {
+                startListener = null;
+                if (!document.documentElement) return;
+                if (!headObserver) {
+                  headObserver = new MutationObserver(() => {
+                    if (!attachHeadObserver()) {
+                      forceViewport();
+                    }
+                  });
+                  headObserver.observe(document.documentElement, {
+                    childList: true,
+                    subtree: false
+                  });
+                }
+                if (!attachHeadObserver()) {
+                  forceViewport();
+                }
               };
               if (document.documentElement) start();
               else {
