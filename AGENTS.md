@@ -1,7 +1,7 @@
 # Vola agent guide (inherited from Candy Browser)
 
-> Project rules for Vola live in `CLAUDE.md` and take precedence over this file. The device-testing
-> rules below assume a local emulator; in Vola, CI (`.github/workflows/build.yml`) is the source of truth.
+> Project rules for Vola live in `CLAUDE.md` and take precedence over this file. In Vola, CI
+> (`.github/workflows/build.yml`) is the source of truth; local environments may have no Android SDK or emulator.
 
 ## Start here
 
@@ -10,7 +10,7 @@
 | Any code change | [`docs/README.md`](docs/README.md), then the matching feature `README.md` |
 | Kotlin, Compose, tests, scripts | [`.agents/skills/coding-style/SKILL.md`](.agents/skills/coding-style/SKILL.md) and only the relevant references |
 | Filter assets or site defaults | [`docs/privacy-protection/README.md`](docs/privacy-protection/README.md) and the matching generator script |
-| Release or signing | Root [`README.md`](README.md#signed-release-builds) and [`.github/workflows/release.yml`](.github/workflows/release.yml) |
+| Release or signing | [`docs/vola/signing.md`](docs/vola/signing.md) and [`.github/workflows/build.yml`](.github/workflows/build.yml) (`release` job) |
 
 ## Project map
 
@@ -36,14 +36,13 @@
 
 ## Verification
 
-- Every agent session must use its own dedicated emulator for Android tests. Never share an
-  emulator or physical device between concurrent agent sessions. Set `ANDROID_SERIAL` for Gradle
-  device tests and pass the same explicit serial with `adb -s` for every ADB command.
+- CI ([`.github/workflows/build.yml`](.github/workflows/build.yml) and [`.github/workflows/instrumented.yml`](.github/workflows/instrumented.yml)) is the source of truth for builds and Android tests. Local environments (such as Termux or cloud sessions without an Android SDK/emulator) run `bash scripts/ci/preflight.sh --fast` and rely on CI for Gradle/Android checks.
+- If an optional local emulator or physical device is available, keep sessions isolated: dedicate one device per agent session, set `ANDROID_SERIAL` for Gradle device tests, and pass the same explicit serial with `adb -s` for every ADB command.
 
 | Change | Minimum check |
 | --- | --- |
-| Pure Kotlin rules/models | `./gradlew testFullDebugUnitTest testSystemwebviewDebugUnitTest` |
-| Android resources, manifest, build config | `./gradlew lintFullDebug assembleFullDebug assembleSystemwebviewDebug` |
-| Compose, WebView, storage, Android contracts | Relevant `src/androidTest` test on an API 34+ device/emulator |
-| Filter compiler or generated assets | Matching script tests plus clean generated-asset diff |
-| Release path | Follow release workflow checks; never expose or commit signing material |
+| Pure Kotlin rules/models | `./gradlew testFullDebugUnitTest testSystemwebviewDebugUnitTest :shared:testDebugUnitTest` |
+| Android resources, manifest, build config | `./gradlew lintFullDebug lintSystemwebviewDebug assembleFullDebug assembleSystemwebviewDebug` |
+| Compose, WebView, storage, Android contracts | Unit tests above plus CI instrumented suite (`.github/workflows/instrumented.yml`, or relevant `src/androidTest` on API 35+ if an emulator is available) |
+| Filter compiler or generated assets | `bash scripts/ci/preflight.sh --fast` (matching script tests plus clean generated-asset diff) |
+| Release path | Follow `.github/workflows/build.yml` (`release` job) and [`docs/vola/signing.md`](docs/vola/signing.md); never expose or commit signing material |
