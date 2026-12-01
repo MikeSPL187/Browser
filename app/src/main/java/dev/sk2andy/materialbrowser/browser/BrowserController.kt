@@ -259,6 +259,7 @@ import dev.sk2andy.materialbrowser.data.sync.AndroidSyncCacheStore
 import dev.sk2andy.materialbrowser.data.sync.AndroidSyncSettingsStore
 import dev.sk2andy.materialbrowser.data.sync.AndroidSyncVaultStore
 import dev.sk2andy.materialbrowser.data.sync.CandySyncRepository
+import dev.sk2andy.materialbrowser.reader.ListenSession
 import dev.sk2andy.materialbrowser.reader.ReaderDocument
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionParser
@@ -324,7 +325,11 @@ class BrowserController(
     val browserEngineKind: AndroidBrowserEngineKind =
         BrowserSessionStore(activity.applicationContext).loadAndroidBrowserEngineKind()
 
-    internal val browserEngineCapabilities = AndroidBrowserEngineRules.capabilities(browserEngineKind)
+    internal val browserEngineCapabilities = AndroidBrowserEngineRules.capabilities(
+        kind = browserEngineKind,
+        systemWebViewToppingsSupported = browserEngineKind != AndroidBrowserEngineKind.SystemWebView ||
+            SystemWebViewBrowserEngineFactory.isToppingsSupported(),
+    )
 
     val usesGeckoEngine: Boolean
         get() = browserEngineCapabilities.firefoxExtensions
@@ -2206,19 +2211,22 @@ class BrowserController(
         profiles += storedProfiles.profiles.take(MAX_PROFILES)
         profileLock.restore()
         val restoredProfileIds = profiles.mapTo(mutableSetOf(), BrowserProfile::id)
-        capsuleLibrary.restore(restoredProfileIds)
-        permanentSiteExceptions = permanentSiteExceptions
-            .filterKeys(restoredProfileIds::contains)
-            .mapValues { (_, hosts) ->
-                hosts.mapNotNull(SiteExceptionRules::normalizedException)
-                    .take(SiteExceptionRules.MAX_PER_PROFILE)
-                    .toSet()
+        capsuleLibrary.restore(restoredProfileIds, storedProfiles.hasUnreadableEntries)
+        if (!storedProfiles.hasUnreadableEntries) {
+            val prunedExceptions = permanentSiteExceptions.filterKeys(restoredProfileIds::contains).mapValues { (_, hosts) ->
+                hosts.mapNotNull(SiteExceptionRules::normalizedException).take(SiteExceptionRules.MAX_PER_PROFILE).toSet()
             }
-        store.savePermanentSiteExceptions(permanentSiteExceptions)
-        permanentSitePrivacyOverrides = permanentSitePrivacyOverrides
-            .filterKeys(restoredProfileIds::contains)
-        store.saveSitePrivacyOverrides(permanentSitePrivacyOverrides)
-        siteDomainSettings.forEach { domains -> domains.keepProfiles(restoredProfileIds) }
+            if (prunedExceptions != permanentSiteExceptions) {
+                permanentSiteExceptions = prunedExceptions
+                store.savePermanentSiteExceptions(prunedExceptions)
+            }
+            val prunedOverrides = permanentSitePrivacyOverrides.filterKeys(restoredProfileIds::contains)
+            if (prunedOverrides != permanentSitePrivacyOverrides) {
+                permanentSitePrivacyOverrides = prunedOverrides
+                store.saveSitePrivacyOverrides(prunedOverrides)
+            }
+        }
+        siteDomainSettings.forEach { it.keepProfiles(restoredProfileIds, storedProfiles.hasUnreadableEntries) }
         activeProfileId = if (profilesEnabled) {
             restoredActiveProfileId.takeIf { id -> profiles.any { it.id == id } }
         } else {
@@ -4512,6 +4520,7 @@ class BrowserController(
         // A search suggestion stays a search: a server's «intent://…» never opens an app.
         forceSearch: Boolean = false,
     ) {
+        if (browsingDataClearPending) return
         addressBar.resetCollapsed(selectedTabId)
         pendingExternalAppHandoff = null
         clearExternalNavigationAuthorization(selectedTabId)
@@ -4879,48 +4888,27 @@ class BrowserController(
     fun deleteSiteCapsule(capsuleId: String, deleteDedicatedProfileConfirmed: Boolean): Boolean {
         val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return false
         if (capsule.profileId in lockedProfileIds) return false
-        val remaining = siteCapsules.filterNot { it.id == capsuleId }
-        val plan = CapsuleDeletionRules.plan(
-            capsule = capsule,
-            remainingCapsules = remaining,
-            deleteDedicatedProfileConfirmed = deleteDedicatedProfileConfirmed,
-        )
+        val plan = CapsuleDeletionRules.plan(capsule, siteCapsules.filterNot { it.id == capsuleId }, deleteDedicatedProfileConfirmed)
         if (plan.deleteDedicatedProfile) {
-            if (profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID) {
-                profiles += DEFAULT_BROWSER_PROFILE
+            val addedDefault = profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID
+            if (addedDefault) profiles += DEFAULT_BROWSER_PROFILE
+            if (!deleteProfile(capsule.profileId, capsuleId)) {
+                if (addedDefault) profiles.removeAll { it.id == DEFAULT_PROFILE_ID }
+                return false
             }
-            if (!deleteProfile(capsule.profileId, capsuleId)) return false
         }
         return finishSiteCapsuleDeletion(capsuleId)
     }
 
-    fun deleteSiteCapsuleAsync(
-        capsuleId: String,
-        deleteDedicatedProfileConfirmed: Boolean,
-        onComplete: (Boolean) -> Unit,
-    ) {
+    fun deleteSiteCapsuleAsync(capsuleId: String, deleteDedicatedProfileConfirmed: Boolean, onComplete: (Boolean) -> Unit) {
         val capsule = siteCapsules.firstOrNull { it.id == capsuleId }
-        if (capsule == null) {
-            onComplete(false)
-            return
-        }
-        if (capsule.profileId in lockedProfileIds) {
-            onComplete(false)
-            return
-        }
-        val plan = CapsuleDeletionRules.plan(
-            capsule = capsule,
-            remainingCapsules = siteCapsules.filterNot { it.id == capsuleId },
-            deleteDedicatedProfileConfirmed = deleteDedicatedProfileConfirmed,
-        )
-        if (!plan.deleteDedicatedProfile) {
-            onComplete(finishSiteCapsuleDeletion(capsuleId))
-            return
-        }
-        if (profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID) {
-            profiles += DEFAULT_BROWSER_PROFILE
-        }
+        if (capsule == null || capsule.profileId in lockedProfileIds) return onComplete(false)
+        val plan = CapsuleDeletionRules.plan(capsule, siteCapsules.filterNot { it.id == capsuleId }, deleteDedicatedProfileConfirmed)
+        if (!plan.deleteDedicatedProfile) return onComplete(finishSiteCapsuleDeletion(capsuleId))
+        val addedDefault = profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID
+        if (addedDefault) profiles += DEFAULT_BROWSER_PROFILE
         deleteProfileAsync(capsule.profileId, capsuleId) { deleted ->
+            if (!deleted && addedDefault) profiles.removeAll { it.id == DEFAULT_PROFILE_ID }
             onComplete(deleted && finishSiteCapsuleDeletion(capsuleId))
         }
     }
@@ -5134,6 +5122,7 @@ class BrowserController(
         openerTabId: String? = null,
         authorizeInitialExternalNavigation: Boolean = false,
     ): String {
+        if (browsingDataClearPending) return selectedTabId
         val nowMillis = System.currentTimeMillis()
         if (!prepareTabCreation(nowMillis = nowMillis)) {
             Toast.makeText(
@@ -5440,8 +5429,9 @@ class BrowserController(
     }
 
     private fun selectProfileNow(profileId: String): Boolean {
-        if (!profilesEnabled) return false
+        if (!profilesEnabled || browsingDataClearPending) return false
         if (profileId == activeProfileId || profiles.none { it.id == profileId }) return false
+        if (activeCapsuleId != null) leaveSiteCapsule()
         dismissClosedTabUndo()
         val previousTabId = selectedTabId
         clearPermissionActivity(previousTabId)
@@ -5471,9 +5461,10 @@ class BrowserController(
 
     fun leaveLockedProfile(): Boolean {
         if (!isActiveProfileLocked) return false
-        val targetProfileId = profiles.firstOrNull { profile ->
-            profile.id != activeProfileId && profile.id !in lockedProfileIds
-        }?.id ?: return false
+        val targetProfileId = (
+            localProfiles.firstOrNull { it.id != activeProfileId && it.id !in lockedProfileIds }
+                ?: profiles.firstOrNull { it.id != activeProfileId && it.id !in lockedProfileIds }
+            )?.id ?: return false
         if (!profilesEnabled) {
             profilesEnabled = true
             store.saveProfilesEnabled(true)
@@ -5742,7 +5733,7 @@ class BrowserController(
     ) {
         recallRepository.deleteProfilesAsync(setOf(profileId)) { deleted ->
             finish(
-                deleted && !destroyed && deleteProfileInternal(
+                deleted && !destroyed && canDeleteProfile(profileId) && deleteProfileInternal(
                     profileId = profileId,
                     excludedCapsuleId = excludedCapsuleId,
                     recallAlreadyDeleted = true,
@@ -5753,7 +5744,7 @@ class BrowserController(
 
     /** The settings sheet offers «Delete» on the same terms [deleteProfileAsync] accepts it. */
     fun canDeleteProfile(profileId: String): Boolean =
-        profiles.any { it.id == profileId } && !isSyncedProfile(profileId) &&
+        !browsingDataClearPending && profiles.any { it.id == profileId } && !isSyncedProfile(profileId) &&
             !isBoundSyncProfile(profileId) && profileId !in lockedProfileIds &&
             deletionFallbackProfile(profileId) != null
 
@@ -5770,6 +5761,7 @@ class BrowserController(
         recallAlreadyDeleted: Boolean,
     ): Boolean {
         if (
+            browsingDataClearPending ||
             localProfiles.size <= 1 ||
             isSyncedProfile(profileId) ||
             isBoundSyncProfile(profileId) ||
@@ -7178,7 +7170,7 @@ class BrowserController(
         browserEngineSessions[tabId]?.savePageAsPdf(onResult) ?: onResult(null)
 
     fun selectTab(tabId: String) {
-        if (activeTabs.none { it.id == tabId }) return
+        if (browsingDataClearPending || activeTabs.none { it.id == tabId }) return
         if (activeCapsuleTabId != null && activeCapsuleTabId != tabId) leaveSiteCapsule()
         val nowMillis = System.currentTimeMillis()
         touchTab(selectedTabId, nowMillis)
@@ -7280,6 +7272,7 @@ class BrowserController(
     fun closeTabFromUser(tabId: String) = closeTab(tabId, offerUndo = true)
 
     private fun closeTab(tabId: String, offerUndo: Boolean) {
+        if (browsingDataClearPending) return
         val nowMillis = System.currentTimeMillis()
         val index = tabs.indexOfFirst { it.id == tabId }
         if (index < 0) return
@@ -8952,6 +8945,7 @@ class BrowserController(
         siteDomainSettings.forEach(ProfileSiteDomains::clearAll)
         siteExceptionRevision++
         ReaderLibraryRepository.get(activity).clearReadingProgress()
+        ListenSession.get(activity).close()
         clearIncognitoProfile()
         tabs.indices.forEach { index ->
             tabs[index] = tabs[index].copy(blockedCount = 0, canGoBack = false, canGoForward = false)
@@ -9227,6 +9221,7 @@ class BrowserController(
         stopInlineVideoGestureHaptic()
         mediaLayout.cancel()
         if (lockClosedProfiles) profileLock.onAppClosed()
+        siteDataDeletion.commit()
         addressBar.cancelAutoDockProbe()
         downloadRouter.close()
         dismissClosedTabUndo()
@@ -12522,6 +12517,7 @@ class BrowserController(
      * inactive, so neither the screen nor TalkBack can reach it.
      */
     private fun suspendLockedTabs(tabIds: Set<String>, hidesSelectedTab: Boolean) {
+        ListenSession.get(activity).closeForLockedAccess(lockedProfileIds, privateTabsLock.isLocked, tabs.any(BrowserTab::isIncognito))
         tabIds.forEach { tabId -> invalidateMedia3OwnerFor(tabId) }
         tabIds.mapNotNull(browserEngineSessions::get)
             .forEach { session -> session.executeMediaCommand(GeckoMediaCommand.Pause) }
@@ -13365,6 +13361,7 @@ class BrowserController(
     }
 
     private fun clearIncognitoProfile() {
+        ListenSession.get(activity).closeIfPrivate()
         browserEngineSessionFactory.clearPrivateData()
         hiddenDistractions.endPrivateSession()
         siteDomainSettings.forEach(ProfileSiteDomains::clearPrivate)

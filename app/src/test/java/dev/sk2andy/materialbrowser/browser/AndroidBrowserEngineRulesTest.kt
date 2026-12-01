@@ -75,4 +75,19 @@ class AndroidBrowserEngineRulesTest {
             webView.sitePermissions,
         )
     }
+
+    @Test
+    fun `system WebView disables toppings capability when WebView lacks world injection`() {
+        val unsupported = AndroidBrowserEngineRules.capabilities(
+            kind = AndroidBrowserEngineKind.SystemWebView,
+            systemWebViewToppingsSupported = false,
+        )
+        val gecko = AndroidBrowserEngineRules.capabilities(
+            kind = AndroidBrowserEngineKind.GeckoView,
+            systemWebViewToppingsSupported = false,
+        )
+
+        assertFalse(unsupported.toppings)
+        assertTrue(gecko.toppings)
+    }
 }

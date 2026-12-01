@@ -80,4 +80,17 @@ class ListenRulesTest {
         assertEquals("61:01", ListenRules.clock(3661))
         assertEquals("0:00", ListenRules.clock(-5))
     }
+
+    @Test
+    fun `listening stops when private tabs lock or end or when its profile locks`() {
+        val privateItem = article.copy(isPrivate = true, profileId = "home")
+        val workItem = article.copy(isPrivate = false, profileId = "work")
+
+        assertFalse(ListenRules.shouldStopForLockedAccess(null, setOf("work"), privateTabsLocked = true, hasPrivateTabs = false))
+        assertFalse(ListenRules.shouldStopForLockedAccess(privateItem, emptySet(), privateTabsLocked = false, hasPrivateTabs = true))
+        assertTrue(ListenRules.shouldStopForLockedAccess(privateItem, emptySet(), privateTabsLocked = true, hasPrivateTabs = true))
+        assertTrue(ListenRules.shouldStopForLockedAccess(privateItem, emptySet(), privateTabsLocked = false, hasPrivateTabs = false))
+        assertTrue(ListenRules.shouldStopForLockedAccess(workItem, setOf("work"), privateTabsLocked = false, hasPrivateTabs = false))
+        assertFalse(ListenRules.shouldStopForLockedAccess(workItem, setOf("home"), privateTabsLocked = true, hasPrivateTabs = false))
+    }
 }

@@ -30,10 +30,13 @@ internal class ProfileSiteDomains(
         return true
     }
 
-    /** After the workspaces load: marks of a workspace that no longer exists are dropped. */
-    fun keepProfiles(profileIds: Set<String>) {
-        permanent.keys.retainAll(profileIds)
-        save(permanent.toMap())
+    /** After the workspaces load: marks of a workspace that no longer exists are dropped unless profiles were unreadable. */
+    fun keepProfiles(
+        profileIds: Set<String>,
+        storedProfilesUnreadable: Boolean = false,
+    ) {
+        if (storedProfilesUnreadable) return
+        if (permanent.keys.retainAll(profileIds)) save(permanent.toMap())
     }
 
     fun forgetProfile(profileId: String) {
