@@ -243,6 +243,24 @@ class ArgumentAssemblyTest(unittest.TestCase):
             targets,
         )
 
+    def test_resume_targets_allow_whole_class_false_never_collapses(self):
+        discovered = [
+            ("pkg.ClassA", "m1"),
+            ("pkg.ClassA", "m2"),
+            ("pkg.ClassB", "m1"),
+            ("pkg.ClassB", "m2"),
+        ]
+        completed = {("pkg.ClassA", "m1")}
+        targets = runner.build_resume_targets(discovered, completed, allow_whole_class=False)
+        self.assertEqual(
+            [
+                ("pkg.ClassA#m2", "pkg.ClassA#m2"),
+                ("pkg.ClassB#m1", "pkg.ClassB#m1"),
+                ("pkg.ClassB#m2", "pkg.ClassB#m2"),
+            ],
+            targets,
+        )
+
 
 class StdinAndTimeoutTest(unittest.TestCase):
     def test_adb_and_run_instrument_pass_stdin_devnull(self):
@@ -583,13 +601,10 @@ class ShardEndToEndTest(unittest.TestCase):
             )
             # Main run completes only 1 of 4 tests and drops without INSTRUMENTATION_CODE.
             truncated_main = self._status_pass("pkg.ClassA", "m1")[:-1]
-            # Resume runs ClassA#m2, then whole ClassB.
+            # Sharded resume must run ClassA#m2, ClassB#m1, ClassB#m2 individually (never bare ClassB).
             resume_a2 = self._status_pass("pkg.ClassA", "m2")
-            resume_b = (
-                self._status_pass("pkg.ClassB", "m1")[:-1]
-                + self._status_pass("pkg.ClassB", "m2")[:-1]
-                + ["INSTRUMENTATION_CODE: -1\n"]
-            )
+            resume_b1 = self._status_pass("pkg.ClassB", "m1")
+            resume_b2 = self._status_pass("pkg.ClassB", "m2")
 
             device = FakeAdbDevice(
                 shard="6",
@@ -597,7 +612,8 @@ class ShardEndToEndTest(unittest.TestCase):
                 scripted_runs=[
                     (truncated_main, 255),
                     (resume_a2, 0),
-                    (resume_b, 0),
+                    (resume_b1, 0),
+                    (resume_b2, 0),
                 ],
                 offline_on_labels={"resuming incomplete shard"},
             )
@@ -620,6 +636,12 @@ class ShardEndToEndTest(unittest.TestCase):
             self.assertEqual(0, rc)
             self.assertIn("resuming incomplete shard", device.ensure_labels)
             self.assertIn(["adb", "reconnect", "offline"], [list(c) for c in device.calls])
+            resume_cmds = device.instrument_commands[2:]
+            self.assertEqual(3, len(resume_cmds))
+            self.assertIn("pkg.ClassA#m2", resume_cmds[0])
+            self.assertIn("pkg.ClassB#m1", resume_cmds[1])
+            self.assertIn("pkg.ClassB#m2", resume_cmds[2])
+            self.assertFalse(any(" -e class pkg.ClassB " in f" {cmd} " for cmd in resume_cmds))
             parsed = instrumented_summary.read_results(
                 out_dir / "results" / "1" / "TEST-emulator.xml"
             )
@@ -632,6 +654,97 @@ class ShardEndToEndTest(unittest.TestCase):
                 ],
                 [(r.class_name, r.method) for r in parsed],
             )
+
+    def test_transient_resume_start_failure_recovers_after_ensure_device(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=False)
+            out_dir = root / "shard-4"
+
+            discovered_stream = (
+                self._status_pass("pkg.ClassA", "m1")[:-1]
+                + self._status_pass("pkg.ClassA", "m2")[:-1]
+                + ["INSTRUMENTATION_CODE: -1\n"]
+            )
+            truncated_main = self._status_pass("pkg.ClassA", "m1")[:-1]
+            transient_fail = (["INSTRUMENTATION_FAILED: device offline\n"], 1)
+            recovered_a2 = self._status_pass("pkg.ClassA", "m2")
+
+            device = FakeAdbDevice(
+                shard="4",
+                scripted_discovery=[(discovered_stream, 0)],
+                scripted_runs=[
+                    (truncated_main, 255),
+                    transient_fail,
+                    (recovered_a2, 0),
+                ],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="4",
+                shards=8,
+                flavor="Full",
+                filter_str="",
+                video_shard=True,
+                video_class=runner.DEFAULT_VIDEO_CLASS,
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+            )
+            self.assertEqual(0, rc)
+            self.assertEqual(2, device.ensure_labels.count("resuming incomplete shard"))
+            parsed = instrumented_summary.read_results(
+                out_dir / "results" / "1" / "TEST-emulator.xml"
+            )
+            self.assertEqual(
+                [("pkg.ClassA", "m1"), ("pkg.ClassA", "m2")],
+                [(r.class_name, r.method) for r in parsed],
+            )
+
+    def test_persistent_resume_start_failure_stops_after_retry_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=False)
+            out_dir = root / "shard-4"
+
+            discovered_stream = (
+                self._status_pass("pkg.ClassA", "m1")[:-1]
+                + self._status_pass("pkg.ClassA", "m2")[:-1]
+                + ["INSTRUMENTATION_CODE: -1\n"]
+            )
+            truncated_main = self._status_pass("pkg.ClassA", "m1")[:-1]
+            persistent_fail = (["INSTRUMENTATION_FAILED: device offline\n"], 1)
+
+            device = FakeAdbDevice(
+                shard="4",
+                scripted_discovery=[(discovered_stream, 0)],
+                scripted_runs=[
+                    (truncated_main, 255),
+                    persistent_fail,
+                    persistent_fail,
+                    persistent_fail,
+                ],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="4",
+                shards=8,
+                flavor="Full",
+                filter_str="",
+                video_shard=True,
+                video_class=runner.DEFAULT_VIDEO_CLASS,
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+            )
+            self.assertEqual(1, rc)
+            self.assertEqual(3, device.ensure_labels.count("resuming incomplete shard"))
 
     def test_partial_drop_without_discovery_writes_partial_xml_and_fails_shard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -807,6 +920,65 @@ class ShardEndToEndTest(unittest.TestCase):
             )
             self.assertEqual(0, rc)
             self.assertFalse((out_dir / "extra-runs").exists())
+
+    def test_resume_does_not_loop_when_whole_class_returns_zero_tests_after_prior_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=False)
+            out_dir = root / "shard-video"
+
+            discovered_stream = (
+                self._status_pass("pkg.ClassA", "m1")[:-1]
+                + self._status_pass("pkg.ClassA", "m2")[:-1]
+                + self._status_pass("pkg.ClassB", "b1")[:-1]
+                + self._status_pass("pkg.ClassB", "b2")[:-1]
+                + ["INSTRUMENTATION_CODE: -1\n"]
+            )
+            truncated_main = ([], 255)
+            resume_a_drop = (self._status_pass("pkg.ClassA", "m1")[:-1], 255)
+            resume_a2_ok = (self._status_pass("pkg.ClassA", "m2"), 0)
+            zero_tests_clean = (
+                ["INSTRUMENTATION_RESULT: stream=\n", "OK (0 tests)\n", "INSTRUMENTATION_CODE: -1\n"],
+                0,
+            )
+
+            test_case = self
+
+            class BoundedDevice(FakeAdbDevice):
+                def run_instrument(self, remote_cmd: str, **kwargs):
+                    if len(self.instrument_commands) >= 10:
+                        test_case.fail(
+                            f"Infinite resume loop detected after {len(self.instrument_commands)} runs: {remote_cmd}"
+                        )
+                    return super().run_instrument(remote_cmd, **kwargs)
+
+            device = BoundedDevice(
+                shard="video",
+                scripted_discovery=[(discovered_stream, 0)],
+                scripted_runs=[
+                    truncated_main,
+                    resume_a_drop,
+                    resume_a2_ok,
+                    *[zero_tests_clean for _ in range(10)],
+                ],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="video",
+                shards=8,
+                flavor="Full",
+                filter_str="",
+                video_shard=True,
+                video_class="pkg.ClassA",
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+            )
+            self.assertEqual(1, rc)
+            self.assertLessEqual(len(device.instrument_commands), 6)
 
 
 if __name__ == "__main__":

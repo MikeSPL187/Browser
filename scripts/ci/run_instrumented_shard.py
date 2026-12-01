@@ -41,8 +41,8 @@ DIAGNOSTICS_CLASSES = ("GeckoDomDiagnostics", "GeckoPerformanceDiagnostics")
 SCREEN_WALK_CLASS = "AppScreenWalkInstrumentedTest"
 
 DEFAULT_INACTIVITY_TIMEOUT_S = 300.0
-DEFAULT_MAX_SHARD_SECONDS = 1680.0
-DEFAULT_TOTAL_BUDGET_SECONDS = 1920.0
+DEFAULT_MAX_SHARD_SECONDS = 1800.0
+DEFAULT_TOTAL_BUDGET_SECONDS = 1980.0
 DISCOVERY_TIMEOUT_S = 120.0
 
 FLAVOR_APP_IDS = {
@@ -380,12 +380,15 @@ def build_resume_targets(
     completed: set[tuple[str, str]],
     *,
     split_classes: set[str] | None = None,
+    allow_whole_class: bool = True,
 ) -> list[tuple[str, str]]:
     """Returns ordered (label, class_arg) targets for unrun tests in discovered.
 
-    AndroidTestOrchestrator only runs the first entry of a comma-separated -e class list, so we
-    resume per whole class when every method of that class is unrun (excluding
-    AppScreenWalkInstrumentedTest and any class in split_classes), and per class#method otherwise.
+    AndroidTestOrchestrator only runs the first entry of a comma-separated -e class list, so when
+    allow_whole_class is True (unsharded runs), we resume per whole class if every method of that
+    class is unrun (excluding AppScreenWalkInstrumentedTest and any class in split_classes), and per
+    class#method otherwise. For sharded runs, allow_whole_class must be False so resume never runs
+    methods belonging to other shards.
     """
     remaining = [item for item in discovered if item not in completed]
     if not remaining:
@@ -404,7 +407,8 @@ def build_resume_targets(
     for cls, methods in class_rem_methods.items():
         is_screen_walk = cls == SCREEN_WALK_CLASS or cls.endswith(f".{SCREEN_WALK_CLASS}")
         if (
-            len(methods) > 1
+            allow_whole_class
+            and len(methods) > 1
             and len(methods) == class_all_counts.get(cls, 0)
             and not is_screen_walk
             and cls not in forced_split
@@ -848,9 +852,12 @@ def execute_shard_entry_with_resume(
     if not discovered:
         return False
 
-    attempted_singletons: set[str] = set()
+    is_sharded = any(key in ("numShards", "shardIndex") for key, _ in extra_args)
+    singleton_attempts: dict[str, int] = {}
     split_classes: set[str] = set()
     discovered_set = set(discovered)
+    consecutive_start_failures = 0
+    max_consecutive_start_failures = 2
 
     while len(merged.keys() & discovered_set) < len(discovered_set):
         if device._monotonic() >= main_deadline:
@@ -868,17 +875,20 @@ def execute_shard_entry_with_resume(
             discovered,
             set(merged.keys()),
             split_classes=split_classes,
+            allow_whole_class=not is_sharded,
         )
-        pending_targets = [t for t in targets if t[1] not in attempted_singletons]
+        pending_targets = [
+            t for t in targets if singleton_attempts.get(t[1], 0) < 2
+        ]
         if not pending_targets:
             return False
 
         progressed = False
+        did_split = False
+        retrying_transient = False
         for target_label, class_arg in pending_targets:
             if device._monotonic() >= main_deadline:
                 return False
-            if "#" in class_arg:
-                attempted_singletons.add(class_arg)
 
             step_budget = max(1.0, main_deadline - device._monotonic())
             logcat_offset = (
@@ -897,14 +907,26 @@ def execute_shard_entry_with_resume(
                 max_run_seconds=step_budget,
             )
             if did_run_fail_to_start(res_outcome, res_rc):
+                consecutive_start_failures += 1
                 print(
                     f"::warning::Shard {device.shard}: resume step {target_label} failed to start "
                     f"(rc={res_rc}, failed={res_outcome.instrumentation_failed}, error={res_outcome.runner_error})",
                     flush=True,
                 )
                 if "#" not in class_arg:
-                    split_classes.add(class_arg)
+                    if class_arg not in split_classes:
+                        split_classes.add(class_arg)
+                        did_split = True
+                else:
+                    singleton_attempts[class_arg] = singleton_attempts.get(class_arg, 0) + 1
+                if consecutive_start_failures > max_consecutive_start_failures:
+                    return False
+                retrying_transient = True
                 break
+
+            consecutive_start_failures = 0
+            if "#" in class_arg:
+                singleton_attempts[class_arg] = 2
 
             before = len(merged)
             merge_cases(merged, res_outcome.cases)
@@ -917,13 +939,16 @@ def execute_shard_entry_with_resume(
 
             if res_outcome.instrumentation_code is None or res_outcome.timed_out:
                 if "#" not in class_arg:
-                    split_classes.add(class_arg)
+                    if class_arg not in split_classes:
+                        split_classes.add(class_arg)
+                        did_split = True
+                retrying_transient = True
                 break
         else:
             if len(merged.keys() & discovered_set) >= len(discovered_set):
                 return True
 
-        if not progressed and not split_classes:
+        if not progressed and not did_split and not retrying_transient:
             return False
 
     return True
