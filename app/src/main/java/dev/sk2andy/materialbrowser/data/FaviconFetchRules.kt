@@ -10,7 +10,7 @@ internal object FaviconFetchRules {
         val page = runCatching { URI(pageUrl.trim()) }.getOrNull() ?: return null
         val scheme = page.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" }
             ?: return null
-        val host = page.host?.takeIf(String::isNotBlank) ?: return null
+        val host = page.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
         if (page.rawUserInfo != null) return null
         return runCatching {
             URI(scheme, null, host, page.port, "/favicon.ico", null, null).toASCIIString()
