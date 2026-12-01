@@ -184,5 +184,11 @@ class MemoryBudgetTest(unittest.TestCase):
         self.assertFalse(any("Ashmem" in line for line in lines))
         self.assertEqual(memory_budget.category_lines({}, {"processes": [{"process": "main", "pss_mb": 1.0}]}), [])
 
+    def test_measure_rejects_non_positive_tabs(self):
+        with self.assertRaises(ValueError):
+            memory_budget.measure(PACKAGE, "http://127.0.0.1:8080/", 0)
+        with self.assertRaises(ValueError):
+            memory_budget.measure(PACKAGE, "http://127.0.0.1:8080/", -2)
+
 if __name__ == "__main__":
     unittest.main()

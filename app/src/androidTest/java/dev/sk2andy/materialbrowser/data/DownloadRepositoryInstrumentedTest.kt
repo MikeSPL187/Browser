@@ -6,6 +6,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -245,8 +246,8 @@ class DownloadRepositoryInstrumentedTest {
     }
 
     private fun awaitEntry(condition: (DownloadEntry) -> Boolean): DownloadEntry {
-        val deadline = System.currentTimeMillis() + 30_000L
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
             repository.snapshot().firstOrNull(condition)?.let { entry -> return entry }
             Thread.sleep(200)
         }

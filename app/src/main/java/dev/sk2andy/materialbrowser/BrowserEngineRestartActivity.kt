@@ -9,6 +9,17 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 
+internal object BrowserEngineRestartRules {
+    fun shouldKillMainProcess(mainProcessId: Int, currentProcessId: Int): Boolean =
+        mainProcessId > 0 && mainProcessId != currentProcessId
+
+    fun shouldContinueWaiting(
+        mainProcessRunning: Boolean,
+        nowUptimeMillis: Long,
+        deadlineUptimeMillis: Long,
+    ): Boolean = mainProcessRunning && nowUptimeMillis < deadlineUptimeMillis
+}
+
 /** Relaunches the browser from a separate process after an engine change. */
 class BrowserEngineRestartActivity : Activity() {
     private var relaunchStarted = false
@@ -23,7 +34,7 @@ class BrowserEngineRestartActivity : Activity() {
         if (relaunchStarted) return
         relaunchStarted = true
         val mainProcessId = intent.getIntExtra(EXTRA_MAIN_PROCESS_ID, INVALID_PROCESS_ID)
-        if (mainProcessId > 0 && mainProcessId != Process.myPid()) {
+        if (BrowserEngineRestartRules.shouldKillMainProcess(mainProcessId, Process.myPid())) {
             Process.killProcess(mainProcessId)
         }
         awaitMainProcessExit(
@@ -33,11 +44,18 @@ class BrowserEngineRestartActivity : Activity() {
     }
 
     private fun awaitMainProcessExit(mainProcessId: Int, deadlineUptimeMillis: Long) {
+        if (isFinishing || isDestroyed) return
         val mainProcessRunning = mainProcessId > 0 &&
-            getSystemService(ActivityManager::class.java).runningAppProcesses
+            getSystemService(ActivityManager::class.java)?.runningAppProcesses
                 ?.any { process -> process.pid == mainProcessId } == true
-        if (mainProcessRunning && SystemClock.uptimeMillis() < deadlineUptimeMillis) {
-            window.decorView.postDelayed(
+        if (
+            BrowserEngineRestartRules.shouldContinueWaiting(
+                mainProcessRunning = mainProcessRunning,
+                nowUptimeMillis = SystemClock.uptimeMillis(),
+                deadlineUptimeMillis = deadlineUptimeMillis,
+            )
+        ) {
+            window?.decorView?.postDelayed(
                 { awaitMainProcessExit(mainProcessId, deadlineUptimeMillis) },
                 PROCESS_EXIT_POLL_MILLIS,
             )

@@ -35,46 +35,52 @@ class WebRtcBlockerScriptInstrumentedTest {
         val pageLoaded = CountDownLatch(1)
         val createdView = AtomicReference<WebView>()
         instrumentation.runOnMainSync {
-            createdView.set(
-                WebView(instrumentation.targetContext).apply {
-                    settings.javaScriptEnabled = true
-                    WebViewCompat.addDocumentStartJavaScript(
-                        this,
-                        WebRtcBlockerScript.installScript,
-                        setOf("*"),
-                    )
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView, url: String) {
-                            pageLoaded.countDown()
-                        }
+            val created = WebView(instrumentation.targetContext).apply {
+                settings.javaScriptEnabled = true
+                WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    WebRtcBlockerScript.installScript,
+                    setOf("*"),
+                )
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        pageLoaded.countDown()
                     }
-                    loadDataWithBaseURL(
-                        "https://webrtc.test/",
-                        """
-                            <html><body>
-                              <script>
-                                const tryPeerConnection = () => {
-                                  try { new RTCPeerConnection(); return "allowed"; }
-                                  catch (error) { return error.name; }
-                                };
-                                window.topResult = tryPeerConnection();
-                                window.RTCPeerConnection = function() {};
-                                window.overwriteResult = tryPeerConnection();
-                              </script>
-                              <iframe srcdoc='<html><body>frame</body></html>'></iframe>
-                            </body></html>
-                        """.trimIndent(),
-                        "text/html",
-                        "utf-8",
-                        null,
-                    )
-                },
-            )
+                }
+                loadDataWithBaseURL(
+                    "https://webrtc.test/",
+                    """
+                        <html><body>
+                          <script>
+                            const tryCtor = (name) => {
+                              try { new window[name](); return "allowed"; }
+                              catch (error) { return error.name; }
+                            };
+                            window.topResult = tryCtor("RTCPeerConnection");
+                            window.dataChannelResult = tryCtor("RTCDataChannel");
+                            window.sessionDescResult = tryCtor("RTCSessionDescription");
+                            window.iceCandidateResult = tryCtor("RTCIceCandidate");
+                            window.RTCPeerConnection = function() {};
+                            window.overwriteResult = tryCtor("RTCPeerConnection");
+                          </script>
+                          <iframe srcdoc='<html><body>frame</body></html>'></iframe>
+                        </body></html>
+                    """.trimIndent(),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+            }
+            createdView.set(created)
+            webView.set(created)
         }
         assertTrue(pageLoaded.await(RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-        val view = createdView.get().also(webView::set)
+        val view = requireNotNull(createdView.get())
 
         assertEquals("NotAllowedError", evaluate(view, "window.topResult"))
+        assertEquals("NotAllowedError", evaluate(view, "window.dataChannelResult"))
+        assertEquals("NotAllowedError", evaluate(view, "window.sessionDescResult"))
+        assertEquals("NotAllowedError", evaluate(view, "window.iceCandidateResult"))
         assertEquals("NotAllowedError", evaluate(view, "window.overwriteResult"))
         assertEquals(
             "NotAllowedError",

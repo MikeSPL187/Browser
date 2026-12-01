@@ -11,6 +11,32 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 
+/** Pure filesystem storage helpers for [CrashJournal], atomic against mid-crash kills. */
+internal object CrashJournalStorage {
+    fun writeAndTrim(directory: File, file: CrashReportFile, text: String) {
+        directory.mkdirs()
+        val destination = File(directory, file.fileName)
+        val temp = File(directory, "${file.fileName}.tmp")
+        temp.writeText(text)
+        if (!temp.renameTo(destination)) {
+            destination.writeText(text)
+            temp.delete()
+        }
+        CrashReportRules.overflow(directory.list().orEmpty().toList())
+            .forEach { File(directory, it).delete() }
+    }
+
+    fun listReports(directory: File): List<CrashReportFile> = directory.list().orEmpty()
+        .mapNotNull(CrashReportFile::parse)
+        .sortedByDescending(CrashReportFile::timeMillis)
+
+    fun readCombined(directory: File): String = CrashReportRules.combine(
+        listReports(directory).mapNotNull { file ->
+            runCatching { File(directory, file.fileName).readText() }.getOrNull()
+        },
+    )
+}
+
 /**
  * Vola's local crash journal (#123, H1): at most [CrashReportRules.MAX_REPORTS] text reports in
  * `no_backup`, outside backups and device transfer. Nothing is sent anywhere; the person copies or
@@ -26,9 +52,7 @@ internal class CrashJournal(context: Context) {
     /** Writes a report now, on the crashing thread: the process ends right after. */
     fun record(file: CrashReportFile, text: String) {
         runCatching {
-            directory.mkdirs()
-            File(directory, file.fileName).writeText(text)
-            trim()
+            CrashJournalStorage.writeAndTrim(directory, file, text)
         }
     }
 
@@ -81,25 +105,14 @@ internal class CrashJournal(context: Context) {
 
     /** Every stored report, newest first, as one text. */
     @WorkerThread
-    fun combinedText(): String = CrashReportRules.combine(
-        reportFiles().mapNotNull { file ->
-            runCatching { File(directory, file.fileName).readText() }.getOrNull()
-        },
-    )
+    fun combinedText(): String = CrashJournalStorage.readCombined(directory)
 
     fun markSeen() {
         val newest = reportFiles().maxOfOrNull(CrashReportFile::timeMillis) ?: return
         preferences.edit { putLong(KEY_LAST_SEEN, newest) }
     }
 
-    private fun reportFiles(): List<CrashReportFile> = directory.list().orEmpty()
-        .mapNotNull(CrashReportFile::parse)
-        .sortedByDescending(CrashReportFile::timeMillis)
-
-    private fun trim() {
-        CrashReportRules.overflow(directory.list().orEmpty().toList())
-            .forEach { File(directory, it).delete() }
-    }
+    private fun reportFiles(): List<CrashReportFile> = CrashJournalStorage.listReports(directory)
 
     private fun ApplicationExitInfo.toProcessExit(): ProcessExit? {
         val kind = when (reason) {
