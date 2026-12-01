@@ -17,7 +17,10 @@ const inlineVideoGestureHapticPhases = new Set([
   "confirm",
 ]);
 const contentPolicyRetryDelaysMillis = [25, 50, 100, 200, 400, 800, 1200];
+const RECONNECT_DELAYS_MILLIS = [100, 250, 500, 1000, 2000];
 let nativePort = null;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
 let cookieRules = null;
 let cookieRulesPromise = null;
 // Vola's own Gecko blocker (network_blocker.js): lists load once, on the first policy that asks.
@@ -273,6 +276,9 @@ function ensureCookieRules() {
     cookieRulesPromise = loadCookieRules().then((rules) => {
       cookieRules = rules;
       return rules;
+    }, (error) => {
+      cookieRulesPromise = null;
+      throw error;
     });
   }
   return cookieRulesPromise;
@@ -670,28 +676,76 @@ function flushEvents() {
   pendingEvents.clear();
 }
 
+function isExtensionUrl(url) {
+  return typeof url === "string" && url.startsWith("moz-extension://");
+}
+
+function isExtensionContextRequest(details) {
+  if (isExtensionUrl(details?.originUrl) || isExtensionUrl(details?.documentUrl)) {
+    return true;
+  }
+  return Array.isArray(details?.frameAncestors) &&
+    details.frameAncestors.some((ancestor) => isExtensionUrl(ancestor?.url));
+}
+
+function topFrameHostFromDetails(details) {
+  if (Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0) {
+    const topAncestor = details.frameAncestors.find((ancestor) => ancestor?.frameId === 0) ||
+      details.frameAncestors[details.frameAncestors.length - 1];
+    return hostFromUrl(topAncestor?.url);
+  }
+  if (details?.frameId === 0 || details?.type === "sub_frame") {
+    return hostFromUrl(details.documentUrl) || hostFromUrl(details.originUrl);
+  }
+  return null;
+}
+
+browser.webNavigation?.onCommitted?.addListener((details) => {
+  if (details?.frameId !== 0 || !Number.isInteger(details.tabId) || details.tabId < 0) return;
+  inlineVideosByTab.delete(details.tabId);
+  publishInlineVideoState(details.tabId);
+  const token = tokenByTab.get(details.tabId);
+  const policy = token && policiesByToken.get(token);
+  if (policy) {
+    policy.pageHost = hostFromUrl(details.url);
+    scheduleContentPolicy(details.tabId);
+  }
+});
+
+const MAX_TRACKED_REQUESTS = 512;
+
+function trackMainFrameRequest(requestId, entry) {
+  if (typeof requestId !== "string") return;
+  if (mainFrameRequestsById.has(requestId)) mainFrameRequestsById.delete(requestId);
+  while (mainFrameRequestsById.size >= MAX_TRACKED_REQUESTS) {
+    const oldestKey = mainFrameRequestsById.keys().next().value;
+    if (oldestKey === undefined) break;
+    mainFrameRequestsById.delete(oldestKey);
+  }
+  mainFrameRequestsById.set(requestId, entry);
+}
+
 browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (!Number.isInteger(details?.tabId) || details.tabId < 0) return {};
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (details.type === "main_frame") {
-    inlineVideosByTab.delete(details.tabId);
-    publishInlineVideoState(details.tabId);
     if (policy) {
-      policy.pageHost = hostFromUrl(details.url);
-      if (typeof details.requestId === "string") {
-        mainFrameRequestsById.set(details.requestId, {
-          token,
-          revision: policy.revision,
-          navigationGeneration: policy.navigationGeneration,
-        });
-      }
+      trackMainFrameRequest(details.requestId, {
+        token,
+        revision: policy.revision,
+        navigationGeneration: policy.navigationGeneration,
+      });
       scheduleContentPolicy(details.tabId);
     }
     return {};
   }
-  if (!policy) return { cancel: true };
+  if (!policy) {
+    return isExtensionContextRequest(details) ? {} : { cancel: true };
+  }
+  if (isExtensionUrl(details.originUrl)) return {};
   const requestHost = hostFromUrl(details.url);
-  const pageHost = policy.pageHost;
+  const pageHost = topFrameHostFromDetails(details) || policy.pageHost;
   if (!requestHost) return {};
   const observesCompatibility = Array.isArray(policy.compatibilityRequestHosts) &&
     policy.compatibilityRequestHosts.some((host) => hostMatches(requestHost, host));
@@ -757,6 +811,10 @@ browser.webRequest.onHeadersReceived.addListener((details) => {
   });
 }, { urls: ["http://*/*", "https://*/*"] }, ["responseHeaders"]);
 
+browser.webRequest.onCompleted?.addListener((details) => {
+  if (details.type === "main_frame") mainFrameRequestsById.delete(details.requestId);
+}, { urls: ["http://*/*", "https://*/*"] });
+
 browser.webRequest.onErrorOccurred.addListener((details) => {
   if (details.type === "main_frame") mainFrameRequestsById.delete(details.requestId);
 }, { urls: ["http://*/*", "https://*/*"] });
@@ -777,12 +835,19 @@ browser.runtime.onMessage.addListener((message, sender) => {
     Number.isSafeInteger(message.revision)
   ) {
     const policy = policiesByToken.get(message.token);
-    if (policy && message.revision >= 1 && message.revision <= policy.revision && nativePort) {
+    if (
+      policy &&
+      tokenByTab.get(sender.tab.id) === message.token &&
+      message.revision >= 1 &&
+      message.revision <= policy.revision &&
+      nativePort
+    ) {
       nativePort.postMessage({
         type: "session-bound",
         protocolVersion: PROTOCOL_VERSION,
         token: message.token,
         revision: message.revision,
+        tabId: sender.tab.id,
       });
     }
     return undefined;
@@ -1002,11 +1067,26 @@ function extractReader(message) {
 
 function probeDom(message) {
   const policy = policiesByToken.get(message.token);
-  if (policy?.domDiagnosticsEnabled !== true || policy.revision !== message.revision ||
+  if (!policy || policy.revision !== message.revision ||
       policy.navigationGeneration !== message.navigationGeneration ||
       !Number.isSafeInteger(message.requestId)) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "dom-probe-result", protocolVersion: PROTOCOL_VERSION,
+      token: message.token, revision: message.revision, requestId: message.requestId,
+      navigationGeneration: message.navigationGeneration, payload: null,
+    });
+  };
+  if (policy.domDiagnosticsEnabled !== true) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const postResult = (payload) => {
     const current = policiesByToken.get(message.token);
     if (!nativePort || current?.domDiagnosticsEnabled !== true ||
@@ -1036,9 +1116,28 @@ function probeTextInputOcclusion(message) {
   const viewportRect = normalizedViewportRect(message.viewportRect);
   if (!policy || policy.revision !== message.revision ||
       policy.navigationGeneration !== message.navigationGeneration ||
-      !Number.isSafeInteger(message.requestId) || !viewportRect) return;
+      !Number.isSafeInteger(message.requestId)) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "text-input-occlusion-result",
+      protocolVersion: PROTOCOL_VERSION,
+      token: message.token,
+      revision: message.revision,
+      navigationGeneration: message.navigationGeneration,
+      requestId: message.requestId,
+      result: 0,
+    });
+  };
+  if (!viewportRect) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const postResult = (result) => {
     const current = policiesByToken.get(message.token);
     if (!nativePort || current?.revision !== message.revision ||
@@ -1058,7 +1157,7 @@ function probeTextInputOcclusion(message) {
     type: "text-input-occlusion-probe",
     viewportRect,
     focusedOnly: message.focusedOnly === true,
-  }, { frameId: 0 }).then(postResult, () => postResult(false));
+  }, { frameId: 0 }).then(postResult, () => postResult(0));
 }
 
 function updatePictureInPicturePlayback(message) {
@@ -1070,8 +1169,6 @@ function updatePictureInPicturePlayback(message) {
   ) {
     return;
   }
-  const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
   const preparationRequested = Number.isSafeInteger(message.requestId);
   if (
     preparationRequested &&
@@ -1086,6 +1183,23 @@ function updatePictureInPicturePlayback(message) {
       )
     )
   ) return;
+  const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
+  if (!tabEntry) {
+    if (preparationRequested && nativePort) {
+      nativePort.postMessage({
+        type: "picture-in-picture-playback-result",
+        protocolVersion: PROTOCOL_VERSION,
+        token: message.token,
+        revision: message.revision,
+        navigationGeneration: message.navigationGeneration,
+        requestId: message.requestId,
+        prepared: false,
+        documentNonce: "",
+        elementNonce: "",
+      });
+    }
+    return;
+  }
   const payload = {
     type: "picture-in-picture-playback",
     expected: message.expected,
@@ -1140,14 +1254,32 @@ function updateInlineVideoPresentation(message) {
     (
       message.expected &&
       (
-        policy.inlineMediaPlayerEnabled !== true ||
         !/^[a-f0-9]{32}$/.test(message.documentNonce) ||
         !/^[a-f0-9]{32}$/.test(message.elementNonce)
       )
     )
   ) return;
+  const postFailure = () => {
+    if (!nativePort) return;
+    nativePort.postMessage({
+      type: "inline-video-presentation-result",
+      protocolVersion: PROTOCOL_VERSION,
+      token: message.token,
+      revision: message.revision,
+      navigationGeneration: message.navigationGeneration,
+      requestId: message.requestId,
+      accepted: false,
+    });
+  };
+  if (message.expected && policy.inlineMediaPlayerEnabled !== true) {
+    postFailure();
+    return;
+  }
   const tabEntry = Array.from(tokenByTab.entries()).find(([, token]) => token === message.token);
-  if (!tabEntry) return;
+  if (!tabEntry) {
+    postFailure();
+    return;
+  }
   const payload = {
     type: "inline-video-presentation",
     expected: message.expected,
@@ -1214,10 +1346,35 @@ async function applyWebRtcPolicy(message) {
   }
 }
 
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const delay = RECONNECT_DELAYS_MILLIS[
+    Math.min(reconnectAttempt, RECONNECT_DELAYS_MILLIS.length - 1)
+  ];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectNative();
+  }, delay);
+}
+
 function connectNative() {
-  nativePort = browser.runtime.connectNative(NATIVE_APP);
-  nativePort.onMessage.addListener((message) => {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  let currentPort;
+  try {
+    currentPort = browser.runtime.connectNative(NATIVE_APP);
+  } catch (_) {
+    scheduleReconnect();
+    return;
+  }
+  nativePort = currentPort;
+  currentPort.onMessage.addListener((message) => {
+    if (nativePort !== currentPort) return;
     if (!message || message.protocolVersion !== PROTOCOL_VERSION) return;
+    reconnectAttempt = 0;
     if (
       message.type === "webrtc-policy" &&
       Number.isSafeInteger(message.revision)
@@ -1288,14 +1445,28 @@ function connectNative() {
           acknowledgePolicy();
           return;
         }
+        const previousPolicy = policiesByToken.get(message.token);
         policiesByToken.set(message.token, readyPolicy);
+        if (
+          Number.isSafeInteger(message.tabId) &&
+          message.tabId >= 0 &&
+          !tokenByTab.has(message.tabId)
+        ) {
+          tokenByTab.set(message.tabId, message.token);
+        }
         if (readyPolicy.blockAds === true) {
           ensureNetworkBlocker().catch(() => {});
           ensureAdCosmetics().catch(() => {});
         }
         const tabEntry = Array.from(tokenByTab.entries())
           .find(([, token]) => token === message.token);
-        if (readyPolicy.inlineMediaPlayerEnabled !== true && tabEntry) {
+        if (
+          tabEntry &&
+          (
+            readyPolicy.inlineMediaPlayerEnabled !== true ||
+            (previousPolicy && previousPolicy.navigationGeneration !== readyPolicy.navigationGeneration)
+          )
+        ) {
           inlineVideosByTab.delete(tabEntry[0]);
           publishInlineVideoState(tabEntry[0]);
         }
@@ -1352,8 +1523,20 @@ function connectNative() {
       updateInlineVideoPresentation(message);
     }
   });
-  nativePort.onDisconnect.addListener(() => { nativePort = null; });
-  nativePort.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION });
+  currentPort.onDisconnect.addListener(() => {
+    if (nativePort === currentPort) {
+      nativePort = null;
+      scheduleReconnect();
+    }
+  });
+  try {
+    currentPort.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION });
+  } catch (_) {
+    if (nativePort === currentPort) {
+      nativePort = null;
+      scheduleReconnect();
+    }
+  }
 }
 
 connectNative();

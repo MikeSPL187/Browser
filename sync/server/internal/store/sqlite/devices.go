@@ -196,18 +196,42 @@ func (s *Store) Token(ctx context.Context, selector string) (store.Token, error)
 		value := time.Now().UTC()
 		result.Revoked = &value
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, time.Now().UnixMilli(), result.DeviceID)
 	return result, nil
 }
 
+func (s *Store) TouchDeviceLastSeen(ctx context.Context, deviceID string) error {
+	now := time.Now().UnixMilli()
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND (? - last_seen_at) >= 60000`, now, deviceID, now)
+	return err
+}
+
 func (s *Store) ListDevices(ctx context.Context) ([]store.Device, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, public_key_algorithm, public_key, encrypted_name_nonce,
-		       encrypted_name_ciphertext, encrypted_icon_nonce,
-		       encrypted_icon_ciphertext, capabilities_json, created_at,
-		       last_seen_at, revoked_at
-		FROM devices
-		ORDER BY created_at, id`)
+	return s.ListDevicesForWorkspace(ctx, "")
+}
+
+func (s *Store) ListDevicesForWorkspace(ctx context.Context, workspaceID string) ([]store.Device, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if workspaceID == "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, public_key_algorithm, public_key, encrypted_name_nonce,
+			       encrypted_name_ciphertext, encrypted_icon_nonce,
+			       encrypted_icon_ciphertext, capabilities_json, created_at,
+			       last_seen_at, revoked_at
+			FROM devices
+			ORDER BY created_at, id`)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT id, public_key_algorithm, public_key, encrypted_name_nonce,
+			       encrypted_name_ciphertext, encrypted_icon_nonce,
+			       encrypted_icon_ciphertext, capabilities_json, created_at,
+			       last_seen_at, revoked_at
+			FROM devices
+			WHERE workspace_id = ?
+			ORDER BY created_at, id`, workspaceID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -251,13 +275,24 @@ func (s *Store) ListDevices(ctx context.Context) ([]store.Device, error) {
 }
 
 func (s *Store) RevokeDevice(ctx context.Context, deviceID string) error {
+	return s.RevokeDeviceForWorkspace(ctx, "", deviceID)
+}
+
+func (s *Store) RevokeDeviceForWorkspace(ctx context.Context, workspaceID, deviceID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
-	result, err := tx.ExecContext(ctx, `UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, now, deviceID)
+	var (
+		result sql.Result
+	)
+	if workspaceID == "" {
+		result, err = tx.ExecContext(ctx, `UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, now, deviceID)
+	} else {
+		result, err = tx.ExecContext(ctx, `UPDATE devices SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND workspace_id = ?`, now, deviceID, workspaceID)
+	}
 	if err != nil {
 		return err
 	}

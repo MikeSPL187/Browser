@@ -65,8 +65,10 @@ class SnoozedTabStore(context: Context) {
          * the previous list is put back there: the app keeps reading what is really saved.
          */
         fun save(preferences: SharedPreferences, tabs: List<SnoozedTab>): Boolean {
+            val encoded = encodeTabs(tabs)
             val original = preferences.getString(KEY_TABS, null)
-            if (putTabs(preferences.edit(), tabs).commit()) return true
+            if (encoded == original) return true
+            if (preferences.edit().putString(KEY_TABS, encoded).commit()) return true
             preferences.edit().apply {
                 if (original == null) remove(KEY_TABS) else putString(KEY_TABS, original)
             }.commit()
@@ -76,7 +78,9 @@ class SnoozedTabStore(context: Context) {
         fun putTabs(
             editor: SharedPreferences.Editor,
             tabs: List<SnoozedTab>,
-        ): SharedPreferences.Editor {
+        ): SharedPreferences.Editor = editor.putString(KEY_TABS, encodeTabs(tabs))
+
+        internal fun encodeTabs(tabs: List<SnoozedTab>): String {
             val safeTabs = tabs.asSequence()
                 .filterNot { it.tab.isIncognito }
                 .distinctBy { it.tab.id }
@@ -98,7 +102,7 @@ class SnoozedTabStore(context: Context) {
                         .put("createdAtMillis", snoozed.createdAtMillis),
                 )
             }
-            return editor.putString(KEY_TABS, array.toString())
+            return array.toString()
         }
     }
 }

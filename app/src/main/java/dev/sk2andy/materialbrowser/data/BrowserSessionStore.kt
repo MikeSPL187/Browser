@@ -66,8 +66,15 @@ class BrowserSessionStore internal constructor(
         tabsEditor(tabs, selectedTabId).apply()
     }
 
-    fun saveTabsImmediately(tabs: List<BrowserTab>, selectedTabId: String): Boolean =
-        tabsEditor(tabs, selectedTabId).commit()
+    fun saveTabsImmediately(tabs: List<BrowserTab>, selectedTabId: String): Boolean {
+        val encodedTabs = encodeTabs(tabs)
+        val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
+        if (
+            encodedTabs == preferences.getString(KEY_TABS, null) &&
+            persistentSelection == preferences.getString(KEY_SELECTED_TAB, null)
+        ) return true
+        return tabsEditor(encodedTabs, persistentSelection).commit()
+    }
 
     fun flush(): Boolean = preferences.edit().commit()
 
@@ -77,13 +84,20 @@ class BrowserSessionStore internal constructor(
         selectedTabId: String,
         snoozedTabs: List<SnoozedTab>,
     ): Boolean {
+        val encodedTabs = encodeTabs(tabs)
+        val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
+        val encodedSnoozed = SnoozedTabStore.encodeTabs(snoozedTabs)
         val originalTabs = preferences.getString(KEY_TABS, null)
         val originalSelection = preferences.getString(KEY_SELECTED_TAB, null)
         val originalSnoozedTabs = preferences.getString(SnoozedTabStore.KEY_TABS, null)
-        val committed = SnoozedTabStore.putTabs(
-            tabsEditor(tabs, selectedTabId),
-            snoozedTabs,
-        ).commit()
+        if (
+            encodedTabs == originalTabs &&
+            persistentSelection == originalSelection &&
+            encodedSnoozed == originalSnoozedTabs
+        ) return true
+        val committed = tabsEditor(encodedTabs, persistentSelection)
+            .putString(SnoozedTabStore.KEY_TABS, encodedSnoozed)
+            .commit()
         if (committed) return true
 
         preferences.edit()
@@ -99,26 +113,35 @@ class BrowserSessionStore internal constructor(
         value: String?,
     ): SharedPreferences.Editor = if (value == null) remove(key) else putString(key, value)
 
+    private fun encodeTabs(tabs: List<BrowserTab>): String {
+        val persistentTabs = TabPersistenceRules.persistentTabs(tabs)
+        val array = JSONArray()
+        persistentTabs.forEach { tab ->
+            array.put(
+                JSONObject()
+                    .put("id", tab.id)
+                    .put("lastAccessedAt", tab.lastAccessedAt)
+                    .put("openerTabId", tab.openerTabId)
+                    .put("profileId", tab.profileId)
+                    .put("isIncognito", false)
+                    .put("isPinned", tab.isPinned)
+                    .put("title", tab.title)
+                    .put("url", tab.url)
+                    .put("syncCandyId", tab.syncCandyId),
+            )
+        }
+        return array.toString()
+    }
+
     private fun tabsEditor(tabs: List<BrowserTab>, selectedTabId: String) =
+        tabsEditor(
+            encodedTabs = encodeTabs(tabs),
+            persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId),
+        )
+
+    private fun tabsEditor(encodedTabs: String, persistentSelection: String?) =
         preferences.edit().also { editor ->
-            val persistentTabs = TabPersistenceRules.persistentTabs(tabs)
-            val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
-            val array = JSONArray()
-            persistentTabs.forEach { tab ->
-                array.put(
-                    JSONObject()
-                        .put("id", tab.id)
-                        .put("lastAccessedAt", tab.lastAccessedAt)
-                        .put("openerTabId", tab.openerTabId)
-                        .put("profileId", tab.profileId)
-                        .put("isIncognito", false)
-                        .put("isPinned", tab.isPinned)
-                        .put("title", tab.title)
-                        .put("url", tab.url)
-                        .put("syncCandyId", tab.syncCandyId),
-                )
-            }
-            editor.putString(KEY_TABS, array.toString())
+            editor.putString(KEY_TABS, encodedTabs)
             if (persistentSelection == null) editor.remove(KEY_SELECTED_TAB)
             else editor.putString(KEY_SELECTED_TAB, persistentSelection)
         }

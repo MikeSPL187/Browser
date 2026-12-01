@@ -109,7 +109,10 @@ internal fun SplitCompanionPane(
                     }
                 }
                 lifecycle.addObserver(observer)
-                onDispose { lifecycle.removeObserver(observer) }
+                onDispose {
+                    lifecycle.removeObserver(observer)
+                    controller.setSplitCompanionActive(false)
+                }
             }
             val engineViewRevision = controller.engineViewRevision
             AndroidView(

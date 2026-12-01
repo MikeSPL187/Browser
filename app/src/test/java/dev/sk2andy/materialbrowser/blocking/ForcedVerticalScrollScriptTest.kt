@@ -33,8 +33,8 @@ class ForcedVerticalScrollScriptTest {
         assertTrue(script.contains("childList: true"))
         assertTrue(script.contains("document.body === observedBody"))
         assertTrue(script.contains("bodyObserver?.disconnect()"))
-        assertTrue(script.contains("if (applying || stopped) return"))
-        assertTrue(script.contains("document.removeEventListener('readystatechange', startListener)"))
-        assertTrue(ForcedVerticalScrollScript.cleanupScript.contains("?.()"))
+        assertTrue(script.contains("if (applying) return"))
+        assertFalse(script.contains("__materialBrowser"))
+        assertFalse(script.contains("__candy"))
     }
 }

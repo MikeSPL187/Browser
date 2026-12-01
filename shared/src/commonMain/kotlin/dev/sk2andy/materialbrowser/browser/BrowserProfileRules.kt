@@ -72,6 +72,11 @@ object BrowserProfileRules {
         value.trim().takeIf(String::isNotEmpty)
 }
 
+data class FavoritesProfileAccess(
+    val accessible: Boolean,
+    val recentsPreviewEnabled: Boolean,
+)
+
 object ProfileProtectionRules {
     const val DEFAULT_COOLDOWN_MINUTES = 5
     const val MIN_COOLDOWN_MINUTES = 1
@@ -83,6 +88,22 @@ object ProfileProtectionRules {
             MAX_COOLDOWN_MINUTES,
         ),
     )
+
+    fun favoritesAccess(
+        profiles: List<BrowserProfile>,
+        profilesEnabled: Boolean,
+        profileId: String,
+        isUnlocked: (String) -> Boolean,
+    ): FavoritesProfileAccess {
+        val configuredProfiles = if (profilesEnabled) profiles else profiles.take(1)
+        val profile = configuredProfiles.firstOrNull { it.id == profileId }
+            ?: return FavoritesProfileAccess(accessible = false, recentsPreviewEnabled = false)
+        val isProtected = profile.protection != null
+        return FavoritesProfileAccess(
+            accessible = !isProtected || isUnlocked(profile.id),
+            recentsPreviewEnabled = !isProtected,
+        )
+    }
 
     fun shouldLockAfterBackground(
         protection: ProfileProtection,

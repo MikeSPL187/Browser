@@ -130,7 +130,11 @@ internal object BrowserHardwareInputRules {
     }
 }
 
-/** False while Glance keeps [action] (or plain key, focus and wheel input) off the hidden page. */
-internal fun WebContentActionState.allowsHardwareInput(action: BrowserHardwareInputAction?): Boolean =
-    BrowserHardwareInputRules.overLinkPeek(action, isLinkPeekVisible, isLinkPeekCommitting) !=
+/** False while locked content or Glance keeps [action] (or plain key, focus and wheel input) off the hidden page. */
+internal fun WebContentActionState.allowsHardwareInput(
+    action: BrowserHardwareInputAction?,
+    contentLocked: Boolean = false,
+): Boolean =
+    !contentLocked &&
+        BrowserHardwareInputRules.overLinkPeek(action, isLinkPeekVisible, isLinkPeekCommitting) !=
         LinkPeekHardwareInput.Blocked

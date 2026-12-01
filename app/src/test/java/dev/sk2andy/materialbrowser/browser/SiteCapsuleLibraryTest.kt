@@ -12,6 +12,7 @@ import org.junit.Test
 
 class SiteCapsuleLibraryTest {
     private var stored = listOf<SiteCapsule>()
+    private var saves = 0
     private val rendered = mutableMapOf<String, String>()
     private val sources = mutableMapOf<String, String>()
     private val customs = mutableMapOf<String, String>()
@@ -30,6 +31,7 @@ class SiteCapsuleLibraryTest {
             override fun load() = stored
             override fun save(capsules: List<SiteCapsule>) {
                 stored = capsules.toList()
+                saves++
             }
         },
         icons = object : SiteCapsuleLibrary.Icons<String> {
@@ -213,5 +215,33 @@ class SiteCapsuleLibraryTest {
         assertEquals(listOf(kept), capsules.map(SiteCapsule::id))
         assertEquals(listOf(kept), stored.map(SiteCapsule::id))
         assertFalse(orphan in rendered)
+        assertEquals(1, saves)
+    }
+
+    @Test
+    fun restoringWithUnchangedCapsulesSkipsDiskWrite() {
+        val kept = "kept-%032d".format(1)
+        stored = listOf(capsule(kept, profileId = "home"))
+        rendered[kept] = "icon"
+
+        library.restore(setOf("home"))
+
+        assertEquals(listOf(kept), capsules.map(SiteCapsule::id))
+        assertEquals(0, saves)
+    }
+
+    @Test
+    fun restoringWithUnreadableProfilesPreservesUnknownWorkspaceCapsulesAndIcons() {
+        val kept = "kept-%032d".format(1)
+        val unreadable = "unreadable-%026d".format(2)
+        stored = listOf(capsule(kept, profileId = "home"), capsule(unreadable, profileId = "corrupt"))
+        rendered[unreadable] = "icon"
+
+        library.restore(setOf("home"), storedProfilesUnreadable = true)
+
+        assertEquals(listOf(kept, unreadable), capsules.map(SiteCapsule::id))
+        assertEquals(listOf(kept, unreadable), stored.map(SiteCapsule::id))
+        assertTrue(unreadable in rendered)
+        assertEquals(0, saves)
     }
 }

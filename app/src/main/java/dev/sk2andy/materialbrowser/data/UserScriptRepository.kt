@@ -22,6 +22,16 @@ internal class UserScriptRepository private constructor(context: Context) {
         emptyList()
     }
 
+    fun loadAsync(onComplete: (List<UserScript>) -> Unit) {
+        executor.execute {
+            val loaded = runCatching { store.load() }.getOrElse { error ->
+                Log.e(TAG, "Userscript snapshot could not be loaded", error)
+                emptyList()
+            }
+            onComplete(loaded)
+        }
+    }
+
     fun save(scripts: List<UserScript>, onComplete: (Boolean) -> Unit) {
         val snapshot = scripts.toList()
         executor.execute {

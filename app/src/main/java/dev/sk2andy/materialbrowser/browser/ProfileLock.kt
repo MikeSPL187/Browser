@@ -38,8 +38,13 @@ internal class ProfileLock(
     var lockedIds by mutableStateOf<Set<String>>(emptySet())
         private set
     private var authenticationInFlight = false
+    private var authAttemptId = 0L
+    private var activeAuthAttemptId: Long? = null
+    private var backgroundedDuringAuthAt: Long? = null
+    private var foregroundedDuringAuthAt: Long? = null
+    private var inBackground = false
 
-    /** Leaving the app voids an authentication still running: its answer comes too late. */
+    /** Leaving the app without an active system prompt voids a stale authentication result. */
     private var generation = 0L
 
     /** Whether an unlock can be asked for now: there is a biometric and no prompt is showing. */
@@ -61,10 +66,35 @@ internal class ProfileLock(
             return
         }
         authenticationInFlight = true
+        val attemptId = ++authAttemptId
+        activeAuthAttemptId = attemptId
+        backgroundedDuringAuthAt = null
+        foregroundedDuringAuthAt = null
         val startedAt = generation
         askBiometric(purpose) { authenticated ->
             authenticationInFlight = false
-            onComplete(authenticated && !host.isDestroyed && startedAt == generation)
+            if (activeAuthAttemptId == attemptId) activeAuthAttemptId = null
+            val deferredBackgroundAt = backgroundedDuringAuthAt
+            val deferredForegroundAt = foregroundedDuringAuthAt
+            backgroundedDuringAuthAt = null
+            foregroundedDuringAuthAt = null
+            val succeeded = authenticated && !host.isDestroyed && startedAt == generation
+            if (!succeeded && deferredBackgroundAt != null) {
+                if (inBackground) {
+                    generation++
+                    applyBackgroundLock(deferredBackgroundAt)
+                } else if (deferredForegroundAt != null) {
+                    val elapsed = (deferredForegroundAt - deferredBackgroundAt).coerceAtLeast(0L)
+                    lockWhere { protection ->
+                        protection.lockTrigger == ProfileLockTrigger.Cooldown &&
+                            ProfileProtectionRules.shouldLockAfterBackground(
+                                protection = protection,
+                                elapsedBackgroundMillis = elapsed,
+                            )
+                    }
+                }
+            }
+            onComplete(succeeded)
         }
     }
 
@@ -85,13 +115,27 @@ internal class ProfileLock(
     }
 
     fun onAppBackgrounded(nowElapsedRealtime: Long) {
+        inBackground = true
+        if (activeAuthAttemptId != null) {
+            // ConfirmDeviceCredentialActivity stops MainActivity via ProcessLifecycleOwner.onStop;
+            // keep the active prompt alive and defer locking unless authentication fails/cancels.
+            backgroundedDuringAuthAt = backgroundedDuringAuthAt ?: nowElapsedRealtime
+            foregroundedDuringAuthAt = null
+            return
+        }
         generation++
-        ProfileProtectionSession.markBackgrounded(nowElapsedRealtime)
-        lockWhere { protection -> protection.lockTrigger == ProfileLockTrigger.AppBackgrounded }
+        applyBackgroundLock(nowElapsedRealtime)
     }
 
     fun onAppForegrounded(nowElapsedRealtime: Long) {
         isSupported = supported()
+        inBackground = false
+        if (activeAuthAttemptId != null) {
+            if (backgroundedDuringAuthAt != null) {
+                foregroundedDuringAuthAt = nowElapsedRealtime
+            }
+            return
+        }
         val elapsed = ProfileProtectionSession.consumeBackgroundElapsed(nowElapsedRealtime) ?: return
         lockWhere { protection ->
             ProfileProtectionRules.shouldLockAfterBackground(
@@ -102,7 +146,13 @@ internal class ProfileLock(
     }
 
     fun onAppClosed() {
+        generation++
         lockWhere { protection -> protection.lockTrigger == ProfileLockTrigger.AppClosed }
+    }
+
+    private fun applyBackgroundLock(nowElapsedRealtime: Long) {
+        ProfileProtectionSession.markBackgrounded(nowElapsedRealtime)
+        lockWhere { protection -> protection.lockTrigger == ProfileLockTrigger.AppBackgrounded }
     }
 
     private fun lockWhere(shouldLock: (ProfileProtection) -> Boolean) {

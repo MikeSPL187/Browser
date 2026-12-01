@@ -41,8 +41,27 @@ internal class AndroidWebDavSyncStore(
         read(memoryFile, MEMORY_AAD, MAX_MEMORY_BYTES)?.let(WebDavSyncStateCodec::decodeMemory)
 
     @Synchronized
-    override fun saveMemory(memory: WebDavSyncMemory): Boolean =
-        write(memoryFile, MEMORY_AAD, WebDavSyncStateCodec.encodeMemory(memory), MAX_MEMORY_BYTES)
+    override fun saveMemory(memory: WebDavSyncMemory): Boolean {
+        val bounded = boundMemoryDevices(memory, MAX_MEMORY_BYTES)
+        return write(memoryFile, MEMORY_AAD, bounded, MAX_MEMORY_BYTES)
+    }
+
+    private fun boundMemoryDevices(memory: WebDavSyncMemory, maximumBytes: Int): String {
+        val ordered = memory.devices.entries
+            .sortedByDescending { it.value.record.updatedAtMillis }
+            .take(MAX_CACHED_DEVICES)
+        var keep = ordered.size
+        while (true) {
+            val candidate = if (keep == memory.devices.size && memory.devices.size <= MAX_CACHED_DEVICES) {
+                memory
+            } else {
+                memory.copy(devices = ordered.take(keep).associate { it.key to it.value })
+            }
+            val json = WebDavSyncStateCodec.encodeMemory(candidate)
+            if (json.toByteArray(Charsets.UTF_8).size <= maximumBytes || keep == 0) return json
+            keep = (keep / 2).coerceAtMost(keep - 1)
+        }
+    }
 
     @Synchronized
     override fun clear() {
@@ -91,5 +110,6 @@ internal class AndroidWebDavSyncStore(
 
         /** The protector's envelope takes at most 9 MiB of ciphertext. */
         const val MAX_MEMORY_BYTES = 8 * 1_024 * 1_024
+        const val MAX_CACHED_DEVICES = 32
     }
 }

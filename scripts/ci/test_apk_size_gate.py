@@ -70,6 +70,17 @@ class ApkSizeGateTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             apk_size_gate.measure(["gecko"])
 
+    def test_empty_or_invalid_size_payloads_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            apk_size_gate.validate_sizes({}, "current")
+        with self.assertRaises(SystemExit):
+            apk_size_gate.validate_sizes({"gecko": 0}, "current")
+        with self.assertRaises(SystemExit):
+            apk_size_gate.validate_sizes({"gecko": True}, "current")
+        with self.assertRaises(SystemExit):
+            apk_size_gate.validate_sizes(["gecko"], "current")
+        self.assertEqual(apk_size_gate.validate_sizes({}, "reference", allow_empty=True), {})
+
 
 if __name__ == "__main__":
     unittest.main()

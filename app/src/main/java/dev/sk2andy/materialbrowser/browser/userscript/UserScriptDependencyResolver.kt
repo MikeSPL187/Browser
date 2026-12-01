@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.userscript
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 
 internal data class UserScriptDependencyFetch(
     val bytes: ByteArray,
@@ -114,13 +115,13 @@ internal object UserScriptDependencyRules {
     fun parseUrl(value: String): UserScriptDependencyUrl? {
         if (value.isBlank() || value.any { it.isWhitespace() || it.isISOControl() }) return null
         val uri = runCatching { URI(value) }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() != "https" || !uri.isAbsolute) return null
+        if (uri.scheme?.lowercase(Locale.ROOT) != "https" || !uri.isAbsolute) return null
         if (uri.rawAuthority.isNullOrBlank() || uri.rawUserInfo != null) return null
         if (uri.port != -1 && uri.port != 443) return null
-        uri.host?.lowercase()?.takeIf(::isPublicHostnameCandidate) ?: return null
+        uri.host?.lowercase(Locale.ROOT)?.takeIf(::isPublicHostnameCandidate) ?: return null
         val sha256 = when (val fragment = uri.rawFragment) {
             null -> null
-            else -> SHA256_FRAGMENT.matchEntire(fragment)?.groupValues?.get(1)?.lowercase()
+            else -> SHA256_FRAGMENT.matchEntire(fragment)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
                 ?: return null
         }
         return UserScriptDependencyUrl(value.substringBefore('#'), sha256)
@@ -130,7 +131,7 @@ internal object UserScriptDependencyRules {
         value.length in 1..MAX_RESOURCE_NAME_CHARS &&
             value.none { it.isWhitespace() || it.isISOControl() }
 
-    fun isTrustedFetchHost(value: String): Boolean = value.lowercase() in TRUSTED_FETCH_HOSTS
+    fun isTrustedFetchHost(value: String): Boolean = value.lowercase(Locale.ROOT) in TRUSTED_FETCH_HOSTS
 
     fun resolveTrustedRedirect(currentUrl: String, location: String): String? {
         val resolved = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
@@ -182,7 +183,7 @@ internal object UserScriptDependencyRules {
         val normalized = value
             ?.substringBefore(';')
             ?.trim()
-            ?.lowercase()
+            ?.lowercase(Locale.ROOT)
             ?.takeIf { candidate -> MIME_TYPE.matches(candidate) }
         return normalized ?: DEFAULT_MIME_TYPE
     }

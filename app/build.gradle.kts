@@ -55,31 +55,40 @@ abstract class GenerateLauncherShortcutResources : DefaultTask() {
     }
 }
 
-abstract class GenerateGeckoContentTopInsetScript : DefaultTask() {
+abstract class GenerateGeckoPrivacyManifest : DefaultTask() {
     @get:InputFile
-    abstract val sourceFile: RegularFileProperty
+    abstract val templateFile: RegularFileProperty
 
-    @get:OutputFile
-    abstract val outputFile: RegularFileProperty
+    @get:Input
+    abstract val includeDomProbe: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
     fun generate() {
-        val source = sourceFile.get().asFile.readText(Charsets.UTF_8)
-        val template = source
-            .substringAfter("        \"\"\"\n", missingDelimiterValue = "")
-            .substringBefore("\n        \"\"\".trimIndent()", missingDelimiterValue = "")
-        check(template.isNotEmpty()) { "WebContentTopInsetScript template was not found." }
-        val escapedDollar = "${'$'}" + "{'${'$'}'}"
-        val script = template
-            .trimIndent()
-            .replace(escapedDollar, "${'$'}")
-            .replace("${'$'}bridgeName", "CandyContentTopInset")
-        check(escapedDollar !in script) {
-            "WebContentTopInsetScript contains unresolved Kotlin dollar escapes."
+        val template = templateFile.get().asFile.readText(Charsets.UTF_8)
+        val marker = "\"privacy_signals.js\", \"animation_policy.js\", \"content.js\""
+        check(marker in template) {
+            "candy_privacy_manifest.json all_frames script marker was not found."
         }
-        val destination = outputFile.get().asFile
+        val rendered = if (includeDomProbe.get()) {
+            template.replace(
+                marker,
+                "\"privacy_signals.js\", \"animation_policy.js\", \"dom_probe.js\", \"content.js\"",
+            )
+        } else {
+            template
+        }
+        check("content_top_inset.js" !in rendered) {
+            "candy_privacy manifest must not reference content_top_inset.js."
+        }
+        check(includeDomProbe.get() || "dom_probe.js" !in rendered) {
+            "candy_privacy manifest must not reference dom_probe.js when performance diagnostics are disabled."
+        }
+        val destination = outputDirectory.dir("candy_privacy").get().asFile.resolve("manifest.json")
         destination.parentFile.mkdirs()
-        destination.writeText(script + "\n", Charsets.UTF_8)
+        destination.writeText(rendered, Charsets.UTF_8)
     }
 }
 
@@ -227,12 +236,6 @@ android {
         buildConfigField("String", "RELEASE_NOTES_VERSION", "\"${volaVersionName.get()}\"")
 
         testInstrumentationRunner = "dev.sk2andy.materialbrowser.VolaTestRunner"
-
-        releaseAbi.orNull?.let { abi ->
-            ndk {
-                abiFilters += abi
-            }
-        }
     }
 
     flavorDimensions += "distribution"
@@ -240,6 +243,13 @@ android {
         create("full") {
             dimension = "distribution"
             proguardFile("proguard-gecko-rules.pro")
+            // Only the GeckoView flavor is split by releaseAbi; System WebView bundles no
+            // Gecko native libs and ships as a universal multi-ABI APK.
+            releaseAbi.orNull?.let { abi ->
+                ndk {
+                    abiFilters += abi
+                }
+            }
         }
 
         create("systemwebview") {
@@ -377,6 +387,12 @@ android {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = compressNativeLibs.get()
     }
+
+    androidResources {
+        if (!performanceDiagnostics.get()) {
+            ignoreAssetsPatterns += "dom_probe.js"
+        }
+    }
 }
 
 androidComponents {
@@ -390,6 +406,21 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(
             generateLauncherShortcuts,
             GenerateLauncherShortcutResources::outputDirectory,
+        )
+    }
+    onVariants(selector().withFlavor("distribution" to "full")) { variant ->
+        val capitalizedVariantName = variant.name.replaceFirstChar(Char::uppercaseChar)
+        val generateGeckoPrivacyManifest = tasks.register<GenerateGeckoPrivacyManifest>(
+            "generate${capitalizedVariantName}GeckoPrivacyManifest",
+        ) {
+            templateFile.set(
+                layout.projectDirectory.file("src/gecko/candy_privacy_manifest.json"),
+            )
+            includeDomProbe.set(performanceDiagnostics)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            generateGeckoPrivacyManifest,
+            GenerateGeckoPrivacyManifest::outputDirectory,
         )
     }
 }
@@ -415,7 +446,8 @@ val generateSystemWebViewThirdPartyNotices by tasks.registering(
 }
 
 tasks.matching { task ->
-    task.name.endsWith("Build") && task.name.startsWith("preSystemwebview")
+    (task.name.endsWith("Build") && task.name.startsWith("preSystemwebview")) ||
+        (task.name.startsWith("mergeSystemwebview") && task.name.endsWith("Assets"))
 }.configureEach {
     dependsOn(generateSystemWebViewThirdPartyNotices)
 }
@@ -429,21 +461,6 @@ val generateGeckoPrivacyRuleAssets by tasks.registering(Sync::class) {
     from(layout.projectDirectory.dir("src/blocking/gecko")) { include("*.txt") }
     into(layout.buildDirectory.dir("generated/geckoPrivacy/assets/candy_privacy/rules"))
     duplicatesStrategy = DuplicatesStrategy.FAIL
-}
-
-val generateGeckoContentTopInsetScript by tasks.registering(
-    GenerateGeckoContentTopInsetScript::class,
-) {
-    sourceFile.set(
-        layout.projectDirectory.file(
-            "src/main/java/dev/sk2andy/materialbrowser/browser/WebContentTopInsetScript.kt",
-        ),
-    )
-    outputFile.set(
-        layout.buildDirectory.file(
-            "generated/geckoPrivacy/assets/candy_privacy/content_top_inset.js",
-        ),
-    )
 }
 
 val verifyGeckoDefaultExtensionAssets by tasks.registering(Exec::class) {
@@ -466,11 +483,10 @@ val verifyGeckoDefaultExtensionAssets by tasks.registering(Exec::class) {
 }
 
 tasks.matching { task ->
-    task.name.endsWith("Build") &&
-        task.name.startsWith("preFull")
+    (task.name.endsWith("Build") && task.name.startsWith("preFull")) ||
+        (task.name.startsWith("mergeFull") && task.name.endsWith("Assets"))
 }.configureEach {
     dependsOn(generateGeckoPrivacyRuleAssets)
-    dependsOn(generateGeckoContentTopInsetScript)
     dependsOn(verifyGeckoDefaultExtensionAssets)
 }
 
@@ -564,7 +580,10 @@ val generateReleaseNotesAsset by tasks.registering(Sync::class) {
     duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
-tasks.named("preBuild").configure {
+tasks.matching { task ->
+    task.name == "preBuild" ||
+        (task.name.startsWith("merge") && task.name.endsWith("Assets"))
+}.configureEach {
     dependsOn(generateCandySyncDeviceIconAsset)
     dependsOn(generateReleaseNotesAsset)
 }
@@ -589,24 +608,30 @@ val validateReleaseSigning by tasks.registering {
 tasks.matching {
     it.name == "preFullReleaseBuild" ||
         it.name == "preFullUserCaReleaseBuild" ||
-        it.name == "preSystemwebviewReleaseBuild"
+        it.name == "preSystemwebviewReleaseBuild" ||
+        it.name == "preSystemwebviewUserCaReleaseBuild"
 }.configureEach {
     dependsOn(validateReleaseSigning)
 }
 
 val verifySystemWebViewReleaseDependencies by tasks.registering {
     group = "verification"
-    description = "Rejects GeckoView from the System WebView-only release runtime."
+    description = "Rejects GeckoView from every System WebView-only release runtime."
 
     doLast {
-        val violations = configurations.getByName("systemwebviewReleaseRuntimeClasspath")
-            .incoming
-            .resolutionResult
-            .allComponents
-            .mapNotNull { it.moduleVersion }
-            .filter { module -> module.group == "org.mozilla.geckoview" }
-            .map { it.toString() }
-            .sorted()
+        val violations = listOf(
+            "systemwebviewReleaseRuntimeClasspath",
+            "systemwebviewLocalReleaseRuntimeClasspath",
+            "systemwebviewUserCaReleaseRuntimeClasspath",
+        ).flatMap { configurationName ->
+            configurations.getByName(configurationName)
+                .incoming
+                .resolutionResult
+                .allComponents
+                .mapNotNull { it.moduleVersion }
+                .filter { module -> module.group == "org.mozilla.geckoview" }
+                .map { "$configurationName: $it" }
+        }.sorted()
 
         check(violations.isEmpty()) {
             "System WebView release contains GeckoView runtime dependencies: " +
@@ -615,7 +640,11 @@ val verifySystemWebViewReleaseDependencies by tasks.registering {
     }
 }
 
-tasks.matching { it.name == "preSystemwebviewReleaseBuild" }.configureEach {
+tasks.matching {
+    it.name == "preSystemwebviewReleaseBuild" ||
+        it.name == "preSystemwebviewLocalReleaseBuild" ||
+        it.name == "preSystemwebviewUserCaReleaseBuild"
+}.configureEach {
     dependsOn(verifySystemWebViewReleaseDependencies)
 }
 
@@ -633,7 +662,11 @@ val verifyNoPlayServicesDependencies by tasks.registering {
         )
         val violations = listOf(
             "fullReleaseRuntimeClasspath",
+            "fullLocalReleaseRuntimeClasspath",
+            "fullUserCaReleaseRuntimeClasspath",
             "systemwebviewReleaseRuntimeClasspath",
+            "systemwebviewLocalReleaseRuntimeClasspath",
+            "systemwebviewUserCaReleaseRuntimeClasspath",
         ).flatMap { configurationName ->
             configurations.getByName(configurationName)
                 .incoming
@@ -655,7 +688,12 @@ val verifyNoPlayServicesDependencies by tasks.registering {
 }
 
 tasks.matching { task ->
-    task.name == "preFullReleaseBuild" || task.name == "preSystemwebviewReleaseBuild"
+    task.name == "preFullReleaseBuild" ||
+        task.name == "preFullLocalReleaseBuild" ||
+        task.name == "preFullUserCaReleaseBuild" ||
+        task.name == "preSystemwebviewReleaseBuild" ||
+        task.name == "preSystemwebviewLocalReleaseBuild" ||
+        task.name == "preSystemwebviewUserCaReleaseBuild"
 }.configureEach {
     dependsOn(verifyNoPlayServicesDependencies)
 }
@@ -705,8 +743,9 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.json)
     // Vola's own stand-ins for the Play services FIDO classes live in src/full (passkeys, option A).
+    // Keep GeckoView scoped to the full flavor's test classpaths so System WebView tests cannot link it.
     addProvider<MinimalExternalModuleDependency, ExternalModuleDependency>(
-        "testImplementation",
+        "testFullImplementation",
         libs.geckoview,
     ) {
         exclude(group = "com.google.android.gms", module = "play-services-fido")
@@ -718,7 +757,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.uiautomator)
     // Vola's own stand-ins for the Play services FIDO classes live in src/full (passkeys, option A).
     addProvider<MinimalExternalModuleDependency, ExternalModuleDependency>(
-        "androidTestImplementation",
+        "androidTestFullImplementation",
         libs.geckoview,
     ) {
         exclude(group = "com.google.android.gms", module = "play-services-fido")

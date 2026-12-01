@@ -14,6 +14,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import dev.sk2andy.materialbrowser.browser.ProfileProtectionRules
+import dev.sk2andy.materialbrowser.browser.ProfileProtectionSession
 import dev.sk2andy.materialbrowser.browser.integration.FavoritesActivityContract
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
@@ -124,6 +126,12 @@ class FavoritesActivity : ComponentActivity() {
             finish()
             return
         }
+        val profileAccess = resolveProtectedProfileState()
+        if (!profileAccess.accessible) {
+            finish()
+            return
+        }
+        setRecentsPreviewEnabled(profileAccess.recentsPreviewEnabled)
         pendingIconFolderId = savedInstanceState?.getString(STATE_ICON_FOLDER)
         enableEdgeToEdge()
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
@@ -156,6 +164,23 @@ class FavoritesActivity : ComponentActivity() {
         }
         loadIcons()
     }
+
+    override fun onResume() {
+        super.onResume()
+        val profileAccess = resolveProtectedProfileState()
+        if (AppDataTransferLock.isActive(this) || !profileAccess.accessible) {
+            finish()
+            return
+        }
+        setRecentsPreviewEnabled(profileAccess.recentsPreviewEnabled)
+    }
+
+    private fun resolveProtectedProfileState() = ProfileProtectionRules.favoritesAccess(
+        profiles = store.loadProfiles().first,
+        profilesEnabled = store.loadProfilesEnabled(),
+        profileId = profileId,
+        isUnlocked = ProfileProtectionSession::isUnlocked,
+    )
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(STATE_ICON_FOLDER, pendingIconFolderId)

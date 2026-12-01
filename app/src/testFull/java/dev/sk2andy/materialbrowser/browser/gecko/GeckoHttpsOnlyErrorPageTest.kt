@@ -64,6 +64,8 @@ class GeckoHttpsOnlyErrorPageTest {
         assertTrue(html.contains("id=\"back\" class=\"primary\">Go back</button>"))
         assertTrue(html.contains("id=\"continue\" class=\"plate\">Continue to HTTP site</button>"))
         assertTrue(html.contains("document.reloadWithHttpsOnlyException()"))
+        assertFalse(html.contains("back.hidden = true"))
+        assertTrue(html.contains("window.close()"))
         assertFalse(html.contains("<script>alert"))
     }
 
@@ -92,6 +94,8 @@ class GeckoHttpsOnlyErrorPageTest {
         )
         assertEquals("not a uri", GeckoHttpsOnlyErrorPage.displayHost("not a uri"))
         assertEquals("", GeckoHttpsOnlyErrorPage.displayHost(null))
+        assertTrue(GeckoHttpsOnlyErrorPage.displayHost("http://аррӏе.com/login").startsWith("xn--"))
+        assertEquals("evil.com", GeckoHttpsOnlyErrorPage.displayHost("https://google.com@evil.com/login"))
     }
 
     @Test

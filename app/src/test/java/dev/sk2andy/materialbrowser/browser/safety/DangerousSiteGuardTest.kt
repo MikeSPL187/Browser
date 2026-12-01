@@ -125,4 +125,21 @@ class DangerousSiteGuardTest {
         guard.allow("tab")
         assertNull(guard.check("https://paypa1.com/other"))
     }
+
+    @Test
+    fun `catches threat and lookalike hosts even when query has brackets or pipes`() {
+        val listed = DangerousSiteGuard(listedHosts = { host -> host == "malware.example" }) {
+            emptyList()
+        }
+
+        assertEquals(
+            BlockedSite("https://paypa1.com/?|", "paypa1.com", "paypal.com"),
+            guard.check("https://paypa1.com/?|"),
+        )
+        assertEquals(
+            BlockedSite("https://malware.example/?[1]", "malware.example", imitatedHost = null),
+            listed.check("https://malware.example/?[1]"),
+        )
+        assertEquals("apple.com", guard.check("https://аpple.com/?filter[a]=1|2")?.imitatedHost)
+    }
 }

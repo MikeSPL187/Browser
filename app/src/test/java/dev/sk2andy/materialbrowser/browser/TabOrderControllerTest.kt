@@ -74,4 +74,25 @@ class TabOrderControllerTest {
         assertTrue(controller.positionCreatedTab("c", 0))
         assertEquals(1, saves)
     }
+
+    @Test
+    fun `reordering preserves ephemeral popup tabs in the profile`() {
+        tabs += BrowserTab("popup", 0L, profileId = "work")
+        ephemeral += "popup"
+        val visibleOnly = TabOrderController(
+            tabs = tabs,
+            activeTabs = { tabs.filter { it.profileId == "work" && it.id !in ephemeral } },
+            activeProfileId = { "work" },
+            automaticSorting = { false },
+            isEphemeral = { it in ephemeral },
+            onPinnedChanged = { _, _ -> },
+            onOrderChanged = {},
+            persist = {},
+        )
+
+        assertTrue(visibleOnly.setPinned("c", true))
+        assertTrue(tabs.any { it.id == "popup" })
+        assertTrue(visibleOnly.move("a", 2))
+        assertTrue(tabs.any { it.id == "popup" })
+    }
 }

@@ -281,6 +281,33 @@ class FindInPageControllerTest {
         assertTrue(engine.requests.isEmpty())
     }
 
+    @Test
+    fun `private tab query is never remembered and clearHistory forgets stored queries`() {
+        val engine = DeferredFindPort()
+        val controller = FindInPageController(
+            host = { true },
+            postDelayed = { _, _ -> },
+            removeCallbacks = {},
+        )
+        controller.open("private-tab", engine, navigationGeneration = 0, resetOptions = true, rememberQuery = false)
+        controller.updateQuery("secret")
+        controller.close()
+        controller.open("private-tab", engine, navigationGeneration = 0, resetOptions = true, rememberQuery = false)
+        assertEquals("", controller.state!!.query)
+
+        controller.open("regular-tab", engine, navigationGeneration = 0, resetOptions = true, rememberQuery = true)
+        controller.updateQuery("hello")
+        controller.close()
+        controller.clearHistory()
+        controller.open("regular-tab", engine, navigationGeneration = 0, resetOptions = true, rememberQuery = true)
+        assertEquals("", controller.state!!.query)
+
+        controller.updateQuery("world")
+        controller.forgetTab("regular-tab")
+        controller.open("regular-tab", engine, navigationGeneration = 0, resetOptions = true, rememberQuery = true)
+        assertEquals("", controller.state!!.query)
+    }
+
     private fun controller(
         engine: BrowserEngineFindPort,
         scheduled: MutableList<Runnable>,

@@ -32,12 +32,14 @@ internal object ExternalLinkPreviewRules {
         profilesEnabled: Boolean,
         requestedProfileId: String?,
         activeProfileId: String,
+        lockedProfileIds: Set<String> = emptySet(),
     ): String? {
-        val firstProfileId = profiles.firstOrNull()?.id ?: return null
+        val unlockedProfiles = profiles.filterNot { it.id in lockedProfileIds }
+        val firstProfileId = unlockedProfiles.firstOrNull()?.id ?: return null
         if (!profilesEnabled) return firstProfileId
         return requestedProfileId
-            ?.takeIf { requested -> profiles.any { it.id == requested } }
-            ?: activeProfileId.takeIf { active -> profiles.any { it.id == active } }
+            ?.takeIf { requested -> unlockedProfiles.any { it.id == requested } }
+            ?: activeProfileId.takeIf { active -> unlockedProfiles.any { it.id == active } }
             ?: firstProfileId
     }
 

@@ -35,6 +35,7 @@ class FindInPageController internal constructor(
         private set
 
     private var session: FindInPageSession? = null
+    private var rememberCurrentQuery = true
 
     /**
      * The last query of each tab, in memory only (private tabs write nothing): opening find there
@@ -65,8 +66,10 @@ class FindInPageController internal constructor(
         engineSession: BrowserEngineFindPort,
         navigationGeneration: Int,
         resetOptions: Boolean,
+        rememberQuery: Boolean = true,
     ) {
         close()
+        rememberCurrentQuery = rememberQuery
         session = FindInPageSession(
             id = ++nextSessionId,
             tabId = tabId,
@@ -75,7 +78,16 @@ class FindInPageController internal constructor(
         )
         if (resetOptions) engineSession.setFindInPageOptions(FindInPageOptions())
         state = FindInPageState(tabId = tabId)
-        lastQueries[tabId]?.let(::updateQuery)
+        if (rememberQuery) lastQueries[tabId]?.let(::updateQuery)
+    }
+
+    internal fun forgetTab(tabId: String) {
+        if (session?.tabId == tabId) close()
+        lastQueries.remove(tabId)
+    }
+
+    internal fun clearHistory() {
+        lastQueries.clear()
     }
 
     fun updateQuery(query: String) {
@@ -150,11 +162,16 @@ class FindInPageController internal constructor(
     fun close() {
         dropRequests()
         state?.let { closed ->
-            if (closed.query.isBlank()) lastQueries.remove(closed.tabId) else lastQueries[closed.tabId] = closed.query
+            if (!rememberCurrentQuery || closed.query.isBlank()) {
+                lastQueries.remove(closed.tabId)
+            } else {
+                lastQueries[closed.tabId] = closed.query
+            }
         }
         val closing = session
         session = null
         state = null
+        rememberCurrentQuery = true
         nextSessionId++
         closing?.engineSession?.clearFindInPage()
     }

@@ -60,4 +60,18 @@ class GeckoDownloadResponseRulesTest {
             ),
         )
     }
+
+    @Test
+    fun `synthetic content disposition strips quotes, semicolons, and control characters`() {
+        org.junit.Assert.assertEquals(
+            "attachment; filename=\"report.pdf\"",
+            GeckoDownloadResponseRules.syntheticContentDisposition("report.pdf"),
+        )
+        org.junit.Assert.assertEquals(
+            "attachment; filename=\"evil.apk filename=innocent.txt\"",
+            GeckoDownloadResponseRules.syntheticContentDisposition("evil.apk\"; filename=\"innocent.txt\"\r\n"),
+        )
+        org.junit.Assert.assertNull(GeckoDownloadResponseRules.syntheticContentDisposition("\"\r\n;"))
+        org.junit.Assert.assertNull(GeckoDownloadResponseRules.syntheticContentDisposition(null))
+    }
 }

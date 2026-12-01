@@ -4,6 +4,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.R
 
 enum class ProfileAuthenticationPurpose {
@@ -33,16 +36,26 @@ internal class ProfileBiometricAuthenticator(
     }
 
     private var pendingResult: ((Boolean) -> Unit)? = null
+    private var pendingTransientFlowEnd: (() -> Unit)? = null
+
+    init {
+        activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                complete(success = false)
+            }
+        })
+    }
 
     fun authenticate(
         purpose: ProfileAuthenticationPurpose,
         onResult: (Boolean) -> Unit,
     ) {
-        if (!isAvailable || pendingResult != null) {
+        if (activity.isDestroyed || activity.isFinishing || !isAvailable || pendingResult != null) {
             onResult(false)
             return
         }
         pendingResult = onResult
+        pendingTransientFlowEnd = BrowsingHistoryLifecycle.beginTransientExternalFlow()
         // A prompt that throws (activity finishing, vendor failure) never calls back; without
         // this the pending result would refuse every later unlock until the process restarts.
         runCatching { showPrompt(purpose) }.onFailure { complete(success = false) }
@@ -75,6 +88,10 @@ internal class ProfileBiometricAuthenticator(
     }
 
     private fun complete(success: Boolean) {
+        pendingTransientFlowEnd?.let { endFlow ->
+            pendingTransientFlowEnd = null
+            endFlow()
+        }
         val result = pendingResult ?: return
         pendingResult = null
         result(success)

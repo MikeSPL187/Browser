@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.gecko
 internal data class GeckoPrivacyBindingHandshake(
     val publishedRevision: Long = 0,
     val acknowledgedRevision: Long = 0,
+    val minimumValidRevision: Long = 1,
     val bootstrapStarted: Boolean = false,
     val authenticatedBindingRevisions: Set<Long> = emptySet(),
     val sessionBound: Boolean = false,
@@ -29,7 +30,7 @@ internal object GeckoPrivacyBindingHandshakeRules {
         state: GeckoPrivacyBindingHandshake,
         revision: Long,
     ): GeckoPrivacyBindingTransition {
-        if (revision !in 1..state.publishedRevision) {
+        if (revision !in state.minimumValidRevision..state.publishedRevision) {
             return GeckoPrivacyBindingTransition(state = state, accepted = false)
         }
         val shouldStartBootstrap = !state.bootstrapStarted
@@ -47,7 +48,8 @@ internal object GeckoPrivacyBindingHandshakeRules {
         state: GeckoPrivacyBindingHandshake,
         revision: Long,
     ): GeckoPrivacyBindingTransition {
-        val accepted = state.bootstrapStarted && revision in 1..state.publishedRevision
+        val accepted = state.bootstrapStarted &&
+            revision in state.minimumValidRevision..state.publishedRevision
         return GeckoPrivacyBindingTransition(
             state = if (accepted) {
                 state.copy(
@@ -60,6 +62,15 @@ internal object GeckoPrivacyBindingHandshakeRules {
             accepted = accepted,
         )
     }
+
+    fun resetForReconnect(state: GeckoPrivacyBindingHandshake): GeckoPrivacyBindingHandshake =
+        state.copy(
+            acknowledgedRevision = 0,
+            minimumValidRevision = state.publishedRevision + 1,
+            bootstrapStarted = false,
+            authenticatedBindingRevisions = emptySet(),
+            sessionBound = false,
+        )
 
     fun bindSession(
         state: GeckoPrivacyBindingHandshake,

@@ -1,10 +1,11 @@
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
-import java.net.URI
 
 object AddressResolver {
     private val schemePattern = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+    private val anySchemePattern = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
     private val ipPattern = Regex("^(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?(?:/.*)?$")
     private val hostPattern = Regex(
         // An international top-level domain (.рф, .онлайн) arrives in punycode: xn--p1ai.
@@ -41,26 +42,36 @@ object AddressResolver {
         if (value.isEmpty()) return AddressTarget.Blank
 
         if (schemePattern.containsMatchIn(value)) {
-            val scheme = runCatching { URI(value).scheme }.getOrNull()
-            return if (scheme.equals("http", true) || scheme.equals("https", true)) {
-                AddressTarget.Url(value)
+            val normalized = BrowserUriPolicy.normalizeHttpUrl(value)
+            return if (normalized != null) {
+                AddressTarget.Url(normalized)
             } else {
                 AddressTarget.Search(value)
             }
+        }
+
+        if (value.any { it.code <= 0x20 || it.code == 0x7f || it == '\\' || it == '@' }) {
+            return AddressTarget.Search(value)
         }
 
         val asciiCandidate = value.toAsciiHostCandidate()
         val isLocalhost = asciiCandidate.startsWith("localhost:") ||
             asciiCandidate == "localhost" ||
             asciiCandidate.startsWith("localhost/")
+        val isIp = ipPattern.matches(asciiCandidate) && isValidIpv4Host(asciiCandidate)
         // A word with a dot is a site only when it ends in a real top-level domain: «file.txt» and
         // «node.js» are searches, «example.com» and «пример.рф» are addresses.
         val isSite = hostPattern.matches(asciiCandidate) && hasKnownTopLevelDomain(asciiCandidate)
+        if (anySchemePattern.containsMatchIn(value) && !isLocalhost && !isIp && !isSite) {
+            return AddressTarget.Search(value)
+        }
         return if (
             !value.contains(' ') &&
-            (isSite || ipPattern.matches(asciiCandidate) || isLocalhost)
+            (isSite || isIp || isLocalhost)
         ) {
-            AddressTarget.Url("https://$asciiCandidate")
+            BrowserUriPolicy.normalizeHttpUrl("https://$asciiCandidate")
+                ?.let(AddressTarget::Url)
+                ?: AddressTarget.Search(value)
         } else {
             AddressTarget.Search(value)
         }
@@ -68,17 +79,13 @@ object AddressResolver {
 
     fun displayText(url: String): String = when (url) {
         BLANK_URL -> ""
-        else -> displayHost(url)?.removePrefix("www.") ?: url
+        else -> BrowserUriPolicy.displayHttpHost(url).takeIf(String::isNotEmpty) ?: url
     }
 
-    private fun displayHost(url: String): String? {
-        runCatching { URI(url).host }.getOrNull()?.let { return it }
-
-        val authorityStart = url.indexOf("://").takeIf { it > 0 }?.plus(3) ?: return null
-        val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
-            .takeIf { it >= 0 }
-            ?: url.length
-        return runCatching { URI(url.substring(0, authorityEnd)).host }.getOrNull()
+    private fun isValidIpv4Host(candidate: String): Boolean {
+        val host = candidate.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+        val octets = host.split('.')
+        return octets.size == 4 && octets.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     /** Whether the last label of the host in [candidate] (ASCII, as [toAsciiHostCandidate] makes it) can end an address. */

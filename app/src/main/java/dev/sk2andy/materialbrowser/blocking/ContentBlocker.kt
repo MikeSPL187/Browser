@@ -1,7 +1,9 @@
 package dev.sk2andy.materialbrowser.blocking
 
 import android.content.Context
+import android.os.Looper
 import androidx.annotation.VisibleForTesting
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 
@@ -18,14 +20,18 @@ class ContentBlocker(context: Context) {
     private val compiledCosmeticRulesFuture by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         CompletableFuture.supplyAsync {
             val rules = EasyListCosmeticRules.merge(
-                EasyListCosmeticRules.parse(
-                    readAssetOrEmpty("easylist_cosmetic_rules.txt"),
-                    EasyListCosmeticRules.EASYLIST_V2_HEADER,
-                ),
-                EasyListCosmeticRules.parse(
-                    readAssetOrEmpty("uassets_cosmetic_rules.txt"),
-                    EasyListCosmeticRules.UASSETS_HEADER,
-                ),
+                runCatching {
+                    EasyListCosmeticRules.parse(
+                        readAssetOrEmpty("easylist_cosmetic_rules.txt"),
+                        EasyListCosmeticRules.EASYLIST_V2_HEADER,
+                    )
+                }.getOrElse { EasyListCosmeticRules.merge() },
+                runCatching {
+                    EasyListCosmeticRules.parse(
+                        readAssetOrEmpty("uassets_cosmetic_rules.txt"),
+                        EasyListCosmeticRules.UASSETS_HEADER,
+                    )
+                }.getOrElse { EasyListCosmeticRules.merge() },
             )
             CompiledCosmeticRules(
                 rules = rules,
@@ -89,61 +95,110 @@ class ContentBlocker(context: Context) {
         requestUrl: String,
         requestHost: String?,
         pageHost: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): Boolean {
-        if (!requestUrl.startsWith("http://", ignoreCase = true) &&
-            !requestUrl.startsWith("https://", ignoreCase = true)
-        ) return false
-        val snapshot = bundledBlockingSnapshot.snapshot()
-        val advancedDecision = snapshot.advancedRules.decideRequest(
+        val snapshot = snapshotForCaller() ?: return false
+        return ContentBlockerDecisionRules.shouldBlockRequest(
             requestUrl = requestUrl,
             requestHost = requestHost,
             pageHost = pageHost,
+            snapshot = snapshot,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+            strictBlocking = strictBlocking,
         )
-        return when (advancedDecision) {
-            AdvancedFilterAction.Allow -> false
-            AdvancedFilterAction.Block -> true
-            null -> snapshot.requestBlocker.shouldBlockHosts(requestHost, pageHost)
-        }
     }
 
-    fun shouldBlock(requestUrl: String, pageUrl: String?): Boolean {
-        val requestHost = runCatching { java.net.URI(requestUrl).host }.getOrNull()
-        val pageHost = runCatching { java.net.URI(pageUrl).host }.getOrNull()
-        return shouldBlock(requestUrl, requestHost, pageHost)
+    fun shouldBlock(
+        requestUrl: String,
+        pageUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
+    ): Boolean {
+        val requestHost = BrowserUriPolicy.parseHttpParts(requestUrl)?.asciiHost
+        val pageHost = pageUrl?.let(BrowserUriPolicy::parseHttpParts)?.asciiHost
+        return shouldBlock(
+            requestUrl = requestUrl,
+            requestHost = requestHost,
+            pageHost = pageHost,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+            strictBlocking = strictBlocking,
+        )
     }
 
-    fun shouldBlockPopup(targetUrl: String, openerUrl: String?): Boolean =
-        decidePopup(targetUrl, openerUrl) == AdvancedFilterAction.Block
+    fun shouldBlockPopup(
+        targetUrl: String,
+        openerUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): Boolean = decidePopup(
+        targetUrl = targetUrl,
+        openerUrl = openerUrl,
+        sitePaused = sitePaused,
+        blockerEnabled = blockerEnabled,
+    ) == AdvancedFilterAction.Block
 
-    internal fun decidePopup(targetUrl: String, openerUrl: String?): AdvancedFilterAction? {
-        val snapshot = bundledBlockingSnapshot.snapshot()
-        snapshot.advancedRules.decidePopup(targetUrl, openerUrl)?.let { return it }
-        val targetHost = runCatching { java.net.URI(targetUrl).host }.getOrNull()
-        val openerHost = runCatching { java.net.URI(openerUrl).host }.getOrNull()
-        return AdvancedFilterAction.Block.takeIf {
-            snapshot.requestBlocker.shouldBlockHosts(targetHost, openerHost)
-        }
+    internal fun decidePopup(
+        targetUrl: String,
+        openerUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): AdvancedFilterAction? {
+        val snapshot = snapshotForCaller() ?: return null
+        return ContentBlockerDecisionRules.decidePopup(
+            targetUrl = targetUrl,
+            openerUrl = openerUrl,
+            snapshot = snapshot,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+        )
     }
 
     internal fun decidePopunder(
         openerTargetUrl: String,
         childUrl: String?,
-    ): AdvancedFilterAction? = bundledBlockingSnapshot.snapshot().advancedRules
-        .decidePopunder(openerTargetUrl, childUrl)
+    ): AdvancedFilterAction? = snapshotForCaller()?.advancedRules
+        ?.decidePopunder(openerTargetUrl, childUrl)
 
     fun shouldBlockPopupWithoutTarget(openerUrl: String?): Boolean =
-        bundledBlockingSnapshot.snapshot().advancedRules.shouldBlockPopupWithoutTarget(openerUrl)
+        snapshotForCaller()?.advancedRules?.shouldBlockPopupWithoutTarget(openerUrl) == true
 
-    fun windowOpenDefuserScript(pageUrl: String?): String =
-        CandyWindowOpenDefuserScript.script.takeIf {
-            bundledBlockingSnapshot.snapshotIfReady()?.advancedRules
-                ?.shouldDefuseWindowOpen(pageUrl) == true
+    fun windowOpenDefuserScript(
+        pageUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): String {
+        val snapshot = bundledBlockingSnapshot.snapshotIfReady() ?: return ""
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled)) {
+            return ""
+        }
+        return CandyWindowOpenDefuserScript.script.takeIf {
+            snapshot.advancedRules.shouldDefuseWindowOpen(pageUrl)
         }.orEmpty()
+    }
 
     fun shouldBlockHosts(requestHost: String?, pageHost: String?): Boolean =
-        bundledBlockingSnapshot.snapshot().requestBlocker.shouldBlockHosts(requestHost, pageHost)
+        snapshotForCaller()?.requestBlocker?.shouldBlockHosts(requestHost, pageHost) == true
 
-    fun adCosmeticSelectors(pageUrl: String?): List<String> {
+    private fun snapshotForCaller(): BundledBlockingSnapshot? = BundledBlockingSnapshotRules.resolveSnapshot(
+        isMainThread = Looper.myLooper() == Looper.getMainLooper(),
+        readySnapshot = bundledBlockingSnapshot.snapshotIfReady(),
+        awaitSnapshot = bundledBlockingSnapshot::snapshot,
+    )
+
+    fun adCosmeticSelectors(
+        pageUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): List<String> {
+        val exemptSites = bundledBlockingSnapshot.snapshotIfReady()?.exemptSites ?: ExemptSites.None
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, exemptSites, sitePaused, blockerEnabled)) {
+            return emptyList()
+        }
         val compiled = compiledCosmeticRulesIfReady()?.rules?.scopedSelectors(pageUrl).orEmpty()
         return (
             HIGH_CONFIDENCE_AD_SELECTORS +
@@ -179,16 +234,30 @@ class ContentBlocker(context: Context) {
     fun adCosmeticDocumentStartScript(
         pageUrl: String?,
         pausedHosts: Collection<String> = emptyList(),
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
     ): String = CandyCosmeticScript.create(
-        selectors = adCosmeticSelectors(pageUrl),
+        selectors = adCosmeticSelectors(
+            pageUrl = pageUrl,
+            sitePaused = sitePaused,
+            blockerEnabled = blockerEnabled,
+        ),
         pausedHosts = pausedHosts,
     )
 
-    fun adProceduralDocumentStartScript(pageUrl: String?): String =
-        CandyProceduralCosmeticScript.create(
-            bundledBlockingSnapshot.snapshotIfReady()?.proceduralRules
-                ?.matchingRules(pageUrl).orEmpty(),
+    fun adProceduralDocumentStartScript(
+        pageUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): String {
+        val snapshot = bundledBlockingSnapshot.snapshotIfReady() ?: return ""
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled)) {
+            return ""
+        }
+        return CandyProceduralCosmeticScript.create(
+            snapshot.proceduralRules.matchingRules(pageUrl),
         )
+    }
 
     @VisibleForTesting
     internal fun awaitBundledBlockingForTesting() {
@@ -221,5 +290,65 @@ class ContentBlocker(context: Context) {
             "object[data*=\"_ads_banner.\" i]",
             "#ad_banner + #AlternateMessage",
         )
+    }
+}
+
+internal object ContentBlockerDecisionRules {
+    fun allowsSiteProtection(
+        pageUrl: String?,
+        exemptSites: ExemptSites,
+        sitePaused: Boolean,
+        blockerEnabled: Boolean,
+    ): Boolean = blockerEnabled && !sitePaused && !exemptSites.containsUrl(pageUrl)
+
+    fun shouldBlockRequest(
+        requestUrl: String,
+        requestHost: String?,
+        pageHost: String?,
+        snapshot: BundledBlockingSnapshot,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
+    ): Boolean {
+        if (!blockerEnabled || sitePaused) return false
+        if (!requestUrl.startsWith("http://", ignoreCase = true) &&
+            !requestUrl.startsWith("https://", ignoreCase = true)
+        ) return false
+        if (snapshot.exemptSites.containsHost(requestHost) || snapshot.exemptSites.containsHost(pageHost)) {
+            return false
+        }
+        val advancedDecision = snapshot.advancedRules.decideRequest(
+            requestUrl = requestUrl,
+            requestHost = requestHost,
+            pageHost = pageHost,
+        )
+        return when (advancedDecision) {
+            AdvancedFilterAction.Allow -> if (strictBlocking) {
+                snapshot.requestBlocker.shouldBlockHosts(requestHost, pageHost, strictBlocking = true)
+            } else {
+                false
+            }
+            AdvancedFilterAction.Block -> true
+            null -> snapshot.requestBlocker.shouldBlockHosts(requestHost, pageHost, strictBlocking = strictBlocking)
+        }
+    }
+
+    fun decidePopup(
+        targetUrl: String,
+        openerUrl: String?,
+        snapshot: BundledBlockingSnapshot,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+    ): AdvancedFilterAction? {
+        if (!blockerEnabled || sitePaused) return AdvancedFilterAction.Allow
+        if (snapshot.exemptSites.containsUrl(targetUrl) || snapshot.exemptSites.containsUrl(openerUrl)) {
+            return AdvancedFilterAction.Allow
+        }
+        snapshot.advancedRules.decidePopup(targetUrl, openerUrl)?.let { return it }
+        val targetHost = BrowserUriPolicy.parseHttpParts(targetUrl)?.asciiHost
+        val openerHost = openerUrl?.let(BrowserUriPolicy::parseHttpParts)?.asciiHost
+        return AdvancedFilterAction.Block.takeIf {
+            snapshot.requestBlocker.shouldBlockHosts(targetHost, openerHost)
+        }
     }
 }

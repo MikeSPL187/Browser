@@ -113,7 +113,7 @@ falls back to `extensionOwnedAdFilteringWithCandyCookieDefaults`: consent handli
   with its cosmetics (`defuseWindowOpen`): the page's `window.open` opens nothing, defined in the
   page's own scope through `exportFunction`, as `CandyWindowOpenDefuserScript` does on WebView.
   Popups to hosts on the host lists are not blocked on Gecko yet (WebView checks them too).
-- Banks, payments and government services (`app/src/blocking/gecko/financial_sites.txt`, about 140
+- Banks, payments and government services (`app/src/blocking/assets/financial_sites.txt`, about 140
   domains, each covering its subdomains): on these sites, and in their frames on other pages (a
   3-D Secure check, a payment widget; a request checks every enclosing frame through
   `frameAncestors`), the bundled lists block no request, hide nothing, leave `window.open` alone,

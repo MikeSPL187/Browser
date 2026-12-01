@@ -106,6 +106,75 @@ class AppDataArchiveCodecTest {
     }
 
     @Test
+    fun `export skips engine website state directories and symlinks inside them`() {
+        val dataDirectory = temporaryFolder.newFolder("engine-state-source").toPath()
+        Files.createDirectories(dataDirectory.resolve("shared_prefs"))
+        Files.write(
+            dataDirectory.resolve("shared_prefs/browser_session.xml"),
+            "session".toByteArray(StandardCharsets.UTF_8),
+        )
+        Files.createDirectories(dataDirectory.resolve("files/mozilla/default"))
+        Files.write(
+            dataDirectory.resolve("files/mozilla/default/prefs.js"),
+            "prefs".toByteArray(StandardCharsets.UTF_8),
+        )
+        val lockTarget = temporaryFolder.newFile("gecko-lock-target").toPath()
+        runCatching {
+            Files.createSymbolicLink(dataDirectory.resolve("files/mozilla/default/lock"), lockTarget)
+        }
+        Files.createDirectories(dataDirectory.resolve("app_webview/Default"))
+        Files.write(
+            dataDirectory.resolve("app_webview/Default/Cookies"),
+            "cookies".toByteArray(StandardCharsets.UTF_8),
+        )
+        Files.createDirectories(dataDirectory.resolve("app_webview_profile1"))
+        Files.write(
+            dataDirectory.resolve("app_webview_profile1/Cookies"),
+            "isolated".toByteArray(StandardCharsets.UTF_8),
+        )
+        Files.createDirectories(dataDirectory.resolve("no_backup/gecko_session_states"))
+        Files.write(
+            dataDirectory.resolve("no_backup/gecko_session_states/tab1"),
+            "state".toByteArray(StandardCharsets.UTF_8),
+        )
+        Files.createDirectories(dataDirectory.resolve("no_backup/tab_webview_states"))
+        Files.write(
+            dataDirectory.resolve("no_backup/tab_webview_states/tab1"),
+            "wv-state".toByteArray(StandardCharsets.UTF_8),
+        )
+
+        val archiveBytes = ByteArrayOutputStream().also { output ->
+            AppDataArchiveCodec.export(dataDirectory, manifest(), output)
+        }.toByteArray()
+
+        val inspection = AppDataArchiveCodec.inspect(ByteArrayInputStream(archiveBytes))
+        assertEquals(AppDataArchiveWebsiteState.CandyOwnedOnly, inspection.websiteState)
+        assertFalse(
+            inspection.entries.any { entry ->
+                AppDataArchiveRules.isEngineSpecificWebsiteState(entry.relativePath)
+            },
+        )
+        assertTrue(
+            inspection.entries.any { entry -> entry.relativePath == "shared_prefs/browser_session.xml" },
+        )
+
+        val target = temporaryFolder.newFolder("engine-state-target").toPath()
+        val extraction = AppDataArchiveCodec.extract(ByteArrayInputStream(archiveBytes), target)
+        assertEquals(AppDataArchiveWebsiteState.CandyOwnedOnly, extraction.websiteState)
+        assertEquals(
+            "session",
+            String(
+                Files.readAllBytes(target.resolve("shared_prefs/browser_session.xml")),
+                StandardCharsets.UTF_8,
+            ),
+        )
+        assertFalse(Files.exists(target.resolve("files/mozilla")))
+        assertFalse(Files.exists(target.resolve("app_webview")))
+        assertFalse(Files.exists(target.resolve("no_backup/gecko_session_states")))
+        assertFalse(Files.exists(target.resolve("no_backup/tab_webview_states")))
+    }
+
+    @Test
     fun `export rejects symbolic links in persistent data`() {
         val dataDirectory = temporaryFolder.newFolder("symlink-source").toPath()
         val external = temporaryFolder.newFile("external.txt").toPath()

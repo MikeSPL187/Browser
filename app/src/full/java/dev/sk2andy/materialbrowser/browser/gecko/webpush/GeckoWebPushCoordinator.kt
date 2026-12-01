@@ -2,9 +2,12 @@ package dev.sk2andy.materialbrowser.browser.gecko.webpush
 
 import android.content.Context
 import androidx.annotation.UiThread
+import dev.sk2andy.materialbrowser.AppDataTransferContract
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.gecko.GeckoRuntimeOwner
+import dev.sk2andy.materialbrowser.data.AppDataArchiveRestore
+import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -31,9 +34,13 @@ internal object GeckoWebPushCoordinator : EngineWebPush {
     @Volatile
     private var controller: WebPushController? = null
 
+    @Volatile
+    private var appContext: Context? = null
+
     @UiThread
     fun attach(context: Context, runtime: GeckoRuntime) {
         val appContext = context.applicationContext
+        this.appContext = appContext
         controller = runtime.webPushController
         runtime.webPushController.setDelegate(delegate(appContext))
         val reconnectOnAttach = !workerStartingRuntime.get()
@@ -53,17 +60,27 @@ internal object GeckoWebPushCoordinator : EngineWebPush {
     suspend fun reconnectOnce(context: Context): Boolean {
         if (BuildConfig.SYSTEM_WEBVIEW_ONLY) return true
         val appContext = context.applicationContext
-        val settings = BrowserSessionStore(appContext)
-        if (settings.loadAndroidBrowserEngineKind() != AndroidBrowserEngineKind.GeckoView) return true
-        workerStartingRuntime.set(true)
-        try {
-            withContext(Dispatchers.Main) {
-                GeckoRuntimeOwner.getOrCreate(appContext)
-            }
-        } finally {
-            workerStartingRuntime.set(false)
-        }
-        return transport(appContext).reconnectOnce()
+        this.appContext = appContext
+        return reconnectOnce(
+            isTransferBlocked = {
+                AppDataTransferLock.isActive(appContext) ||
+                    AppDataArchiveRestore.hasInterruptedRestore(
+                        AppDataTransferContract.restoreRecoveryMarker(appContext),
+                    )
+            },
+            loadEngineKind = { BrowserSessionStore(appContext).loadAndroidBrowserEngineKind() },
+            runReconnect = { transport(appContext).reconnectOnce() },
+        )
+    }
+
+    internal suspend fun reconnectOnce(
+        isTransferBlocked: () -> Boolean,
+        loadEngineKind: () -> AndroidBrowserEngineKind,
+        runReconnect: suspend () -> Boolean,
+    ): Boolean {
+        if (isTransferBlocked()) return false
+        if (loadEngineKind() != AndroidBrowserEngineKind.GeckoView) return true
+        return runReconnect()
     }
 
     override fun onBrowserEngineChanged(context: Context, kind: AndroidBrowserEngineKind) {
@@ -151,29 +168,72 @@ internal object GeckoWebPushCoordinator : EngineWebPush {
         }
     }
 
-    private fun transport(context: Context): FossWebPushTransport =
-        transport ?: synchronized(lock) {
+    private fun transport(context: Context): FossWebPushTransport {
+        val applicationContext = context.applicationContext
+        appContext = applicationContext
+        return transport ?: synchronized(lock) {
             transport ?: FossWebPushTransport(
-                context = context.applicationContext,
+                context = applicationContext,
                 onMessage = ::onMessage,
                 onSubscriptionsInvalidated = ::onSubscriptionsInvalidated,
             ).also { created -> transport = created }
         }
+    }
 
-    private suspend fun onMessage(message: FossPushMessage): Boolean {
+    private suspend fun onMessage(message: FossPushMessage): Boolean =
+        onMessage(
+            message = message,
+            deliverOnMain = { scope, plaintext ->
+                withContext(Dispatchers.Main) {
+                    deliverToController(
+                        scope = scope,
+                        plaintext = plaintext,
+                        ensureRuntime = {
+                            val context = appContext
+                                ?: throw IllegalStateException("Application context unavailable")
+                            GeckoRuntimeOwner.getOrCreate(context)
+                        },
+                    )
+                }
+            },
+        )
+
+    internal suspend fun onMessage(
+        message: FossPushMessage,
+        deliverOnMain: suspend (scope: String, plaintext: ByteArray?) -> Boolean,
+    ): Boolean {
         val plaintext = message.encryptedPayload?.let { payload ->
             // A malformed or undecryptable payload will not improve on retry.
             WebPushCrypto.decryptAes128Gcm(payload, message.subscription.keys) ?: return true
         }
-        return withContext(Dispatchers.Main) {
-            runCatching {
-                val pushController = controller ?: return@runCatching false
-                if (plaintext == null) pushController.onPushEvent(message.subscription.scope)
-                else pushController.onPushEvent(message.subscription.scope, plaintext)
-                true
-            }.getOrDefault(false)
-        }
+        return deliverOnMain(message.subscription.scope, plaintext)
     }
+
+    internal fun deliverToController(
+        scope: String,
+        plaintext: ByteArray?,
+        hasController: () -> Boolean = { controller != null },
+        ensureRuntime: () -> Unit,
+        dispatchPushEvent: (String, ByteArray?) -> Unit = { eventScope, eventPayload ->
+            val pushController = controller
+                ?: throw IllegalStateException("WebPushController unavailable after runtime init")
+            if (eventPayload == null) pushController.onPushEvent(eventScope)
+            else pushController.onPushEvent(eventScope, eventPayload)
+        },
+    ): Boolean = runCatching {
+        if (!hasController()) {
+            workerStartingRuntime.set(true)
+            try {
+                ensureRuntime()
+            } finally {
+                workerStartingRuntime.set(false)
+            }
+        }
+        dispatchPushEvent(scope, plaintext)
+        true
+    }.getOrDefault(false)
+
+    internal fun isWorkerStartingRuntimeForTesting(): Boolean = workerStartingRuntime.get()
 
     private fun onSubscriptionsInvalidated(scopes: List<String>) {
         scope.launch(Dispatchers.Main) {

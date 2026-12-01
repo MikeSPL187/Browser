@@ -50,29 +50,40 @@ internal class AndroidLocalTransferPort(
     private val requestBudgetMillis: Int = REQUEST_BUDGET_MILLIS,
 ) : LocalTransferPort {
     override fun offer(payload: LocalTransferPayload, onState: (LocalTransferOfferState) -> Unit): LocalTransferHandle {
-        val address = localAddress()?.hostAddress?.takeIf(LocalTransferPairingRules::isLocalHost)
-            ?: return failOffer(onState, LocalTransferFailure.Unavailable)
-        if (LocalTransferPayloadCodec.encode(payload).encodeToByteArray().size > LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES) {
-            return failOffer(onState, LocalTransferFailure.TooLarge)
-        }
-        val server = try {
-            ServerSocket().apply { bind(InetSocketAddress(socketAddress(address), 0), BACKLOG) }
-        } catch (_: IOException) {
-            return failOffer(onState, LocalTransferFailure.Unavailable)
-        }
-        val expires = nowEpochSeconds() + LocalTransferPairingRules.LIFETIME_SECONDS
-        val pairing = LocalTransferPairing(
-            host = address,
-            port = server.localPort,
-            sessionId = crypto.randomBytes(LocalTransferPairingRules.SESSION_ID_BYTES),
-            key = crypto.randomBytes(LocalTransferPairingRules.KEY_BYTES),
-            expiresAtEpochSeconds = expires,
-        )
         val cancelled = AtomicBoolean(false)
+        val serverRef = AtomicReference<ServerSocket?>(null)
         val deliver = { state: LocalTransferOfferState -> postToMain { if (!cancelled.get()) onState(state) } }
-        deliver(LocalTransferOfferState.Waiting(LocalTransferPairingRules.format(pairing), expires))
-        val offer = LocalTransferOffer(pairing, payload, crypto)
         Thread({
+            val address = localAddress()?.hostAddress?.takeIf(LocalTransferPairingRules::isLocalHost)
+            if (address == null) {
+                deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable))
+                return@Thread
+            }
+            if (LocalTransferPayloadCodec.encode(payload).encodeToByteArray().size > LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES) {
+                deliver(LocalTransferOfferState.Failed(LocalTransferFailure.TooLarge))
+                return@Thread
+            }
+            val server = try {
+                ServerSocket().apply { bind(InetSocketAddress(socketAddress(address), 0), BACKLOG) }
+            } catch (_: IOException) {
+                deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable))
+                return@Thread
+            }
+            serverRef.set(server)
+            if (cancelled.get()) {
+                runCatching { server.close() }
+                return@Thread
+            }
+            val expires = nowEpochSeconds() + LocalTransferPairingRules.LIFETIME_SECONDS
+            val pairing = LocalTransferPairing(
+                host = address,
+                port = server.localPort,
+                sessionId = crypto.randomBytes(LocalTransferPairingRules.SESSION_ID_BYTES),
+                key = crypto.randomBytes(LocalTransferPairingRules.KEY_BYTES),
+                expiresAtEpochSeconds = expires,
+            )
+            deliver(LocalTransferOfferState.Waiting(LocalTransferPairingRules.format(pairing), expires))
+            val offer = LocalTransferOffer(pairing, payload, crypto)
             runCatching { serve(server, offer, expires, cancelled, deliver) }
                 .onFailure { deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable)) }
         }, "vola-transfer-offer")
@@ -80,7 +91,7 @@ internal class AndroidLocalTransferPort(
             .start()
         return LocalTransferHandle {
             cancelled.set(true)
-            runCatching { server.close() }
+            runCatching { serverRef.get()?.close() }
         }
     }
 
@@ -180,11 +191,6 @@ internal class AndroidLocalTransferPort(
         }
     }
 
-    private fun failOffer(onState: (LocalTransferOfferState) -> Unit, reason: LocalTransferFailure): LocalTransferHandle {
-        postToMain { onState(LocalTransferOfferState.Failed(reason)) }
-        return LocalTransferHandle.Done
-    }
-
     companion object {
         private const val BACKLOG = 4
         private const val ACCEPT_POLL_MILLIS = 500
@@ -215,23 +221,60 @@ internal class AndroidLocalTransferPort(
             )
         }
 
-        /** The active network when it is Wi-Fi or Ethernet; null on mobile data, a VPN-only route or offline. */
+        /**
+         * Physical Wi-Fi or Ethernet network that is not a VPN and carries a private IPv4 address.
+         * Falls back to scanning [ConnectivityManager.getAllNetworks] when [ConnectivityManager.getActiveNetwork]
+         * is a VPN layered over Wi-Fi (Android 12+).
+         */
+        @Suppress("DEPRECATION")
         private fun wifiNetwork(connectivity: ConnectivityManager): Network? {
-            val network = connectivity.activeNetwork ?: return null
-            val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
-            val local = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            return network.takeIf { local }
+            fun candidate(network: Network): LocalNetworkCandidate<Network>? {
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+                return LocalNetworkCandidate(
+                    network = network,
+                    hasWifiOrEthernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                    hasVpnTransport = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    hasNotVpnCapability = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                    hasLocalIpv4 = localIpv4(connectivity, network) != null,
+                )
+            }
+            val active = connectivity.activeNetwork?.let(::candidate)
+            val all = connectivity.allNetworks.mapNotNull(::candidate)
+            return LocalTransferNetworkRules.selectPhysicalLocalNetwork(active, all)
         }
 
         /** The phone's private IPv4 address on Wi-Fi or Ethernet; null on mobile data or without a network. */
         private fun wifiAddress(connectivity: ConnectivityManager): Inet4Address? {
             val network = wifiNetwork(connectivity) ?: return null
-            return connectivity.getLinkProperties(network)?.linkAddresses
+            return localIpv4(connectivity, network)
+        }
+
+        private fun localIpv4(connectivity: ConnectivityManager, network: Network): Inet4Address? =
+            connectivity.getLinkProperties(network)?.linkAddresses
                 ?.map { it.address }
                 ?.filterIsInstance<Inet4Address>()
                 ?.firstOrNull { address -> address.hostAddress?.let(LocalTransferPairingRules::isLocalHost) == true }
-        }
+    }
+}
+
+internal data class LocalNetworkCandidate<T>(
+    val network: T,
+    val hasWifiOrEthernet: Boolean,
+    val hasVpnTransport: Boolean,
+    val hasNotVpnCapability: Boolean,
+    val hasLocalIpv4: Boolean,
+)
+
+internal object LocalTransferNetworkRules {
+    fun <T> selectPhysicalLocalNetwork(
+        active: LocalNetworkCandidate<T>?,
+        all: List<LocalNetworkCandidate<T>>,
+    ): T? {
+        fun LocalNetworkCandidate<T>.isPhysicalLocal(): Boolean =
+            hasWifiOrEthernet && !hasVpnTransport && hasNotVpnCapability && hasLocalIpv4
+        if (active != null && active.isPhysicalLocal()) return active.network
+        return all.firstOrNull(LocalNetworkCandidate<T>::isPhysicalLocal)?.network
     }
 }
 

@@ -28,6 +28,10 @@ updates:
       # GeckoView comes from .github/workflows/geckoview-update.yml: daily, so security dot
       # releases land within 48 hours, with the release links and the phone checklist.
       - dependency-name: "org.mozilla.geckoview:*"
+      # Keep compose-material3 on the 1.5.x line (scripts/ci/prerelease-allowlist.txt) until 1.6+
+      # is explicitly adopted.
+      - dependency-name: "androidx.compose.material3:material3"
+        versions: [">= 1.6.0-0"]
     commit-message:
       prefix: build
     labels:

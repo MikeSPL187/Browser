@@ -93,11 +93,20 @@ func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Chang
 			return nil, "", err
 		}
 		if change.Entity == "tabs" {
-			var revokedAt sql.NullInt64
-			if err := tx.QueryRowContext(ctx, `SELECT revoked_at FROM devices WHERE id = ?`, change.EntityID).Scan(&revokedAt); errors.Is(err, sql.ErrNoRows) {
+			var writerWorkspaceID string
+			if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM devices WHERE id = ?`, deviceID).Scan(&writerWorkspaceID); errors.Is(err, sql.ErrNoRows) {
 				return nil, "", store.ErrDeviceNotFound
 			} else if err != nil {
 				return nil, "", err
+			}
+			var targetWorkspaceID string
+			var revokedAt sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT workspace_id, revoked_at FROM devices WHERE id = ?`, change.EntityID).Scan(&targetWorkspaceID, &revokedAt); errors.Is(err, sql.ErrNoRows) {
+				return nil, "", store.ErrDeviceNotFound
+			} else if err != nil {
+				return nil, "", err
+			} else if targetWorkspaceID != writerWorkspaceID {
+				return nil, "", store.ErrDeviceNotFound
 			} else if revokedAt.Valid {
 				return nil, "", store.ErrDeviceRevoked
 			}
@@ -225,6 +234,10 @@ func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Chang
 }
 
 func (s *Store) Pull(ctx context.Context, epoch string, after int64, limit int) (store.PullResult, error) {
+	return s.PullForWorkspace(ctx, "", epoch, after, limit)
+}
+
+func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string, after int64, limit int) (store.PullResult, error) {
 	currentEpoch, head, err := s.epochAndHead(ctx)
 	if err != nil {
 		return store.PullResult{}, err
@@ -232,14 +245,27 @@ func (s *Store) Pull(ctx context.Context, epoch string, after int64, limit int) 
 	if epoch != "" && epoch != currentEpoch || after < 0 || after > head {
 		return store.PullResult{}, store.ErrCursorReset
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT sequence, change_id, device_id, entity, entity_id, operation,
-		       base_revision, revision, schema_version, crypto_version,
-		       key_version, nonce, ciphertext
-		FROM changes
-		WHERE sequence > ?
-		ORDER BY sequence
-		LIMIT ?`, after, limit+1)
+	var rows *sql.Rows
+	if workspaceID == "" {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT sequence, change_id, device_id, entity, entity_id, operation,
+			       base_revision, revision, schema_version, crypto_version,
+			       key_version, nonce, ciphertext
+			FROM changes
+			WHERE sequence > ?
+			ORDER BY sequence
+			LIMIT ?`, after, limit+1)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT c.sequence, c.change_id, c.device_id, c.entity, c.entity_id, c.operation,
+			       c.base_revision, c.revision, c.schema_version, c.crypto_version,
+			       c.key_version, c.nonce, c.ciphertext
+			FROM changes c
+			JOIN devices d ON d.id = c.device_id
+			WHERE d.workspace_id = ? AND c.sequence > ?
+			ORDER BY c.sequence
+			LIMIT ?`, workspaceID, after, limit+1)
+	}
 	if err != nil {
 		return store.PullResult{}, err
 	}
@@ -293,6 +319,10 @@ func (s *Store) Ack(ctx context.Context, deviceID, epoch string, sequence int64)
 }
 
 func (s *Store) Snapshot(ctx context.Context) (store.Snapshot, error) {
+	return s.SnapshotForWorkspace(ctx, "")
+}
+
+func (s *Store) SnapshotForWorkspace(ctx context.Context, workspaceID string) (store.Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return store.Snapshot{}, err
@@ -307,13 +337,26 @@ func (s *Store) Snapshot(ctx context.Context) (store.Snapshot, error) {
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	entityRows, err := tx.QueryContext(ctx, `
-		SELECT c.sequence, c.change_id, es.device_id, es.entity, es.entity_id,
-		       es.operation, c.base_revision, es.revision, es.schema_version,
-		       es.crypto_version, es.key_version, es.nonce, es.ciphertext
-		FROM entity_state es
-		JOIN changes c ON c.sequence = es.updated_sequence
-		ORDER BY es.entity, es.entity_id`)
+	var entityRows *sql.Rows
+	if workspaceID == "" {
+		entityRows, err = tx.QueryContext(ctx, `
+			SELECT c.sequence, c.change_id, es.device_id, es.entity, es.entity_id,
+			       es.operation, c.base_revision, es.revision, es.schema_version,
+			       es.crypto_version, es.key_version, es.nonce, es.ciphertext
+			FROM entity_state es
+			JOIN changes c ON c.sequence = es.updated_sequence
+			ORDER BY es.entity, es.entity_id`)
+	} else {
+		entityRows, err = tx.QueryContext(ctx, `
+			SELECT c.sequence, c.change_id, es.device_id, es.entity, es.entity_id,
+			       es.operation, c.base_revision, es.revision, es.schema_version,
+			       es.crypto_version, es.key_version, es.nonce, es.ciphertext
+			FROM entity_state es
+			JOIN changes c ON c.sequence = es.updated_sequence
+			JOIN devices d ON d.id = es.device_id
+			WHERE d.workspace_id = ?
+			ORDER BY es.entity, es.entity_id`, workspaceID)
+	}
 	if err != nil {
 		return store.Snapshot{}, err
 	}
@@ -336,13 +379,26 @@ func (s *Store) Snapshot(ctx context.Context) (store.Snapshot, error) {
 		return store.Snapshot{}, err
 	}
 
-	tabRows, err := tx.QueryContext(ctx, `
-		SELECT c.change_id, c.device_id, ts.device_id, c.base_revision, ts.revision,
-		       ts.schema_version, ts.crypto_version, ts.key_version,
-		       ts.nonce, ts.ciphertext, ts.updated_sequence
-		FROM tab_snapshots ts
-		JOIN changes c ON c.sequence = ts.updated_sequence
-		ORDER BY ts.device_id`)
+	var tabRows *sql.Rows
+	if workspaceID == "" {
+		tabRows, err = tx.QueryContext(ctx, `
+			SELECT c.change_id, c.device_id, ts.device_id, c.base_revision, ts.revision,
+			       ts.schema_version, ts.crypto_version, ts.key_version,
+			       ts.nonce, ts.ciphertext, ts.updated_sequence
+			FROM tab_snapshots ts
+			JOIN changes c ON c.sequence = ts.updated_sequence
+			ORDER BY ts.device_id`)
+	} else {
+		tabRows, err = tx.QueryContext(ctx, `
+			SELECT c.change_id, c.device_id, ts.device_id, c.base_revision, ts.revision,
+			       ts.schema_version, ts.crypto_version, ts.key_version,
+			       ts.nonce, ts.ciphertext, ts.updated_sequence
+			FROM tab_snapshots ts
+			JOIN changes c ON c.sequence = ts.updated_sequence
+			JOIN devices d ON d.id = ts.device_id
+			WHERE d.workspace_id = ?
+			ORDER BY ts.device_id`, workspaceID)
+	}
 	if err != nil {
 		return store.Snapshot{}, err
 	}

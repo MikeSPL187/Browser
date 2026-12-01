@@ -1,15 +1,8 @@
 package dev.sk2andy.materialbrowser.browser
 
 internal object VideoAutoplayBlockerScript {
-    private const val CLEANUP_KEY = "__candyVideoAutoplayBlockerCleanup"
-    private const val CLEANUP_MESSAGE = "__candyVideoAutoplayBlockerCleanupMessage"
-
-    val cleanupScript: String = "window.$CLEANUP_KEY?.();"
-
     val installScript: String = """
         (() => {
-          window.$CLEANUP_KEY?.();
-
           const mediaPrototype = window.HTMLMediaElement?.prototype;
           const videoType = window.HTMLVideoElement;
           if (!mediaPrototype || !videoType) return;
@@ -19,7 +12,6 @@ internal object VideoAutoplayBlockerScript {
           const originalPause = mediaPrototype.pause;
           const playbackGrants = new WeakMap();
           let activationGeneration = 0;
-          let active = true;
 
           const grantPlayback = (video) => {
             playbackGrants.set(video, performance.now() + 1000);
@@ -85,7 +77,7 @@ internal object VideoAutoplayBlockerScript {
           blockAutoplayAttribute(document);
 
           const blockedPlay = function(...args) {
-            if (!active || !(this instanceof videoType)) {
+            if (!(this instanceof videoType)) {
               return originalPlay.apply(this, args);
             }
             if (!hasCurrentTrustedActivation() && !consumePlaybackGrant(this)) {
@@ -123,37 +115,6 @@ internal object VideoAutoplayBlockerScript {
           window.addEventListener('pointerdown', beginTrustedActivation, true);
           window.addEventListener('click', beginTrustedActivation, true);
           window.addEventListener('keydown', beginTrustedActivation, true);
-
-          const cleanup = () => {
-            if (!active) return;
-            active = false;
-            mutationObserver.disconnect();
-            window.removeEventListener('play', stopAutomaticPlayback, true);
-            window.removeEventListener('pointerdown', beginTrustedActivation, true);
-            window.removeEventListener('click', beginTrustedActivation, true);
-            window.removeEventListener('keydown', beginTrustedActivation, true);
-            window.removeEventListener('message', cleanupFromParent, true);
-            if (mediaPrototype.play === blockedPlay) {
-              if (originalPlayDescriptor) {
-                Object.defineProperty(mediaPrototype, 'play', originalPlayDescriptor);
-              } else {
-                mediaPrototype.play = originalPlay;
-              }
-            }
-            if (window.$CLEANUP_KEY === cleanup) delete window.$CLEANUP_KEY;
-            for (let index = 0; index < window.frames.length; index++) {
-              try {
-                window.frames[index].postMessage('$CLEANUP_MESSAGE', '*');
-              } catch (_) {
-                // A frame may disappear while cleanup is running.
-              }
-            }
-          };
-          const cleanupFromParent = (event) => {
-            if (event.data === '$CLEANUP_MESSAGE') cleanup();
-          };
-          window.addEventListener('message', cleanupFromParent, true);
-          window.$CLEANUP_KEY = cleanup;
         })();
     """.trimIndent()
 }

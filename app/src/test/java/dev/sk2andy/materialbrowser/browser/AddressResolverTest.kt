@@ -10,6 +10,10 @@ class AddressResolverTest {
     fun `keeps complete web urls`() {
         assertEquals("https://example.com/path?q=1", AddressResolver.resolve("https://example.com/path?q=1"))
         assertEquals("http://localhost:8080", AddressResolver.resolve("http://localhost:8080"))
+        assertEquals(
+            "https://shop.example.com/?filter[a]=1|2",
+            AddressResolver.resolve("https://shop.example.com/?filter[a]=1|2"),
+        )
     }
 
     @Test
@@ -158,5 +162,31 @@ class AddressResolverTest {
     @Test
     fun `display text keeps invalid values unchanged`() {
         assertEquals("not a url", AddressResolver.displayText("not a url"))
+    }
+
+    @Test
+    fun `treats dangerous non-slash schemes, spoofed authorities, and invalid IPs as searches`() {
+        listOf(
+            "javascript:alert(1)",
+            "javascript:window.com",
+            "data:text/html,example.com",
+            "vbscript:msgbox.com",
+            "file:/etc/passwd",
+            "view-source:https://example.com",
+            "about:config",
+            "blob:https://example.com/123",
+            "evil.com\\@good.com",
+            "user@example.com",
+            "999.999.999.999",
+        ).forEach { input ->
+            assertTrue(input, AddressResolver.isSearchQuery(input))
+            assertTrue(input, AddressResolver.resolve(input).startsWith("https://www.google.com/search?q="))
+        }
+    }
+
+    @Test
+    fun `display text shows punycode for lookalike IDN hosts and unicode for safe ones`() {
+        assertTrue(AddressResolver.displayText("https://аррӏе.com/login").startsWith("xn--"))
+        assertEquals("пример.рф", AddressResolver.displayText("https://пример.рф/news"))
     }
 }

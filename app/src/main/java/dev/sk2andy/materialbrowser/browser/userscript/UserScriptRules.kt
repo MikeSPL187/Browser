@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.userscript
 
 import java.net.URI
+import java.util.Locale
 
 internal object UserScriptRules {
     const val MAX_STORED_SOURCE_BYTES = 4 * 1_024 * 1_024
@@ -198,10 +199,10 @@ internal object UserScriptRules {
             fun parse(value: String): ParsedWebUrl? {
                 if (value.any { char -> char.code <= 0x20 || char.code == 0x7f }) return null
                 val uri = runCatching { URI(value) }.getOrNull() ?: return null
-                val scheme = uri.scheme?.lowercase() ?: return null
+                val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
                 if (scheme != "http" && scheme != "https") return null
                 if (!uri.isAbsolute || uri.rawAuthority.isNullOrBlank() || uri.rawUserInfo != null) return null
-                val host = runCatching { uri.toURL().host.lowercase() }.getOrNull()
+                val host = runCatching { uri.toURL().host.lowercase(Locale.ROOT) }.getOrNull()
                     ?.takeIf(String::isNotBlank)
                     ?: return null
                 val defaultPort = if (scheme == "http") 80 else 443

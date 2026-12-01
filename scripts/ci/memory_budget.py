@@ -45,6 +45,7 @@ BROWSER_MAX_RATIO, BROWSER_MIN_DELTA_MB = 1.10, 40.0
 PAGE_SETTLE_SECONDS = 8
 MEMORY_SETTLE_SECONDS = 25
 SAMPLES = 3
+ADB_TIMEOUT_SECONDS = 60
 
 PSS_LINE = re.compile(r"^\s*([\d,]+)K:\s+(\S+)\s+\(pid (\d+)")
 SUMMARY_LINE = re.compile(r"^\s*(Java Heap|Native Heap|Code|Stack|Graphics|Private Other|System):\s+([\d,]+)")
@@ -110,8 +111,14 @@ def categories_kb(process_meminfo: str) -> dict[str, int]:
     return categories
 
 
-def adb(*args: str) -> str:
-    return subprocess.run(["adb", *args], check=True, capture_output=True, text=True).stdout
+def adb(*args: str, timeout: float = ADB_TIMEOUT_SECONDS) -> str:
+    return subprocess.run(
+        ["adb", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    ).stdout
 
 
 def open_link(package: str, url: str) -> None:
@@ -146,9 +153,13 @@ def breakdown(package: str) -> list[dict]:
 
 
 def measure(package: str, url: str, tabs: int) -> dict[str, float]:
+    if tabs <= 0:
+        raise ValueError(f"tabs must be positive, got {tabs}")
     adb("shell", "am", "force-stop", package)
     open_link(package, f"{url}?tab=0")
     one_tab = sample_pss_kb(package)
+    if one_tab <= 0:
+        raise RuntimeError(f"no running process memory recorded for {package} after opening initial tab")
     parts = breakdown(package)
     for tab in range(1, tabs + 1):
         open_link(package, f"{url}?tab={tab}")

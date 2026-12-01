@@ -1,6 +1,7 @@
 package org.mozilla.geckoview;
 
 import androidx.annotation.NonNull;
+import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -15,8 +16,14 @@ import java.util.WeakHashMap;
  * preference here when GeckoView exposes a public setter for it.
  */
 public final class CandyGeckoPrefsBridge {
-    /** One preference object per name and settings, so a runtime pref is registered only once. */
-    private static final Map<GeckoRuntimeSettings, Map<String, RuntimeSettings.Pref<String>>>
+    /**
+     * One preference object per name and settings, so a runtime pref is registered only once.
+     * Values are held weakly because {@link RuntimeSettings.Pref} is a non-static inner class of
+     * {@link RuntimeSettings} and carries a strong outer reference back to the map key; the
+     * settings instance itself strongly retains every registered {@code Pref}.
+     */
+    private static final Map<
+                    GeckoRuntimeSettings, Map<String, WeakReference<RuntimeSettings.Pref<String>>>>
             sRuntimeStringPrefs = new WeakHashMap<>();
 
     private CandyGeckoPrefsBridge() {}
@@ -29,15 +36,17 @@ public final class CandyGeckoPrefsBridge {
             @NonNull final GeckoRuntimeSettings settings,
             @NonNull final String name,
             @NonNull final String value) {
-        Map<String, RuntimeSettings.Pref<String>> prefs = sRuntimeStringPrefs.get(settings);
+        Map<String, WeakReference<RuntimeSettings.Pref<String>>> prefs =
+                sRuntimeStringPrefs.get(settings);
         if (prefs == null) {
             prefs = new HashMap<>();
             sRuntimeStringPrefs.put(settings, prefs);
         }
-        RuntimeSettings.Pref<String> pref = prefs.get(name);
+        WeakReference<RuntimeSettings.Pref<String>> ref = prefs.get(name);
+        RuntimeSettings.Pref<String> pref = ref != null ? ref.get() : null;
         if (pref == null) {
             pref = settings.new PrefWithoutDefault<String>(name);
-            prefs.put(name, pref);
+            prefs.put(name, new WeakReference<>(pref));
         }
         pref.commit(value);
     }

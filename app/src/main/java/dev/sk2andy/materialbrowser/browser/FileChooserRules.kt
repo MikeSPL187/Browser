@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser
 import android.content.Intent
 import android.provider.MediaStore
 import java.net.URI
+import java.util.Locale
 
 data class FileChooserIdentity(
     val tabId: String,
@@ -43,7 +44,7 @@ object FileChooserRules {
     }
 
     fun acceptsMimeType(actualMimeType: String?, acceptTypes: Array<String>): Boolean {
-        val actual = actualMimeType?.trim()?.lowercase()?.takeIf { it.contains('/') }
+        val actual = actualMimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.contains('/') }
             ?: return false
         val accepted = acceptTypes
             .asSequence()

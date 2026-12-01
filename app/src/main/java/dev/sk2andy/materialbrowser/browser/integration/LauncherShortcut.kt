@@ -117,6 +117,9 @@ internal object LauncherShortcutRules {
         else -> null
     }
 
+    fun requiresProfileUnlock(profileId: String?, lockedProfileIds: Set<String>): Boolean =
+        profileId != null && profileId in lockedProfileIds
+
     fun shortcutId(target: LauncherShortcutTarget): String = when (target) {
         LauncherShortcutTarget.OpenApp -> OPEN_APP_WIDGET_TARGET_ID
         LauncherShortcutTarget.NewTab -> NEW_TAB_SHORTCUT_ID

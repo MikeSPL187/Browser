@@ -39,13 +39,18 @@ internal object CredentialVaultSession {
      */
     @MainThread
     fun isOpen(vault: CredentialVault): Boolean {
-        lockIfExpired()
+        lockIfExpired(vault)
         return vault.isUnlocked
     }
 
     @MainThread
-    fun lockIfExpired() {
-        if (vault?.isUnlocked == true && autoLock.isExpired(SystemClock.elapsedRealtime())) lockNow()
+    fun lockIfExpired(target: CredentialVault? = null) {
+        val active = target ?: vault ?: return
+        if (target != null && vault == null && target.isUnlocked) vault = target
+        if (active.isUnlocked && autoLock.isExpired(SystemClock.elapsedRealtime())) {
+            if (active !== vault) active.lock()
+            lockNow()
+        }
     }
 
     @MainThread

@@ -2,7 +2,7 @@ package dev.sk2andy.materialbrowser.sync
 
 object SyncConnectionRules {
     fun normalize(value: SyncConnectionSettings, iconCatalog: SyncDeviceIconCatalog): SyncConnectionSettings? {
-        val endpoint = SyncEndpointRules.normalize(value.endpoint, allowRemoteHttp = true) ?: return null
+        val endpoint = SyncEndpointRules.normalize(value.endpoint, allowRemoteHttp = false) ?: return null
         val username = value.username.trim(); val deviceName = value.deviceName.trim(); val localProfileId = value.localProfileId?.trim()
         if (username.isEmpty() || username.length > 128 || ':' in username) return null
         if (deviceName.isEmpty() || deviceName.length > 80 || deviceName.any(Char::isISOControl)) return null

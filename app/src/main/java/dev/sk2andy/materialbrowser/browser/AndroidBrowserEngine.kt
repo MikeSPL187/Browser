@@ -92,10 +92,15 @@ internal object AndroidBrowserEngineRules {
         systemWebViewOnly: Boolean,
     ): Boolean = !systemWebViewOnly || kind == AndroidBrowserEngineKind.SystemWebView
 
-    fun capabilities(kind: AndroidBrowserEngineKind): AndroidBrowserEngineCapabilities =
+    fun capabilities(
+        kind: AndroidBrowserEngineKind,
+        systemWebViewToppingsSupported: Boolean = true,
+    ): AndroidBrowserEngineCapabilities =
         when (kind) {
             AndroidBrowserEngineKind.GeckoView -> AndroidBrowserEngineCapabilities.GeckoView
             AndroidBrowserEngineKind.SystemWebView ->
-                AndroidBrowserEngineCapabilities.SystemWebView
+                AndroidBrowserEngineCapabilities.SystemWebView.copy(
+                    toppings = systemWebViewToppingsSupported,
+                )
         }
 }

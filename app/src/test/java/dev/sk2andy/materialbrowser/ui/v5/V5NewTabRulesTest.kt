@@ -3,7 +3,9 @@ package dev.sk2andy.materialbrowser.ui.v5
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class V5NewTabRulesTest {
@@ -89,5 +91,30 @@ class V5NewTabRulesTest {
         assertEquals(null, V5NewTabRules.pinnedNote(pinnedCount = 16, canAdd = false, editing = true))
         // A preview without an editor cannot add either, but is not full.
         assertEquals(null, V5NewTabRules.pinnedNote(pinnedCount = 3, canAdd = false, editing = false))
+    }
+
+    @Test
+    fun `pinned tile blur shows only with an icon when opaque materials are off`() {
+        assertTrue(V5NewTabRules.showsPinnedBlur(hasIcon = true, opaque = false))
+        assertFalse(V5NewTabRules.showsPinnedBlur(hasIcon = false, opaque = false))
+        assertFalse(V5NewTabRules.showsPinnedBlur(hasIcon = true, opaque = true))
+        assertFalse(V5NewTabRules.showsPinnedBlur(hasIcon = false, opaque = true))
+    }
+
+    @Test
+    fun `pinned icon downscales to eight pixels while preserving aspect ratio`() {
+        assertEquals(8 to 8, V5NewTabRules.pinnedBlurredSize(64, 64))
+        assertEquals(8 to 4, V5NewTabRules.pinnedBlurredSize(128, 64))
+        assertEquals(4 to 8, V5NewTabRules.pinnedBlurredSize(64, 128))
+        assertEquals(8 to 1, V5NewTabRules.pinnedBlurredSize(4000, 10))
+        assertEquals(1 to 8, V5NewTabRules.pinnedBlurredSize(10, 4000))
+    }
+
+    @Test
+    fun `tiny or empty pinned icons are not upscaled or accepted`() {
+        assertEquals(4 to 4, V5NewTabRules.pinnedBlurredSize(4, 4))
+        assertEquals(0 to 0, V5NewTabRules.pinnedBlurredSize(0, 64))
+        assertEquals(0 to 0, V5NewTabRules.pinnedBlurredSize(64, 0))
+        assertEquals(0 to 0, V5NewTabRules.pinnedBlurredSize(-4, 16))
     }
 }

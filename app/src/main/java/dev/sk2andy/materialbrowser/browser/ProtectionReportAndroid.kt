@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser
 import android.content.Context
 import android.os.Handler
 import dev.sk2andy.materialbrowser.data.ProtectionReportStore
+import dev.sk2andy.materialbrowser.data.awaitIdle
 import java.time.LocalDate
 import java.util.concurrent.Executors
 
@@ -33,5 +34,7 @@ internal fun androidProtectionReportController(
         }
 
         override fun removeCallbacks(action: Runnable) = handler.removeCallbacks(action)
+
+        override fun awaitIdle(): Boolean = storeThread.awaitIdle()
     },
 )

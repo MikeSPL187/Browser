@@ -119,7 +119,7 @@ class ProfileLockTest {
     }
 
     @Test
-    fun onlyOnePromptRunsAndAnAnswerAfterLeavingTheAppIsRefused() {
+    fun onlyOnePromptRunsAtATimeAndDestroyedHostRefusesLateResult() {
         val answers = mutableListOf<Boolean>()
 
         lock.authenticate(ProfileAuthenticationPurpose.Unlock) { answers += it }
@@ -127,11 +127,64 @@ class ProfileLockTest {
         lock.authenticate(ProfileAuthenticationPurpose.Unlock) { answers += it }
         assertEquals(listOf(false), answers)
 
-        lock.onAppBackgrounded(nowElapsedRealtime = 0L)
+        destroyed = true
         prompts.single()(true)
 
         assertEquals(listOf(false, false), answers)
         assertTrue(lock.canAuthenticate)
+    }
+
+    @Test
+    fun deviceCredentialAuthSucceedsAcrossAppBackgroundingWithoutRelocking() {
+        lock.restore()
+        lock.unlock(bank.id)
+        var answer: Boolean? = null
+
+        lock.authenticate(ProfileAuthenticationPurpose.Unlock) {
+            if (it) lock.unlock(work.id)
+            answer = it
+        }
+        lock.onAppBackgrounded(nowElapsedRealtime = 800L)
+        prompts.single()(true)
+        lock.onAppForegrounded(nowElapsedRealtime = 2_000L)
+
+        assertEquals(true, answer)
+        assertTrue(lock.canAuthenticate)
+        assertTrue(ProfileProtectionSession.isUnlocked(work.id))
+        assertFalse(work.id in lock.lockedIds)
+        assertFalse(bank.id in lock.lockedIds)
+    }
+
+    @Test
+    fun failedAuthWhileInBackgroundAppliesDeferredBackgroundAndCooldownLocks() {
+        lock.unlock(work.id)
+        lock.unlock(bank.id)
+        var answer: Boolean? = null
+
+        lock.authenticate(ProfileAuthenticationPurpose.Configure) { answer = it }
+        lock.onAppBackgrounded(nowElapsedRealtime = 1_000L)
+        prompts.single()(false)
+
+        assertEquals(false, answer)
+        assertEquals(setOf(work.id), lock.lockedIds)
+
+        lock.onAppForegrounded(nowElapsedRealtime = 1_000L + 5 * 60_000L)
+        assertEquals(setOf(work.id, bank.id), lock.lockedIds)
+    }
+
+    @Test
+    fun canceledAuthReturningToForegroundAppliesElapsedCooldownOnly() {
+        lock.unlock(work.id)
+        lock.unlock(bank.id)
+        var answer: Boolean? = null
+
+        lock.authenticate(ProfileAuthenticationPurpose.Export) { answer = it }
+        lock.onAppBackgrounded(nowElapsedRealtime = 1_000L)
+        lock.onAppForegrounded(nowElapsedRealtime = 1_000L + 5 * 60_000L)
+        prompts.single()(false)
+
+        assertEquals(false, answer)
+        assertEquals(setOf(bank.id), lock.lockedIds)
     }
 
     @Test

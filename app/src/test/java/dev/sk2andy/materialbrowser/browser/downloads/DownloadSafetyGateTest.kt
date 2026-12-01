@@ -118,6 +118,8 @@ class DownloadSafetyGateTest {
     @Test
     fun `hosts are named without www and only when the address has one`() {
         assertEquals("files.example", DownloadSafetyGate.hostOf("https://www.files.example/a"))
+        assertEquals("files.example", DownloadSafetyGate.hostOf("https://www.files.example/a[1].apk"))
+        assertTrue(DownloadSafetyGate.hostOf("https://аррӏе.com/a[1].apk")?.startsWith("xn--") == true)
         assertNull(DownloadSafetyGate.hostOf("blob:https://files.example/1"))
         assertNull(DownloadSafetyGate.hostOf(null))
         assertNull(DownloadSafetyGate.hostOf("not a url"))

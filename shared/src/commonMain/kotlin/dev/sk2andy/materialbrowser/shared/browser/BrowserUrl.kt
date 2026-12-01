@@ -35,14 +35,14 @@ object BrowserUrlRules {
             return AddressResolution(AddressResolutionKind.WebUrl, BrowserUrl(url))
         }
 
-        if (normalized.looksLikeExplicitScheme()) {
-            return AddressResolution(AddressResolutionKind.Rejected, null)
-        }
-
         if (normalized.looksLikeHostInput()) {
             parseHttpUrl("https://$normalized")?.let { url ->
                 return AddressResolution(AddressResolutionKind.WebUrl, BrowserUrl(url))
             }
+        }
+
+        if (normalized.looksLikeExplicitScheme()) {
+            return AddressResolution(AddressResolutionKind.Rejected, null)
         }
 
         val searchUrl = searchSettings.searchEngine.buildSearchUrl(
@@ -80,7 +80,14 @@ object BrowserUrlRules {
         if (!host.isValidWebHost()) return null
         if (!authority.hasValidPort()) return null
 
-        return "$scheme://${authority.lowercase()}${value.substring(authorityEnd)}"
+        val normalizedAuthority = authority.lowercase().let { lower ->
+            when {
+                scheme == "http" && lower.endsWith(":80") -> lower.removeSuffix(":80")
+                scheme == "https" && lower.endsWith(":443") -> lower.removeSuffix(":443")
+                else -> lower
+            }
+        }
+        return "$scheme://$normalizedAuthority${value.substring(authorityEnd)}"
     }
 
     private fun String.hostWithoutPort(): String? = when {
@@ -114,23 +121,25 @@ object BrowserUrlRules {
                 char.isDigit() || char.lowercaseChar() in 'a'..'f' || char == ':' || char == '.'
             }
         }
-        if (startsWith('.') || endsWith('.') || ".." in this) return false
-        return split('.').all { label ->
+        val normalized = removeSuffix(".")
+        if (normalized.isEmpty() || normalized.startsWith('.') || ".." in normalized) return false
+        return normalized.split('.').all { label ->
             label.isNotEmpty() &&
                 label.length <= 63 &&
                 label.first() != '-' &&
                 label.last() != '-' &&
-                label.all { char -> char.isLetterOrDigit() || char == '-' }
+                label.all { char -> char.isLetterOrDigit() || char == '-' || char == '_' }
         }
     }
 
     private fun String.looksLikeExplicitScheme(): Boolean {
+        if (any(Char::isWhitespace)) return false
         val separator = indexOf(':')
         if (separator <= 0) return false
-        return substring(0, separator).let { scheme ->
-            scheme.first().isLetter() && scheme.drop(1).all { char ->
-                char.isLetterOrDigit() || char == '+' || char == '-' || char == '.'
-            }
+        val scheme = substring(0, separator).lowercase()
+        if (scheme in SEARCH_OPERATORS) return false
+        return scheme.first().isLetter() && scheme.drop(1).all { char ->
+            char.isLetterOrDigit() || char == '+' || char == '-' || char == '.'
         }
     }
 
@@ -146,6 +155,16 @@ object BrowserUrlRules {
                 }
             }
     }
+
+    private val SEARCH_OPERATORS = setOf(
+        "cache",
+        "define",
+        "filetype",
+        "intitle",
+        "inurl",
+        "related",
+        "site",
+    )
 
     private fun String.hasControlCharacter(): Boolean = any { char ->
         char.code in 0..31 || char.code == 127

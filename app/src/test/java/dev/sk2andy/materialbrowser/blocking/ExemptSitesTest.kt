@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExemptSitesTest {
-    private val sites = ExemptSites.parse(File("src/blocking/gecko/${PopupListFilter.EXEMPT_SITES_ASSET}").readText())
+    private val sites = ExemptSites.parse(File("src/blocking/assets/${PopupListFilter.EXEMPT_SITES_ASSET}").readText())
 
     @Test
     fun aListedDomainCoversItsSubdomains() {

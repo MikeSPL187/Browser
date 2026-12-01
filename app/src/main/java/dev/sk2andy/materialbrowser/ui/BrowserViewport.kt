@@ -441,6 +441,10 @@ internal fun BrowserViewport(
                 },
             ),
     ) {
+        val safeBrowsingUrl = selectedTab.error
+            .takeIf { selectedTab.failureKind == BrowserEngineFailureKind.DangerousSite }
+        val dangerousSiteVisible = controller.dangerousSites.blocked[selectedTab.id] != null ||
+            safeBrowsingUrl != null
         if (selectedTab.url != BLANK_URL) {
             ActiveBrowserEngineView(
                 controller = controller,
@@ -452,7 +456,8 @@ internal fun BrowserViewport(
                     !tabOverviewVisible &&
                     controller.selectedFirefoxExtensionOptionsTitle == null &&
                     controller.findInPageState == null &&
-                    pageErrorFeedback is PageErrorFeedbackState.Hidden,
+                    pageErrorFeedback is PageErrorFeedbackState.Hidden &&
+                    !dangerousSiteVisible,
                 // A framed card starts below the status bar, which then shows the aura.
                 showStatusBarOverlay = !contentFramed &&
                     !videoOnlyPresentation &&
@@ -469,7 +474,7 @@ internal fun BrowserViewport(
                 onLiveFrame = onLiveFrame,
                 onBlurTargetAttached = onBlurTargetAttached,
                 onBlurTargetReleased = onBlurTargetReleased,
-                contentObscured = pageErrorFeedback !is PageErrorFeedbackState.Hidden,
+                contentObscured = pageErrorFeedback !is PageErrorFeedbackState.Hidden || dangerousSiteVisible,
             )
         }
 
@@ -625,11 +630,8 @@ internal fun BrowserViewport(
             )
         }
         // Safe Browsing halts the load before the tab moves: the page it came from is still there.
-        val safeBrowsingUrl = selectedTab.error
-            .takeIf { selectedTab.failureKind == BrowserEngineFailureKind.DangerousSite }
-        var safeBrowsingDismissed by remember(selectedTab.id, safeBrowsingUrl) { mutableStateOf(false) }
         if (
-            safeBrowsingUrl != null && !safeBrowsingDismissed &&
+            safeBrowsingUrl != null &&
             controller.dangerousSites.blocked[selectedTab.id] == null
         ) {
             DangerousSitePage(
@@ -638,14 +640,7 @@ internal fun BrowserViewport(
                     host = PageErrorFeedbackRules.displayHost(safeBrowsingUrl),
                     reportedBySafeBrowsing = true,
                 ),
-                onBackToSafety = {
-                    val hasPage = selectedTab.url.startsWith("https://") || selectedTab.url.startsWith("http://")
-                    if (hasPage && selectedTab.url != safeBrowsingUrl) {
-                        safeBrowsingDismissed = true
-                    } else {
-                        controller.closeTab(selectedTab.id)
-                    }
-                },
+                onBackToSafety = { controller.backToSafety(selectedTab.id) },
                 onOpenAnyway = {},
                 onOpenRealSite = {},
                 modifier = pageOverlayModifier,
@@ -919,6 +914,7 @@ private class BrowserEngineViewHostState(val container: FrameLayout) {
         }
 
         awaitNextDraw()
+        drawFallback = Runnable(report).also { view.postDelayed(it, 200L) }
     }
 
     fun release() {

@@ -140,7 +140,7 @@ class CandyToppingHostCompilerTest {
     }
 
     @Test
-    fun `value mutation refreshes registration without invalidating the live world`() {
+    fun `value mutation keeps registration id and live world stable`() {
         val script = parse(
             id = "values",
             metadata = "// @match https://example.net/*\n// @grant GM_setValue",
@@ -155,8 +155,30 @@ class CandyToppingHostCompilerTest {
             encodedValues = { mapOf("theme" to "\"dark\"") },
         ).registrations.single()
 
-        assertFalse(before.id == after.id)
+        assertEquals(before.id, after.id)
         assertEquals(before.worldId, after.worldId)
+    }
+
+    @Test
+    fun `compiler shadows browser and chrome globals and runs document_start synchronously`() {
+        val script = parse(
+            id = "early",
+            metadata = """
+                // @match https://example.com/*
+                // @run-at document-start
+                // @grant GM_setValue
+            """.trimIndent(),
+            body = "globalThis.earlyRan = true;",
+        )
+
+        val source = CandyToppingHostCompiler.compile(listOf(script)).registrations.single()
+            .javascriptSources.last()
+
+        assertTrue(source.contains("Object.defineProperty(globalThis, 'browser', { value: undefined"))
+        assertTrue(source.contains("Object.defineProperty(globalThis, 'chrome', { value: undefined"))
+        assertTrue(source.contains("inIncognitoContext === true"))
+        assertFalse(source.contains("await __candyRuntime.sendMessage"))
+        assertTrue(source.contains("globalThis.earlyRan = true;"))
     }
 
     @Test
@@ -293,6 +315,31 @@ class CandyToppingHostCompilerTest {
             listOf(
                 GeckoToppingHostState.Initializing,
                 GeckoToppingHostState.Ready,
+                GeckoToppingHostState.Initializing,
+                GeckoToppingHostState.Ready,
+            ),
+            states,
+        )
+    }
+
+    @Test
+    fun `initialization gate recovers after reconnect while still ignoring late ready`() {
+        val gate = GeckoToppingInitializationGate()
+        val states = mutableListOf<GeckoToppingHostState>()
+        gate.setStateListener(states::add)
+
+        gate.complete(GeckoToppingHostState.Unavailable)
+        gate.complete(GeckoToppingHostState.Ready)
+        assertEquals(GeckoToppingHostState.Unavailable, gate.state)
+
+        assertTrue(gate.resetForReconnect())
+        assertEquals(GeckoToppingHostState.Initializing, gate.state)
+        gate.complete(GeckoToppingHostState.Ready)
+        assertEquals(GeckoToppingHostState.Ready, gate.state)
+        assertEquals(
+            listOf(
+                GeckoToppingHostState.Initializing,
+                GeckoToppingHostState.Unavailable,
                 GeckoToppingHostState.Initializing,
                 GeckoToppingHostState.Ready,
             ),

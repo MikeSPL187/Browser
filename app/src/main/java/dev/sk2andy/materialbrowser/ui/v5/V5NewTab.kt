@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -34,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,13 +49,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,6 +87,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.launch
 
@@ -319,7 +324,53 @@ private fun Pinned(
     val remove by rememberUpdatedState(onRemove)
     val scope = rememberCoroutineScope()
     Column(
-        Modifier.onGloballyPositioned { section = it },
+        Modifier
+            .onGloballyPositioned { section = it }
+            .then(
+                if (editing) {
+                    Modifier.pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { local ->
+                                val rootPoint = section?.takeIf { it.isAttached }?.localToRoot(local)
+                                    ?: return@detectDragGesturesAfterLongPress
+                                val picked = currentIds.firstOrNull { candidate ->
+                                    bounds[candidate]?.contains(rootPoint) == true
+                                } ?: return@detectDragGesturesAfterLongPress
+                                val start = bounds[picked] ?: return@detectDragGesturesAfterLongPress
+                                grab = rootPoint - start.topLeft
+                                pointer = rootPoint
+                                dragOrder = currentIds
+                                dragId = picked
+                                view.performV5Haptic(V5Haptic.DragStart)
+                            },
+                            onDrag = { change, amount ->
+                                val activeId = dragId ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                pointer += amount
+                                val under = dragOrder.firstOrNull { other ->
+                                    other != activeId && bounds[other]?.contains(pointer) == true
+                                }
+                                if (under != null) {
+                                    dragOrder = V5NewTabRules.moved(dragOrder, activeId, dragOrder.indexOf(under))
+                                    view.performV5Haptic(V5Haptic.SegmentTick)
+                                }
+                            },
+                            onDragEnd = {
+                                val activeId = dragId ?: return@detectDragGesturesAfterLongPress
+                                val to = dragOrder.indexOf(activeId)
+                                // The tile lands from where it was let go (Н-7а).
+                                landingFrom = pointer - grab
+                                landingId = activeId
+                                dragId = null
+                                if (to >= 0 && to != currentIds.indexOf(activeId)) move(activeId, to)
+                            },
+                            onDragCancel = { dragId = null },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
     ) {
         SectionHeader(
@@ -361,6 +412,7 @@ private fun Pinned(
                     when (cell) {
                         is V5NewTabRules.Cell.Site -> {
                             val id = shown[cell.index]
+                            key(id) {
                             val site = byId[id]
                             if (site == null) {
                                 Spacer(cellModifier)
@@ -390,7 +442,7 @@ private fun Pinned(
                                     onClick = {
                                         if (!editing) onOpen(id) else if (removingId == null) removingId = id
                                     },
-                                    // While editing a long press lifts the tile (below); taking it here
+                                    // While editing a long press lifts the tile (parent Column); taking it here
                                     // keeps its release from counting as a tap that would unpin.
                                     onLongClick = if (editing) {
                                         {}
@@ -414,44 +466,6 @@ private fun Pinned(
                                                 }
                                             }
                                         }
-                                        .then(
-                                            if (editing) {
-                                                Modifier.pointerInput(id) {
-                                                    detectDragGesturesAfterLongPress(
-                                                        onDragStart = { local ->
-                                                            val start = bounds[id] ?: return@detectDragGesturesAfterLongPress
-                                                            grab = local
-                                                            pointer = start.topLeft + local
-                                                            dragOrder = currentIds
-                                                            dragId = id
-                                                            view.performV5Haptic(V5Haptic.DragStart)
-                                                        },
-                                                        onDrag = { change, amount ->
-                                                            change.consume()
-                                                            pointer += amount
-                                                            val under = dragOrder.firstOrNull { other ->
-                                                                other != id && bounds[other]?.contains(pointer) == true
-                                                            }
-                                                            if (under != null) {
-                                                                dragOrder = V5NewTabRules.moved(dragOrder, id, dragOrder.indexOf(under))
-                                                                view.performV5Haptic(V5Haptic.SegmentTick)
-                                                            }
-                                                        },
-                                                        onDragEnd = {
-                                                            val to = dragOrder.indexOf(id)
-                                                            // The tile lands from where it was let go (Н-7а).
-                                                            landingFrom = pointer - grab
-                                                            landingId = id
-                                                            dragId = null
-                                                            if (to >= 0 && to != currentIds.indexOf(id)) move(id, to)
-                                                        },
-                                                        onDragCancel = { dragId = null },
-                                                    )
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
                                         .graphicsLayer {
                                             val base = bounds[id]
                                             alpha = fade.value
@@ -478,6 +492,7 @@ private fun Pinned(
                                             }
                                         },
                                 )
+                            }
                             }
                         }
                         V5NewTabRules.Cell.Add -> AddTile(onAdd, cellModifier, inviting = state.fresh != null)
@@ -519,14 +534,37 @@ private fun PinnedTile(
         ) {
             val icon = site.icon
             if (icon != null) {
-                // The site's own colors behind it, without anyone choosing them.
-                Image(
-                    icon,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().blur(V5Sizes.pinnedBlur),
-                )
-                Box(Modifier.matchParentSize().background(colors.surface.copy(alpha = PINNED_VEIL_ALPHA)))
+                val opaque = rememberV5OpaqueMaterials()
+                val blurred: ImageBitmap? = remember(icon, opaque) {
+                    if (!V5NewTabRules.showsPinnedBlur(hasIcon = true, opaque = opaque)) {
+                        null
+                    } else {
+                        val source = icon.asAndroidBitmap()
+                        if (!source.isRecycled && source.width > 0 && source.height > 0) {
+                            val (width, height) = V5NewTabRules.pinnedBlurredSize(source.width, source.height)
+                            if (width > 0 && height > 0) {
+                                Bitmap.createScaledBitmap(source, width, height, true).asImageBitmap()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+                if (blurred != null) {
+                    // The site's own colors behind it, without anyone choosing them.
+                    Image(
+                        bitmap = blurred,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    Box(Modifier.matchParentSize().background(colors.surface.copy(alpha = PINNED_VEIL_ALPHA)))
+                } else {
+                    Box(Modifier.matchParentSize().background(colors.surface))
+                }
                 Image(
                     icon,
                     contentDescription = null,

@@ -1,9 +1,11 @@
 # Instrumented tests (app/src/androidTest) on an Android emulator, split into shards.
 #
 # Runs for pull requests labelled "instrumented", every night on main, and on manual dispatch
-# (optionally for one package or class). Each test runs in its own process through the AndroidX
-# Test Orchestrator with cleared app data. The "Report" job merges the shards, writes the summary
-# to the run page and fails on any failing test that scripts/ci/instrumented-baseline.txt does not
+# (optionally for one package or class). A single build-apks job compiles the app, androidTest, and
+# optional performance-diagnostics APKs once and collects orchestrator + test-services APKs; each
+# shard downloads them, restores a cached emulator/system image, and runs tests via AndroidX Test
+# Orchestrator without invoking Gradle. The "Report" job merges the shards, writes the summary to
+# the run page, and fails on any failing test that scripts/ci/instrumented-baseline.txt does not
 # list. See docs/vola/ci-instrumented-tests.md.
 
 name: Instrumented tests
@@ -15,6 +17,8 @@ on:
     - cron: "23 1 * * *"
     # The System WebView build: the screen walk, every screen in every configuration.
     - cron: "53 2 * * *"
+    # Full unfiltered System WebView instrumented suite (weekly, Sunday 04:17 UTC).
+    - cron: "17 4 * * 0"
   workflow_dispatch:
     inputs:
       filter:
@@ -52,10 +56,13 @@ defaults:
     shell: bash
 
 env:
+  ANDROID_PLATFORM: "platforms;android-37.2"
   ANDROID_SERIAL: emulator-5554
-  # The Gradle variant: "Full" (GeckoView), or "Systemwebview" when asked for and at 02:53.
+  # The Gradle variant: "Full" (GeckoView), or "Systemwebview" when asked for, at 02:53, or weekly on Sundays.
   FLAVOR: >-
-    ${{ (github.event.inputs.flavor == 'systemwebview' || github.event.schedule == '53 2 * * *')
+    ${{ (github.event.inputs.flavor == 'systemwebview' ||
+    github.event.schedule == '53 2 * * *' ||
+    github.event.schedule == '17 4 * * 0')
     && 'Systemwebview' || 'Full' }}
   # The emulator's Android version: 35 unless a manual run asks for 37.
   API_LEVEL: ${{ github.event.inputs.api_level || '35' }}
@@ -71,24 +78,17 @@ env:
   VIDEO_CLASS: dev.sk2andy.materialbrowser.browser.gecko.GeckoPictureInPictureInstrumentedTest
   VIDEO_SHARD: >-
     ${{ (github.event.inputs.filter || '') == '' && github.event.inputs.flavor != 'systemwebview' &&
-    github.event.schedule != '53 2 * * *' }}
+    github.event.schedule != '53 2 * * *' && github.event.schedule != '17 4 * * 0' }}
 
 jobs:
-  android-test:
-    name: Shard ${{ matrix.shard }}
+  build-apks:
+    name: Build APKs
     if: >-
       ${{ github.event_name != 'pull_request' ||
       (contains(github.event.pull_request.labels.*.name, 'instrumented') &&
       (github.event.action != 'labeled' || github.event.label.name == 'instrumented')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: >-
-          ${{ fromJSON(((github.event.inputs.filter || '') == '' &&
-          github.event.inputs.flavor != 'systemwebview' && github.event.schedule != '53 2 * * *') &&
-          '[0, 1, 2, 3, 4, 5, 6, 7, "video"]' || '[0, 1, 2, 3, 4, 5, 6, 7]') }}
+    timeout-minutes: 40
 
     steps:
       - name: Check out source
@@ -106,7 +106,103 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install emulator and system image
+      - name: Install Android SDK platform
+        run: sdkmanager "$ANDROID_PLATFORM"
+
+      # Stage normal APKs before building diagnostics so -Pvola.performanceDiagnostics=true never
+      # overwrites the normal app/test APKs.
+      - name: Build normal APKs
+        run: |
+          ./gradlew --no-daemon --stacktrace --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" \
+            "assemble${FLAVOR}Debug" "assemble${FLAVOR}DebugAndroidTest"
+          flavor_lower="${FLAVOR,,}"
+          mkdir -p dist/normal
+          cp "app/build/outputs/apk/${flavor_lower}/debug/app-${flavor_lower}-debug.apk" \
+            dist/normal/app-debug.apk
+          cp "app/build/outputs/apk/androidTest/${flavor_lower}/debug/app-${flavor_lower}-debug-androidTest.apk" \
+            dist/normal/app-debug-androidTest.apk
+
+      - name: Build diagnostics APKs
+        if: >-
+          ${{ env.FLAVOR == 'Full' &&
+          (github.event.inputs.filter || '') == '' &&
+          github.event.schedule != '53 2 * * *' &&
+          github.event.schedule != '17 4 * * 0' }}
+        run: |
+          ./gradlew --no-daemon --stacktrace --max-workers=2 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" \
+            -Pvola.performanceDiagnostics=true \
+            "assemble${FLAVOR}Debug" "assemble${FLAVOR}DebugAndroidTest"
+          flavor_lower="${FLAVOR,,}"
+          mkdir -p dist/diagnostics
+          cp "app/build/outputs/apk/${flavor_lower}/debug/app-${flavor_lower}-debug.apk" \
+            dist/diagnostics/app-debug.apk
+          cp "app/build/outputs/apk/androidTest/${flavor_lower}/debug/app-${flavor_lower}-debug-androidTest.apk" \
+            dist/diagnostics/app-debug-androidTest.apk
+
+      - name: Collect orchestrator and test-services APKs
+        run: |
+          init_script="$RUNNER_TEMP/collect-test-util.init.gradle"
+          cat > "$init_script" <<'EOF'
+          allprojects { project ->
+              if (project.path == ':app') {
+                  tasks.register('copyAndroidTestUtilApks', Copy) {
+                      notCompatibleWithConfigurationCache('collects androidTestUtil APKs')
+                      from(project.configurations.named('androidTestUtil')) {
+                          include('*.apk')
+                      }
+                      into(file("${rootProject.projectDir}/dist/orchestrator"))
+                  }
+              }
+          }
+          EOF
+          ./gradlew --no-daemon --stacktrace --no-configuration-cache \
+            -I "$init_script" :app:copyAndroidTestUtilApks
+          ls -la dist/orchestrator
+          test -n "$(find dist/orchestrator -maxdepth 1 -name 'orchestrator-*.apk' -print -quit)"
+          test -n "$(find dist/orchestrator -maxdepth 1 -name 'test-services-*.apk' -print -quit)"
+
+      - name: Upload instrumented APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instrumented-apks
+          path: dist
+          retention-days: 1
+          if-no-files-found: error
+
+  android-test:
+    name: Shard ${{ matrix.shard }}
+    needs: build-apks
+    if: ${{ !cancelled() && needs.build-apks.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: >-
+          ${{ fromJSON(((github.event.inputs.filter || '') == '' &&
+          github.event.inputs.flavor != 'systemwebview' &&
+          github.event.schedule != '53 2 * * *' &&
+          github.event.schedule != '17 4 * * 0') &&
+          '[0, 1, 2, 3, 4, 5, 6, 7, "video"]' || '[0, 1, 2, 3, 4, 5, 6, 7]') }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download APKs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: instrumented-apks
+          path: ${{ runner.temp }}/instrumented-apks
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Resolve system image
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/vola-avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -127,22 +223,38 @@ jobs:
             fi
           fi
           echo "SYSTEM_IMAGE=$SYSTEM_IMAGE" >> "$GITHUB_ENV"
-          # The SDK mirror sometimes cuts a download short: drop the partial file and retry.
-          for attempt in 1 2 3; do
-            if sdkmanager \
-              "emulator" \
-              "platform-tools" \
-              "platforms;android-37.2" \
-              "$SYSTEM_IMAGE"; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "sdkmanager failed (attempt $attempt), retrying"
-            rm -rf "$ANDROID_HOME/.temp" "$HOME/.android/cache"
-            sleep $((attempt * 15))
-          done
+
+      - name: Cache emulator and system image
+        id: cache-emulator
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/emulator
+            ${{ env.ANDROID_HOME }}/system-images
+          key: android-emulator-${{ runner.os }}-api${{ env.API_LEVEL }}-${{ env.SYSTEM_IMAGE }}
+
+      - name: Install emulator and system image
+        run: |
+          sysimg_rel="$(printf '%s' "$SYSTEM_IMAGE" | tr ';' '/')"
+          if [[ "${{ steps.cache-emulator.outputs.cache-hit }}" != "true" ]] || \
+            [[ ! -d "$ANDROID_HOME/emulator" ]] || \
+            [[ ! -d "$ANDROID_HOME/$sysimg_rel" ]]; then
+            # The SDK mirror sometimes cuts a download short: drop the partial file and retry.
+            for attempt in 1 2 3; do
+              if sdkmanager \
+                "emulator" \
+                "platform-tools" \
+                "$SYSTEM_IMAGE"; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              echo "sdkmanager failed (attempt $attempt), retrying"
+              rm -rf "$ANDROID_HOME/.temp" "$HOME/.android/cache"
+              sleep $((attempt * 15))
+            done
+          fi
           printf 'no\n' | avdmanager create avd \
             --force \
             --name vola_test \
@@ -173,13 +285,6 @@ jobs:
             -gpu swiftshader_indirect \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
-      # Compiles while the emulator boots.
-      - name: Build app and test APKs
-        run: |
-          ./gradlew --no-daemon --stacktrace "assemble${FLAVOR}Debug" "assemble${FLAVOR}DebugAndroidTest"
-          # The Kotlin compile daemon outlives the build; free its memory for the emulator.
-          pkill -f KotlinCompileDaemon || true
-
       - name: Wait for emulator
         run: |
           timeout 300 adb wait-for-device
@@ -202,27 +307,8 @@ jobs:
             (github.event.schedule == '53 2 * * *' && 'dev.sk2andy.materialbrowser.audit' || '') }}
           SHARD: ${{ matrix.shard }}
         run: |
-          # timeout_msec: a hanging test fails after two minutes instead of holding the shard
-          # until the job times out, which would lose the results of every test in it.
-          args=(
-            -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
-            -Pandroid.testInstrumentationRunnerArguments.timeout_msec=120000
-          )
-          if [[ "$SHARD" == video ]]; then
-            args+=(-Pandroid.testInstrumentationRunnerArguments.class="$VIDEO_CLASS")
-          else
-            args+=(
-              -Pandroid.testInstrumentationRunnerArguments.numShards="$SHARDS"
-              -Pandroid.testInstrumentationRunnerArguments.shardIndex="$SHARD"
-            )
-            if [[ "$VIDEO_SHARD" == true ]]; then
-              args+=(-Pandroid.testInstrumentationRunnerArguments.notClass="$VIDEO_CLASS")
-            fi
-          fi
           adb logcat -c || true
           nohup adb logcat -v threadtime > "$RUNNER_TEMP/logcat.txt" 2>&1 &
-          # Gradle prints nothing until the shard ends. Show each test as it starts and ends, and
-          # the runner's memory and disk, so a shard that dies still says where and why.
           adb logcat -v brief -s TestRunner:I | grep --line-buffered -E 'started|failed|finished' &
           progress=$!
           while sleep 300; do
@@ -233,136 +319,37 @@ jobs:
           done &
           monitor=$!
           started=$(date +%s)
-          # The emulator sometimes drops off adb mid-shard ("device offline"); every Gradle call
-          # after that fails at once without running a test. Bring it back before each later call.
-          ensure_device() {
-            if [[ "$(adb get-state 2>/dev/null)" == device ]]; then return 0; fi
-            echo "::warning::Shard $SHARD: emulator offline before $1, reconnecting adb"
-            adb reconnect offline || true
-            timeout 120 adb wait-for-device || true
-            timeout 180 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done' \
-              || echo "::warning::Shard $SHARD: emulator still not back for $1"
-          }
-          # Failing tests are judged by the Report job against the baseline; this step fails only
-          # when the shard produced no results at all.
-          # With the orchestrator a comma-separated class list ran only its first class (run
-          # 39043135809), so a manual filter runs one Gradle call per entry, results side by side.
-          first="$RUNNER_TEMP/first-results"
-          rm -rf "$first"
-          mkdir -p "$first"
-          filters=("")
-          if [[ -n "$FILTER" ]]; then IFS=',' read -r -a filters <<< "${FILTER// /}"; fi
-          index=0
-          for entry in "${filters[@]}"; do
-            index=$((index + 1))
-            filter_args=()
-            if [[ "$entry" =~ ^[a-z0-9_.]+$ ]]; then
-              filter_args=(-Pandroid.testInstrumentationRunnerArguments.package="$entry")
-            elif [[ -n "$entry" ]]; then
-              filter_args=(-Pandroid.testInstrumentationRunnerArguments.class="$entry")
-            fi
-            if (( index > 1 )); then ensure_device "the filter entry $entry" < /dev/null; fi
-            rm -rf app/build/outputs/androidTest-results
-            ./gradlew --no-daemon --stacktrace "connected${FLAVOR}DebugAndroidTest" \
-              "${args[@]}" "${filter_args[@]}" < /dev/null || true
-            cp -r app/build/outputs/androidTest-results "$first/$index" 2>/dev/null || true
-          done
-          # A new failure gets one rerun on its own; the Report job lists it as flaky when the
-          # rerun passes. Known failures are not rerun, and a long list means a real breakage.
-          # One Gradle call per test: with the orchestrator, a comma-separated class list ran
-          # only its first test.
-          python3 scripts/ci/instrumented_summary.py "$first" \
+
+          extra_flags=()
+          if [[ "$VIDEO_SHARD" == true ]]; then
+            extra_flags+=(--video-shard)
+          fi
+
+          status=0
+          timeout 35m python3 scripts/ci/run_instrumented_shard.py \
+            --apks-dir "$RUNNER_TEMP/instrumented-apks" \
+            --out-dir "$RUNNER_TEMP/shard-$SHARD" \
+            --shard "$SHARD" \
+            --shards "$SHARDS" \
+            --flavor "$FLAVOR" \
+            --filter "$FILTER" \
+            --video-class "$VIDEO_CLASS" \
             --baseline scripts/ci/instrumented-baseline.txt \
-            --new-failures "$RUNNER_TEMP/rerun.txt" > /dev/null || true
-          rerun_count=$(grep -c . "$RUNNER_TEMP/rerun.txt" 2>/dev/null || true)
-          if (( ${rerun_count:-0} > 0 && ${rerun_count:-0} <= RERUN_LIMIT )); then
-            echo "Rerunning $rerun_count new failure(s) once:"
-            cat "$RUNNER_TEMP/rerun.txt"
-            index=0
-            while read -r test; do
-              index=$((index + 1))
-              ensure_device "the rerun of $test" < /dev/null
-              rm -rf app/build/outputs/androidTest-results
-              ./gradlew --no-daemon "connected${FLAVOR}DebugAndroidTest" \
-                -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true \
-                -Pandroid.testInstrumentationRunnerArguments.timeout_msec=120000 \
-                -Pandroid.testInstrumentationRunnerArguments.class="$test" \
-                < /dev/null || true
-              mkdir -p "$RUNNER_TEMP/rerun-results"
-              cp -r app/build/outputs/androidTest-results "$RUNNER_TEMP/rerun-results/$index" \
-                2>/dev/null || true
-            done < "$RUNNER_TEMP/rerun.txt"
-          fi
-          # Extension persistence: phase two must find, in the same app data after a cold start,
-          # the extension phase one installed. The run above clears app data before every test,
-          # so phase two skips itself there; here the two phases run in order without clearing,
-          # the app stays installed between them and is stopped in between. Full Gecko runs only.
-          if [[ -z "$FILTER" && "$SHARD" == 0 && "$FLAVOR" == Full ]]; then
-            phases="$RUNNER_TEMP/extension-phases"
-            persistence=dev.sk2andy.materialbrowser.browser.gecko.GeckoExtensionPersistence
-            for phase in One Two; do
-              ensure_device "extension phase $phase" < /dev/null
-              rm -rf app/build/outputs/androidTest-results
-              ./gradlew --no-daemon "connected${FLAVOR}DebugAndroidTest" \
-                -Pandroid.testInstrumentationRunnerArguments.clearPackageData=false \
-                -Pandroid.testInstrumentationRunnerArguments.timeout_msec=120000 \
-                -Pandroid.testInstrumentationRunnerArguments.class="${persistence}Phase${phase}InstrumentedTest" \
-                -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
-                < /dev/null || true
-              mkdir -p "$phases"
-              cp -r app/build/outputs/androidTest-results "$phases/$phase" 2>/dev/null || true
-              # A cold start for phase two: stop the app, keep its data.
-              adb shell pm list packages | sed -n 's/^package://p' | tr -d '\r' \
-                | grep '^io\.github\.mikespl187\.vola' | grep -v '\.test$' \
-                | while read -r package; do adb shell am force-stop "$package" < /dev/null; done
-            done
-          fi
-          # Tests the run above always skips. Each runs on its own, one Gradle call per class (with
-          # the orchestrator a comma-separated list runs only its first entry); the results are
-          # read as first-run results. Full Gecko runs only.
-          extra="$RUNNER_TEMP/extra-runs"
-          run_extra() {
-            local name=$1
-            shift
-            ensure_device "the extra run $name" < /dev/null
-            rm -rf app/build/outputs/androidTest-results
-            ./gradlew --no-daemon "connected${FLAVOR}DebugAndroidTest" \
-              -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true \
-              -Pandroid.testInstrumentationRunnerArguments.timeout_msec=120000 \
-              "$@" < /dev/null || true
-            mkdir -p "$extra"
-            cp -r app/build/outputs/androidTest-results "$extra/$name" 2>/dev/null || true
-          }
-          # The performance diagnostics need the diagnostics build, which is a different app from
-          # the one tested above: it is rebuilt for these two classes only, after everything else.
-          if [[ -z "$FILTER" && "$SHARD" == 1 && "$FLAVOR" == Full ]]; then
-            for class in GeckoDomDiagnostics GeckoPerformanceDiagnostics; do
-              run_extra "diagnostics-$class" -Pvola.performanceDiagnostics=true \
-                -Pandroid.testInstrumentationRunnerArguments.class="dev.sk2andy.materialbrowser.browser.gecko.${class}InstrumentedTest"
-            done
-          fi
+            --rerun-limit "$RERUN_LIMIT" \
+            --logcat-file "$RUNNER_TEMP/logcat.txt" \
+            "${extra_flags[@]}" || status=$?
+
           kill "$progress" "$monitor" 2>/dev/null || true
           pkill -f "logcat -v brief" || true
           pkill -x -f "sleep 300" || true
           echo "Shard $SHARD took $(( ($(date +%s) - started) / 60 )) min."
-          if [[ -z "$(find "$first" -name '*.xml' 2>/dev/null)" ]]; then
-            echo "::error::Shard $SHARD produced no test results."
-            exit 1
-          fi
+          exit "$status"
 
       - name: Collect results
         if: ${{ always() }}
         run: |
           out="$RUNNER_TEMP/shard-${{ matrix.shard }}"
           mkdir -p "$out"
-          cp -r "$RUNNER_TEMP/first-results" "$out/results" 2>/dev/null || \
-            cp -r app/build/outputs/androidTest-results "$out/results" 2>/dev/null || true
-          # instrumented_summary.py reads a shard's rerun from its "retry" directory.
-          cp -r "$RUNNER_TEMP/rerun-results" "$out/retry" 2>/dev/null || true
-          # Read as first-run results, next to the shard's own.
-          cp -r "$RUNNER_TEMP/extension-phases" "$out/extension-phases" 2>/dev/null || true
-          cp -r "$RUNNER_TEMP/extra-runs" "$out/extra-runs" 2>/dev/null || true
-          cp -r app/build/reports/androidTests "$out/report" 2>/dev/null || true
           pkill -f "adb logcat" || true
           gzip -c "$RUNNER_TEMP/logcat.txt" > "$out/logcat.txt.gz" 2>/dev/null || true
           cp "$RUNNER_TEMP/emulator.log" "$out/" 2>/dev/null || true
@@ -378,8 +365,8 @@ jobs:
 
   report:
     name: Report
-    needs: android-test
-    if: ${{ !cancelled() && needs.android-test.result != 'skipped' }}
+    needs: [build-apks, android-test]
+    if: ${{ !cancelled() && needs.build-apks.result == 'success' && needs.android-test.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -391,7 +378,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Script tests
-        run: python3 scripts/ci/test_instrumented_summary.py
+        run: |
+          python3 scripts/ci/test_instrumented_summary.py
+          python3 scripts/ci/test_run_instrumented_shard.py
 
       # A shard that uploaded nothing keeps an empty directory, which the summary reports.
       - name: Download shard results

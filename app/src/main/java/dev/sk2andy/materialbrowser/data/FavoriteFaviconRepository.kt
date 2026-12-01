@@ -2,8 +2,10 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Site icons saved by page url, for favorites and, in a directory of their own, Essentials. */
 internal class FavoriteFaviconRepository private constructor(
@@ -12,9 +14,14 @@ internal class FavoriteFaviconRepository private constructor(
 ) {
     private val store = FavoriteFaviconStore(context.applicationContext, directoryName)
     private val client = FaviconClient()
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "favorite-favicon-io")
+    private val diskExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "favorite-favicon-disk")
     }
+    private val networkThreadIndex = AtomicInteger(0)
+    private val networkExecutor: ExecutorService = Executors.newFixedThreadPool(NETWORK_THREADS) { task ->
+        Thread(task, "favorite-favicon-net-${networkThreadIndex.incrementAndGet()}")
+    }
+    private val inFlightFetches = ConcurrentHashMap.newKeySet<String>()
 
     fun capture(url: String, bitmap: Bitmap?) {
         val snapshot = bitmap
@@ -24,20 +31,30 @@ internal class FavoriteFaviconRepository private constructor(
                     icon.height in 1..MAX_FAVICON_BITMAP_DIMENSION
             }
             ?.copy(Bitmap.Config.ARGB_8888, false)
-        executor.execute {
-            if (snapshot != null) {
+        if (snapshot != null) {
+            diskExecutor.execute {
                 try {
                     store.save(url, snapshot)
                 } finally {
                     snapshot.recycle()
                 }
-                return@execute
             }
-            val fetched = client.fetch(url) ?: return@execute
-            try {
-                store.save(url, fetched)
+            return
+        }
+        val cacheId = FaviconFetchRules.cacheId(url) ?: return
+        if (!inFlightFetches.add(cacheId)) return
+        networkExecutor.execute {
+            val fetched = try {
+                client.fetch(url)
             } finally {
-                fetched.recycle()
+                inFlightFetches.remove(cacheId)
+            } ?: return@execute
+            diskExecutor.execute {
+                try {
+                    store.save(url, fetched)
+                } finally {
+                    fetched.recycle()
+                }
             }
         }
     }
@@ -62,17 +79,18 @@ internal class FavoriteFaviconRepository private constructor(
         onLoaded: (Map<String, Bitmap>) -> Unit,
     ) {
         val snapshot = urls.toList()
-        executor.execute { onLoaded(loadAll(snapshot)) }
+        diskExecutor.execute { onLoaded(loadAll(snapshot)) }
     }
 
     fun prune(validUrls: Set<String>) {
         val snapshot = validUrls.toSet()
-        executor.execute { store.prune(snapshot) }
+        diskExecutor.execute { store.prune(snapshot) }
     }
 
-    fun flush(): Boolean = executor.awaitIdle()
+    fun flush(): Boolean = networkExecutor.awaitIdle() && diskExecutor.awaitIdle()
 
     companion object {
+        private const val NETWORK_THREADS = 2
         private const val ESSENTIALS_DIRECTORY_NAME = "essential_favicons"
 
         @Volatile

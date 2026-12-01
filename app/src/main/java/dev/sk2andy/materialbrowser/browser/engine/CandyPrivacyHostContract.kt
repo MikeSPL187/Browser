@@ -97,6 +97,18 @@ internal data class GeckoPrivacyPolicy(
     /** The page site's hidden distracting items (v5 V20), as selectors `hide_distractions.js` hides. */
     val hiddenDistractions: List<String> = emptyList(),
 ) {
+    fun isPausedFor(hostOrUrl: String?): Boolean {
+        if (pausedHosts.isEmpty() || hostOrUrl.isNullOrBlank()) return false
+        val host = dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.webHost(hostOrUrl)
+            ?: dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.canonicalHost(hostOrUrl)
+            ?: return false
+        return pausedHosts.any { paused ->
+            val normalized = dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.canonicalHost(paused)
+                ?: return@any false
+            host == normalized || host.endsWith(".$normalized")
+        }
+    }
+
     companion object {
         val Disabled = GeckoPrivacyPolicy(
             pageHost = null,
@@ -421,16 +433,34 @@ internal fun geckoPictureInPicturePreparationFromMessage(
     )
 }
 
+internal fun geckoPictureInPictureRestorationResultFromMessage(
+    message: JSONObject,
+    currentRevision: Long,
+    currentNavigationGeneration: Int,
+    expectedRequestId: Long,
+): Boolean? {
+    if (
+        message.optLong("revision", -1) != currentRevision ||
+        message.optInt("navigationGeneration", -1) != currentNavigationGeneration ||
+        message.optLong("requestId", -1) != expectedRequestId ||
+        !message.has("prepared")
+    ) {
+        return null
+    }
+    return message.optBoolean("prepared", false)
+}
+
 internal fun isGeckoPictureInPictureRestorationResult(
     message: JSONObject,
     currentRevision: Long,
     currentNavigationGeneration: Int,
     expectedRequestId: Long,
-): Boolean =
-    message.optLong("revision", -1) == currentRevision &&
-        message.optInt("navigationGeneration", -1) == currentNavigationGeneration &&
-        message.optLong("requestId", -1) == expectedRequestId &&
-        message.optBoolean("prepared", false)
+): Boolean = geckoPictureInPictureRestorationResultFromMessage(
+    message = message,
+    currentRevision = currentRevision,
+    currentNavigationGeneration = currentNavigationGeneration,
+    expectedRequestId = expectedRequestId,
+) == true
 
 internal enum class GeckoPictureInPicturePlaybackResultRoute {
     Preparation,

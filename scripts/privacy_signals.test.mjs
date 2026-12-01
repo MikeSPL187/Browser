@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({ Map, Object, Set, URL });
+const context = vm.createContext({ Map, Object, Set, URL, WeakMap });
 // The background page loads rules.js first; privacy_signals.js takes its registrable domains.
 for (const script of ["rules.js", "privacy_signals.js"]) {
   vm.runInContext(
@@ -87,11 +87,11 @@ test("disabled request signals remove stale privacy headers", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(headers)), []);
 });
 
-test("document signals expose enabled values and neutral disabled values", () => {
+test("document signals expose enabled values, reject stale revisions, and leave no marker on navigator", () => {
   const navigator = {};
   assert.equal(signals.installDocumentSignals(
     { navigator },
-    { doNotTrackEnabled: true, globalPrivacyControlEnabled: true },
+    { doNotTrackEnabled: true, globalPrivacyControlEnabled: true, privacySignalRevision: 5 },
   ), true);
   assert.equal(navigator.doNotTrack, "1");
   assert.equal(navigator.globalPrivacyControl, true);
@@ -100,23 +100,37 @@ test("document signals expose enabled values and neutral disabled values", () =>
   assert.equal(Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl").get, undefined);
   assert.equal(Object.getOwnPropertyDescriptor(navigator, "globalPrivacyControl").writable, false);
 
-  signals.installDocumentSignals(
+  assert.equal(signals.installDocumentSignals(
     { navigator },
-    { doNotTrackEnabled: false, globalPrivacyControlEnabled: false },
-  );
+    { doNotTrackEnabled: false, globalPrivacyControlEnabled: false, privacySignalRevision: 4 },
+  ), false);
+  assert.equal(navigator.doNotTrack, "1");
+  assert.equal(navigator.globalPrivacyControl, true);
+
+  assert.equal(signals.installDocumentSignals(
+    { navigator },
+    { doNotTrackEnabled: false, globalPrivacyControlEnabled: false, privacySignalRevision: 6 },
+  ), true);
   assert.equal(navigator.doNotTrack, null);
   assert.equal(navigator.globalPrivacyControl, false);
+  assert.equal("__candyPrivacySignalRevision" in navigator, false);
+  assert.deepEqual(
+    Object.getOwnPropertyNames(navigator).filter((name) => name.startsWith("__candy")),
+    [],
+  );
+  assert.deepEqual(Object.getOwnPropertySymbols(navigator), []);
 });
 
-test("registered document-start code uses primitive descriptors and rejects stale revisions", () => {
+test("registered document-start code uses primitive descriptors, rejects stale revisions, and hides state from page", () => {
   const navigator = {};
-  const pageContext = vm.createContext({ navigator });
+  const page = { navigator };
+  const sandboxContext = vm.createContext({ wrappedJSObject: page });
   vm.runInContext(
     signals.registrationCode(
       { doNotTrackEnabled: true, globalPrivacyControlEnabled: true },
       4,
     ),
-    pageContext,
+    sandboxContext,
   );
 
   const dnt = Object.getOwnPropertyDescriptor(navigator, "doNotTrack");
@@ -137,16 +151,27 @@ test("registered document-start code uses primitive descriptors and rejects stal
       { doNotTrackEnabled: false, globalPrivacyControlEnabled: false },
       5,
     ),
-    pageContext,
+    sandboxContext,
   );
   vm.runInContext(
     signals.registrationCode(
       { doNotTrackEnabled: true, globalPrivacyControlEnabled: true },
       4,
     ),
-    pageContext,
+    sandboxContext,
   );
   assert.equal(navigator.doNotTrack, null);
   assert.equal(navigator.globalPrivacyControl, false);
-  assert.equal(navigator.__candyPrivacySignalRevision, 5);
+  assert.equal(sandboxContext.__candyPrivacySignalRevision, 5);
+  assert.equal("__candyPrivacySignalRevision" in navigator, false);
+  assert.deepEqual(
+    Object.getOwnPropertyNames(navigator).filter((name) => name.startsWith("__candy")),
+    [],
+  );
+  assert.deepEqual(Object.getOwnPropertySymbols(navigator), []);
+  assert.deepEqual(
+    Object.getOwnPropertyNames(page).filter((name) => name.startsWith("__candy")),
+    [],
+  );
+  assert.deepEqual(Object.getOwnPropertySymbols(page), []);
 });

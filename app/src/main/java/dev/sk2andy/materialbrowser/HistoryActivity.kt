@@ -63,12 +63,12 @@ class HistoryActivity : ComponentActivity() {
     private var recallEnabled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        BrowsingHistoryLifecycle.install(application)
         super.onCreate(savedInstanceState)
         if (AppDataTransferLock.isActive(this)) {
             finish()
             return
         }
+        BrowsingHistoryLifecycle.install(application)
         enableEdgeToEdge()
         val store = BrowserSessionStore(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()

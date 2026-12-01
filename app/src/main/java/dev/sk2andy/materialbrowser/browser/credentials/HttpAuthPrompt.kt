@@ -1,7 +1,9 @@
 package dev.sk2andy.materialbrowser.browser.credentials
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
 import java.net.IDN
-import java.net.URI
+import java.util.Locale
 
 data class HttpAuthPrompt(
     val id: Long,
@@ -28,18 +30,14 @@ internal object HttpAuthPromptRules {
         pageUrl: String?,
     ): HttpAuthChallengeDetails? {
         val challengeHost = canonicalHost(host) ?: return null
-        val page = pageUrl?.let { value -> runCatching { URI(value) }.getOrNull() }
-            ?.takeIf { uri -> uri.isAbsolute && !uri.isOpaque && uri.rawUserInfo == null }
-            ?: return null
-        val scheme = page.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
-            ?: return null
-        val pageHost = canonicalHost(page.host) ?: return null
+        val page = BrowserUriPolicy.parseHttpParts(pageUrl) ?: return null
+        val pageHost = canonicalHost(page.asciiHost) ?: return null
         if (challengeHost != pageHost) return null
-        val displayHost = if (':' in pageHost) "[$pageHost]" else pageHost
+        val displayHost = if (':' in pageHost) "[$pageHost]" else IdnDisplayRules.displayHost(pageHost)
         return HttpAuthChallengeDetails(
             host = displayHost,
             realm = displayRealm(realm),
-            isPageSecure = scheme == "https",
+            isPageSecure = page.scheme == "https",
         )
     }
 
@@ -49,13 +47,9 @@ internal object HttpAuthPromptRules {
         proxyUrl: String?,
     ): HttpAuthChallengeDetails? {
         val proxyHost = canonicalHost(host) ?: return null
-        val scheme = proxyUrl?.let { value -> runCatching { URI(value) }.getOrNull() }
-            ?.takeIf { uri -> uri.isAbsolute && !uri.isOpaque && uri.rawUserInfo == null }
-            ?.scheme
-            ?.lowercase()
-            ?.takeIf { value -> value == "http" || value == "https" }
+        val scheme = BrowserUriPolicy.parseHttpParts(proxyUrl)?.scheme
         return HttpAuthChallengeDetails(
-            host = if (':' in proxyHost) "[$proxyHost]" else proxyHost,
+            host = if (':' in proxyHost) "[$proxyHost]" else IdnDisplayRules.displayHost(proxyHost),
             realm = displayRealm(realm),
             isPageSecure = scheme == "https",
         )
@@ -78,8 +72,8 @@ internal object HttpAuthPromptRules {
             ?.takeIf { host -> host.none(::isUnsafeDisplayCharacter) }
             ?: return null
         return runCatching {
-            if (':' in candidate) candidate.lowercase()
-            else IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES).lowercase()
+            if (':' in candidate) candidate.lowercase(Locale.ROOT)
+            else IDN.toASCII(candidate, IDN.USE_STD3_ASCII_RULES or IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT)
         }.getOrNull()?.takeIf(String::isNotEmpty)
     }
 

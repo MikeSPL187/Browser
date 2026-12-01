@@ -103,23 +103,39 @@ internal class RecallRepository private constructor(context: Context) {
 
     fun deleteEntries(entries: Collection<HistoryEntry>): Boolean {
         if (entries.isEmpty()) return true
+        val targets = entries.toList()
         cleanupEpoch.incrementAndGet()
         return runCleanupSerialized {
-            val database = helper.writableDatabase
-            database.beginTransaction()
-            try {
-                entries.forEach { entry ->
-                    database.delete(
-                        TABLE_RECALL,
-                        "$COLUMN_PROFILE_ID = ? AND $COLUMN_URL = ?",
-                        arrayOf(entry.profileId, CanonicalWebUrl.key(entry.url) ?: entry.url),
-                    )
-                }
-                database.setTransactionSuccessful()
-                true
-            } finally {
-                database.endTransaction()
+            deleteEntriesInDatabase(targets)
+        }
+    }
+
+    fun deleteEntriesAsync(entries: Collection<HistoryEntry>) {
+        if (entries.isEmpty()) return
+        val targets = entries.toList()
+        cleanupEpoch.incrementAndGet()
+        executor.execute {
+            runCleanup {
+                deleteEntriesInDatabase(targets)
             }
+        }
+    }
+
+    private fun deleteEntriesInDatabase(entries: List<HistoryEntry>): Boolean {
+        val database = helper.writableDatabase
+        database.beginTransaction()
+        try {
+            entries.forEach { entry ->
+                database.delete(
+                    TABLE_RECALL,
+                    "$COLUMN_PROFILE_ID = ? AND $COLUMN_URL = ?",
+                    arrayOf(entry.profileId, CanonicalWebUrl.key(entry.url) ?: entry.url),
+                )
+            }
+            database.setTransactionSuccessful()
+            return true
+        } finally {
+            database.endTransaction()
         }
     }
 

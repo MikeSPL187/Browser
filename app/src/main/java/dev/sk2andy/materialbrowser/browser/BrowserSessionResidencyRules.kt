@@ -38,6 +38,9 @@ internal object BrowserSessionResidencyRules {
         return reduced.takeIf { it < normalizedLimit(limit) }
     }
 
+    /** Visual caches (off-screen previews and switcher wallpaper) can be rebuilt from disk on demand. */
+    fun shouldTrimVisualCaches(level: Int): Boolean = level >= TRIM_MEMORY_RUNNING_LOW
+
     // The levels of android.content.ComponentCallbacks2, kept here so the rules stay plain JVM code.
     private const val TRIM_MEMORY_RUNNING_LOW = 10
     private const val TRIM_MEMORY_RUNNING_CRITICAL = 15

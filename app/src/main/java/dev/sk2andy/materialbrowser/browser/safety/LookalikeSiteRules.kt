@@ -1,8 +1,8 @@
 package dev.sk2andy.materialbrowser.browser.safety
 
 import com.google.common.net.InternetDomainName
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
-import java.net.URI
 import java.util.Locale
 
 /**
@@ -52,12 +52,8 @@ object LookalikeSiteRules {
     }
 
     private fun hostOf(url: String): String? {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") return null
-        // URI gives no host for a non-ASCII one; the authority still holds it.
-        val host = uri.host ?: uri.authority?.substringAfterLast('@')?.substringBefore(':')
-        return normalizedHost(host)
+        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return null
+        return normalizedHost(parts.asciiHost)
     }
 
     private fun normalizedHost(raw: String?): String? {

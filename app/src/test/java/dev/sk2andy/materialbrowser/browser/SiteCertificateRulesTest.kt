@@ -40,6 +40,7 @@ class SiteCertificateRulesTest {
     fun `only the https page of the same host shows the certificate`() {
         val site = SiteCertificate("пример.рф", null, null, null, null, null)
         assertEquals(site, SiteCertificateRules.forPage(site, "https://xn--e1afmkfd.xn--p1ai/path"))
+        assertEquals(site, SiteCertificateRules.forPage(site, "https://пример.рф/path?filter[a]=1|2"))
         assertNull(SiteCertificateRules.forPage(site, "http://xn--e1afmkfd.xn--p1ai/"))
         assertNull(SiteCertificateRules.forPage(site, "https://other.org/"))
         assertNull(SiteCertificateRules.forPage(null, "https://xn--e1afmkfd.xn--p1ai/"))

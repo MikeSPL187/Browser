@@ -262,6 +262,7 @@ internal class SitePermissionAccess(
         grant: (Set<SitePermission>) -> Unit,
         deny: () -> Unit,
     ) {
+        if (pendingAccess != null) cancelPending()
         val matrix = PermissionRequestRules.decisions(
             permissions = requested,
             decisionFor = { permission ->

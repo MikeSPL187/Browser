@@ -40,8 +40,7 @@ class ProceduralCosmeticRulesTest {
         assertTrue("performance.now()+8" in script)
         assertTrue("setTimeout(function(){observer.disconnect();state.timer=null},5000)" in script)
         assertTrue("state.active" in script)
-        assertTrue("DOMContentLoaded" in CandyProceduralCosmeticScript.cleanupScript)
-        assertTrue("Array.from(w.frames).forEach(clean)" in CandyProceduralCosmeticScript.cleanupScript)
+        assertFalse("__candyProceduralState" in script)
         assertFalse("eval(" in script)
         assertFalse("new Function" in script)
     }

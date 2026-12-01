@@ -53,6 +53,23 @@ class FilterRuleBookTest {
     }
 
     @Test
+    fun activeRulesForExcludesTemporaryRulesFromRegularTabsAndRespectsProfiles() {
+        val shared = book.add(block("shared.example"), temporary = false)!!
+        val work = book.add(block("work.example").copy(profileId = "work"), temporary = false)!!
+        val inactive = book.add(block("paused.example").copy(active = false), temporary = false)!!
+        val temp = book.add(block("temp.example"), temporary = true)!!
+
+        val regularDefault = book.activeRulesFor(isPrivate = false, profileId = "default").map(CandyRule::id)
+        val regularWork = book.activeRulesFor(isPrivate = false, profileId = "work").map(CandyRule::id)
+        val privateWork = book.activeRulesFor(isPrivate = true, profileId = "work").map(CandyRule::id)
+
+        assertEquals(listOf(shared.id), regularDefault)
+        assertEquals(listOf(shared.id, work.id), regularWork)
+        assertEquals(listOf(shared.id, work.id, temp.id), privateWork)
+        assertFalse(inactive.id in privateWork)
+    }
+
+    @Test
     fun editingKeepsTheHitCountAndDeletingReportsWhatChanged() {
         val rule = book.add(block("ads.example"), temporary = false)!!
         book.rules[0] = book.rules[0].copy(hitCount = 5)

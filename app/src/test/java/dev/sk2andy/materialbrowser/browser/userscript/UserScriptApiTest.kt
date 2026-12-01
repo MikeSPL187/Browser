@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.userscript
 
+import dev.sk2andy.materialbrowser.data.UserScriptValueStore
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,8 +25,13 @@ class UserScriptApiTest {
         assertTrue(source.contains("GM_addStyle"))
         assertTrue(source.contains("GM_getValue"))
         assertTrue(source.contains("GM_setValue"))
+        assertTrue(source.contains("values-updated"))
         assertTrue(source.contains(UserScriptBridgeContract.BRIDGE_NAME))
         assertTrue(source.contains("\\\"dark\\\""))
+        assertEquals("default", UserScriptValueStore.storageScope("default", isolationEnabled = false))
+        assertEquals("default", UserScriptValueStore.storageScope("work", isolationEnabled = false))
+        assertEquals("profile:work", UserScriptValueStore.storageScope("work", isolationEnabled = true))
+        assertEquals("default", UserScriptValueStore.storageScope("bad::id", isolationEnabled = true))
         assertFalse(source.contains("GM_deleteValue"))
         assertFalse(source.contains("GM_xmlhttpRequest"))
     }

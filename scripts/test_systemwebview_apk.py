@@ -9,23 +9,36 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _env(primary: str, legacy: str, default: str | None = None) -> str | None:
+    return os.environ.get(primary) or os.environ.get(legacy) or default
+
+
+REQUIRE_APK = os.environ.get("VOLA_REQUIRE_APK") == "1"
+REQUIRE_MULTI_ABI = os.environ.get("VOLA_SYSTEM_WEBVIEW_REQUIRE_MULTI_ABI") == "1"
 APK = Path(
-    os.environ.get(
+    _env(
+        "VOLA_SYSTEM_WEBVIEW_APK",
         "CANDY_SYSTEM_WEBVIEW_APK",
-        PROJECT_ROOT
-        / "app/build/outputs/apk/systemwebview/release/app-systemwebview-release.apk",
+        str(
+            PROJECT_ROOT
+            / "app/build/outputs/apk/systemwebview/release/app-systemwebview-release.apk",
+        ),
     ),
 )
-EXPECTED_APPLICATION_ID = os.environ.get(
+EXPECTED_APPLICATION_ID = _env(
+    "VOLA_SYSTEM_WEBVIEW_APPLICATION_ID",
     "CANDY_SYSTEM_WEBVIEW_APPLICATION_ID",
-    "dev.sk2andy.materialbrowser.systemwebview",
+    "io.github.mikespl187.vola.systemwebview",
 )
-EXPECTED_APP_LABEL = os.environ.get(
+EXPECTED_APP_LABEL = _env(
+    "VOLA_SYSTEM_WEBVIEW_APP_LABEL",
     "CANDY_SYSTEM_WEBVIEW_APP_LABEL",
-    "Candy System WebView",
+    "Vola WebView",
 )
-EXPECTED_VERSION_CODE = os.environ.get("CANDY_SYSTEM_WEBVIEW_VERSION_CODE")
-EXPECTED_VERSION_NAME = os.environ.get("CANDY_SYSTEM_WEBVIEW_VERSION_NAME")
+EXPECTED_VERSION_CODE = _env("VOLA_SYSTEM_WEBVIEW_VERSION_CODE", "CANDY_SYSTEM_WEBVIEW_VERSION_CODE")
+EXPECTED_VERSION_NAME = _env("VOLA_SYSTEM_WEBVIEW_VERSION_NAME", "CANDY_SYSTEM_WEBVIEW_VERSION_NAME")
 
 FORBIDDEN_ASSET_PREFIXES = (
     "assets/candy_privacy/",
@@ -104,8 +117,10 @@ def aapt2_dump(aapt2: Path, *arguments: str) -> str:
         raise RuntimeError(f"aapt2 failed for {APK}: {detail}") from error
 
 
-# The checks read a built APK and are not part of CI: without it the class is skipped, not failed.
-@unittest.skipUnless(APK.is_file(), f"build the System WebView APK first (missing: {APK})")
+@unittest.skipUnless(
+    REQUIRE_APK or APK.is_file(),
+    f"build the System WebView APK first (missing: {APK})",
+)
 class SystemWebViewApkTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -166,6 +181,16 @@ class SystemWebViewApkTest(unittest.TestCase):
         notices = self.archive.read("assets/third_party_notices.txt").decode("utf-8")
         self.assertNotIn("Gecko default extensions", notices)
         self.assertNotIn(".xpi", notices.lower())
+
+    def test_universal_apk_is_not_restricted_to_single_abi(self):
+        if not REQUIRE_MULTI_ABI:
+            return
+        match = re.search(r"^native-code: (.*)$", self.badging, re.MULTILINE)
+        if match is None:
+            return
+        abis = set(re.findall(r"'([^']+)'", match.group(1)))
+        self.assertIn("arm64-v8a", abis)
+        self.assertIn("armeabi-v7a", abis)
 
 
 if __name__ == "__main__":

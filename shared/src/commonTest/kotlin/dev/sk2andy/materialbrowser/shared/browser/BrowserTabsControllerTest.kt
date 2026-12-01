@@ -286,4 +286,36 @@ class BrowserTabsControllerTest {
         assertEquals("https://example.com/", restored.address)
         assertTrue(restored.isPinned)
     }
+
+    @Test
+    fun `empty active remote profile falls back to local profile instead of dropping sync update`() {
+        val controller = BrowserTabsController()
+        val remoteWithTab = SyncProfile(
+            deviceId = "desktop",
+            displayName = "Desktop",
+            icon = SyncDeviceIconDescriptor("computer", 120),
+            revision = 1,
+            tabs = listOf(SyncTab("remote-tab", 0, 0, null, true, false, "Docs", "https://example.com/")),
+            lastSeenAt = "2026-09-06T12:00:00Z",
+        )
+        controller.reconcileSyncProfiles(
+            syncedProfiles = listOf(remoteWithTab),
+            currentDeviceId = "phone",
+            localProfileId = DEFAULT_PROFILE_ID,
+            icons = emptyList(),
+        )
+        controller.selectProfile("synced:desktop")
+        assertEquals("synced:desktop", controller.state.activeProfileId)
+
+        val updated = controller.reconcileSyncProfiles(
+            syncedProfiles = listOf(remoteWithTab.copy(revision = 2, tabs = emptyList())),
+            currentDeviceId = "phone",
+            localProfileId = DEFAULT_PROFILE_ID,
+            icons = emptyList(),
+        )
+
+        assertEquals(DEFAULT_PROFILE_ID, updated.activeProfileId)
+        assertTrue(updated.tabs.none { it.profileId == "synced:desktop" })
+        assertTrue(updated.tabs.any { it.id == updated.selectedTabId && it.profileId == DEFAULT_PROFILE_ID })
+    }
 }

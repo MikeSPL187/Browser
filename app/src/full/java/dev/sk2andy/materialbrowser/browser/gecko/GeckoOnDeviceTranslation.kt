@@ -44,7 +44,7 @@ internal class GeckoPageTranslation(
     @UiThread
     override fun setListener(listener: PageTranslationListener?) {
         if (closed) return
-        session.translationsSessionDelegate = listener?.let { Delegate(it, isPrivate) }
+        session.translationsSessionDelegate = listener?.let { Delegate(it, isPrivate) { closed } }
     }
 
     @UiThread
@@ -76,7 +76,7 @@ internal class GeckoPageTranslation(
         runCatching { translation.neverTranslateSiteSetting }
             .getOrNull()
             ?.withHandler(mainHandler)
-            ?.accept({ never -> onResult(never) }, { onResult(null) })
+            ?.accept({ never -> if (!closed) onResult(never) }, { if (!closed) onResult(null) })
             ?: onResult(null)
     }
 
@@ -98,18 +98,22 @@ internal class GeckoPageTranslation(
         if (closed) null else runCatching { session.sessionTranslation }.getOrNull()
 
     private fun deliver(onResult: (PageTranslationResult) -> Unit, request: () -> GeckoResult<Void>) =
-        GeckoTranslationResults.deliver(mainHandler, onResult, request)
+        GeckoTranslationResults.deliver(mainHandler, { result -> if (!closed) onResult(result) }, request)
 
     private class Delegate(
         private val listener: PageTranslationListener,
         private val isPrivate: Boolean,
+        private val isClosed: () -> Boolean,
     ) : SessionTranslation.Delegate {
-        override fun onOfferTranslate(session: GeckoSession) = listener.onOffer()
+        override fun onOfferTranslate(session: GeckoSession) {
+            if (!isClosed()) listener.onOffer()
+        }
 
         override fun onTranslationStateChange(
             session: GeckoSession,
             translationState: SessionTranslation.TranslationState?,
         ) {
+            if (isClosed()) return
             translationState ?: return
             // A language set to «always» is translated by Gecko itself, without [translate]; the
             // language is stored once the translation starts, so every later state clears it too.

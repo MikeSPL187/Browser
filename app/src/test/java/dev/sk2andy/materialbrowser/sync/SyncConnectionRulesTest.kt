@@ -25,6 +25,30 @@ class SyncConnectionRulesTest {
         assertNull(SyncConnectionRules.normalize(settings(localProfileId = "p".repeat(129)), catalog))
     }
 
+    @Test
+    fun `normalization rejects remote cleartext HTTP endpoints while allowing HTTPS and loopback`() {
+        assertNull(
+            SyncConnectionRules.normalize(
+                settings(localProfileId = "personal").copy(endpoint = "http://sync.example/"),
+                catalog,
+            ),
+        )
+        assertEquals(
+            "https://sync.example/",
+            SyncConnectionRules.normalize(
+                settings(localProfileId = "personal").copy(endpoint = "https://sync.example"),
+                catalog,
+            )?.endpoint,
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/",
+            SyncConnectionRules.normalize(
+                settings(localProfileId = "personal").copy(endpoint = "http://127.0.0.1:8080"),
+                catalog,
+            )?.endpoint,
+        )
+    }
+
     private fun settings(localProfileId: String) = SyncConnectionSettings(
         endpoint = "https://sync.example/",
         username = "candy",

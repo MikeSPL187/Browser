@@ -98,7 +98,13 @@ export async function loadTabMutationState(): Promise<TabMutationState> {
   return value as TabMutationState;
 }
 
+const MAX_TOMBSTONES = 2_000;
+
 export async function saveTabMutationState(state: TabMutationState): Promise<void> {
   // URLs and titles already live in browser tab storage. Persist only replay/tombstone policy.
-  await extensionApi().storage.local.set({ [TAB_MUTATION_STATE_KEY]: { ...state, tabs: {} } });
+  const tombstoneKeys = Object.keys(state.tombstones);
+  const boundedTombstones: Record<string, true> = tombstoneKeys.length <= MAX_TOMBSTONES
+    ? state.tombstones
+    : Object.fromEntries(tombstoneKeys.slice(tombstoneKeys.length - MAX_TOMBSTONES).map((key) => [key, true as const]));
+  await extensionApi().storage.local.set({ [TAB_MUTATION_STATE_KEY]: { ...state, tabs: {}, tombstones: boundedTombstones } });
 }

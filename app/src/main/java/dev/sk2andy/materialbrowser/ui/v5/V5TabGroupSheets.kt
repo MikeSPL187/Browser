@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -331,6 +332,7 @@ private fun GroupTabs(
     V5ListGroup(header = stringResource(R.string.v5_group_tabs_header, tabIds.size)) {
         tabIds.forEachIndexed { index, id ->
             val tab = byId[id] ?: return@forEachIndexed
+            key(id) {
             val dragging = id == dragId
             Row(
                 Modifier
@@ -398,6 +400,7 @@ private fun GroupTabs(
                         modifier = Modifier.size(V5Sizes.iconSmall),
                     )
                 }
+            }
             }
         }
         if (canAdd) {

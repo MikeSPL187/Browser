@@ -331,9 +331,15 @@ syncNowButton.addEventListener("click", async () => {
 });
 
 lockButton.addEventListener("click", async () => {
+  await extensionApi().runtime.sendMessage({ type: "LOCK" }).catch(() => undefined);
   await clearSessionSecrets();
+  try {
+    await extensionApi().runtime.sendMessage({ type: "LOCK" });
+  } catch {
+    // Background worker may already be inactive.
+  }
   await saveStatus({ code: "locked", message: "Local keys were removed from session storage.", updatedAt: new Date().toISOString() });
-  showFeedback("Session gesperrt.", "success");
+  showFeedback("Session locked.", "success");
   await renderStatus();
 });
 

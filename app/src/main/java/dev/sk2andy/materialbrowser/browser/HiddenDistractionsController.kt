@@ -31,6 +31,9 @@ internal class HiddenDistractionsController(
 
         /** Runs [action] on the main thread. */
         fun post(action: () -> Unit) = action()
+
+        /** Releases any storage worker owned by this host. */
+        fun close() = Unit
     }
 
     private class Saved {
@@ -80,10 +83,11 @@ internal class HiddenDistractionsController(
     /** What a page of [tab] at [pageUrl] hides: the profile's list and, in a private tab, the session's. */
     fun selectorsFor(tab: BrowserTab, pageUrl: String): List<String> {
         val pageHost = PrivacyRequestSanitizer.webHost(pageUrl) ?: return emptyList()
-        val profile = savedFor(tab.profileId).current().selectorsFor(pageHost)
+        val site = HiddenDistractionsRules.siteOf(pageHost) ?: return emptyList()
+        val profile = savedFor(tab.profileId).current().selectorsFor(site)
         if (!tab.isIncognito) return profile
-        val shown = privateShown[tab.profileId]?.contains(pageHost) == true
-        val session = privateSession[tab.profileId]?.selectorsFor(pageHost).orEmpty()
+        val shown = privateShown[tab.profileId]?.contains(site) == true
+        val session = privateSession[tab.profileId]?.selectorsFor(site).orEmpty()
         return ((if (shown) emptyList() else profile) + session).distinct()
             .takeLast(HiddenDistractionsRules.MAX_SELECTORS_PER_SITE)
     }
@@ -152,15 +156,16 @@ internal class HiddenDistractionsController(
         lastHidden = null
         pickingStep = DistractionPickingStep.Choosing
         val pageHost = PrivacyRequestSanitizer.webHost(tab.url) ?: return
-        privateSession[tab.profileId]?.let { session ->
-            privateSession[tab.profileId] = HiddenDistractionsRules.showAll(session, pageHost)
-        }
+        val site = HiddenDistractionsRules.siteOf(pageHost) ?: return
         if (tab.isIncognito) {
-            privateShown.getOrPut(tab.profileId) { mutableSetOf() } += pageHost
+            privateSession[tab.profileId]?.let { session ->
+                privateSession[tab.profileId] = HiddenDistractionsRules.showAll(session, site)
+            }
+            privateShown.getOrPut(tab.profileId) { mutableSetOf() } += site
             changed()
             return
         }
-        change(tab.profileId) { HiddenDistractionsRules.showAll(it, pageHost) }
+        change(tab.profileId) { HiddenDistractionsRules.showAll(it, site) }
     }
 
     /**
@@ -178,6 +183,12 @@ internal class HiddenDistractionsController(
         } else {
             change(last.profileId) { HiddenDistractionsRules.show(it, last.pageHost, last.selector) }
         }
+    }
+
+    /** Stops picking and closes the storage worker on controller destruction. */
+    fun close() {
+        stopPicking()
+        host.close()
     }
 
     /** Clearing the browsing data forgets every hidden block: the sites alone tell where one has been. */

@@ -78,12 +78,22 @@ internal class SiteCapsuleLibrary<I : Any>(
 
     fun find(capsuleId: String): SiteCapsule? = capsules.firstOrNull { it.id == capsuleId }
 
-    /** After the workspaces load: capsules of a workspace that no longer exists are dropped. */
-    fun restore(knownProfileIds: Set<String>) {
-        capsules += store.load()
-            .filter { capsule -> capsule.profileId in knownProfileIds }
-            .let(SiteCapsuleRules::bounded)
-        store.save(capsules)
+    /** After the workspaces load: capsules of a workspace that no longer exists are dropped unless profiles were unreadable. */
+    fun restore(
+        knownProfileIds: Set<String>,
+        storedProfilesUnreadable: Boolean = false,
+    ) {
+        val loaded = store.load()
+        val kept = if (storedProfilesUnreadable) {
+            SiteCapsuleRules.bounded(loaded)
+        } else {
+            loaded
+                .filter { capsule -> capsule.profileId in knownProfileIds }
+                .let(SiteCapsuleRules::bounded)
+        }
+        capsules += kept
+        if (storedProfilesUnreadable) return
+        if (kept != loaded) store.save(capsules)
         icons.cleanup(capsules.mapTo(hashSetOf(), SiteCapsule::id))
     }
 

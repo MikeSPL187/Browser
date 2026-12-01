@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.diagnostics
 
 import java.time.Instant
+import java.util.Locale
 
 /** Where a report came from: Vola's own uncaught exception, or Android's record of a process exit. */
 internal enum class CrashSource(val fileTag: String) {
@@ -73,7 +74,7 @@ internal object CrashReportRules {
 
     fun redact(text: String): String {
         val withoutAddresses = address.replace(text) { match ->
-            match.value.substringBefore(':').lowercase() + ":<address removed>"
+            match.value.substringBefore(':').lowercase(Locale.ROOT) + ":<address removed>"
         }
         return hostMentions.fold(withoutAddresses) { redacted, mention ->
             mention.replace(redacted) { match ->

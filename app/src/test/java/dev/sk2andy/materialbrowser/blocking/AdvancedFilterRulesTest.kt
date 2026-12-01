@@ -176,6 +176,7 @@ class AdvancedFilterRulesTest {
         assertTrue(rules.shouldDefuseWindowOpen("https://stream.com/watch"))
         assertFalse(rules.shouldBlockPopupWithoutTarget("https://stream.com/watch"))
         assertTrue("return null" in CandyWindowOpenDefuserScript.script)
+        assertFalse("__candyWindowOpenState" in CandyWindowOpenDefuserScript.script)
     }
 
     @Test

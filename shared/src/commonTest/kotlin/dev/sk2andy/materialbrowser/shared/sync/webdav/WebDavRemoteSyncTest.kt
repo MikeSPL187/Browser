@@ -295,6 +295,65 @@ class WebDavRemoteSyncTest {
         assertNull(WebDavSyncStateCodec.decodeAccount("{}"))
     }
 
+    @Test
+    fun repeatedPreconditionFailuresReportServerBusyWithoutUpdatingLastSynced() {
+        val phone = Phone("Pixel 8")
+        phone.connect()
+        val initialSyncedAt = phone.port.state.lastSyncedAtMillis
+        val deviceId = requireNotNull(phone.store.loadAccount()).account.deviceId
+        val path = "${server.root}Vola/devices/$deviceId.json"
+        server.beforeRequest = { request ->
+            if (request.method == "PUT" && request.url == path) {
+                server.write(path, server.files.getValue(path).first.decodeToString())
+            }
+        }
+        now += 10_000L
+
+        phone.sync()
+
+        assertEquals(RemoteSyncFailure.ServerBusy, phone.port.state.lastError)
+        assertEquals(initialSyncedAt, phone.port.state.lastSyncedAtMillis)
+        assertFalse(phone.port.state.syncing)
+    }
+
+    @Test
+    fun syncRequestedBeforeInitCompletesRunsOnceAccountLoads() {
+        val store = MemoryStore()
+        Phone("Pixel 8", store).connect()
+        val putsBefore = server.requests.count { it.method == "PUT" }
+
+        val reopenedPort = WebDavRemoteSync(WebDavSyncEngine(server, crypto), store, runner, { "z".repeat(22) }, { now })
+        reopenedPort.attach(
+            object : WebDavSyncLibrary {
+                override fun currentScope() = "default"
+                override fun local(scope: String) = WebDavLocalState("Pixel 8", emptyList(), emptyList())
+                override fun apply(scope: String, changes: WebDavBookmarkChanges) = emptyList<LocalTransferBookmark>()
+            },
+        )
+        // Called before runner.drain() finishes init: must be queued and executed once init loads the account.
+        reopenedPort.onAppOpened()
+        runner.drain()
+
+        assertTrue(server.requests.count { it.method == "PUT" } > putsBefore)
+        assertNull(reopenedPort.state.lastError)
+    }
+
+    @Test
+    fun disconnectDuringInFlightSyncNeverResurrectsAccount() {
+        val phone = Phone("Pixel 8")
+        phone.connect()
+
+        phone.port.syncNow()
+        var removed: Boolean? = null
+        phone.port.disconnect(deleteServerData = false) { removed = it }
+        runner.drain()
+
+        assertEquals(true, removed)
+        assertEquals(RemoteSyncState(), phone.port.state)
+        assertNull(phone.store.account)
+        assertNull(phone.store.memory)
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

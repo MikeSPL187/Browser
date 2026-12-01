@@ -7,6 +7,7 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
+import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateStore
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshot
 import org.junit.After
@@ -78,6 +79,7 @@ class BrowserControllerClosedTabUndoInstrumentedTest {
 
             browser.closeTabFromUser(tabId)
             browser.dismissClosedTabUndo()
+            assertTrue(GeckoSessionStateRepository.get(activity).flush())
             assertNull(store.load(tabId))
         }
     }

@@ -22,10 +22,11 @@ class ReleaseNotesRepositoryInstrumentedTest {
 
         assertEquals(BuildConfig.RELEASE_NOTES_VERSION, content.versionName)
         assertTrue(content.document.title.text.isNotBlank())
+        assertTrue("release notes must contain body blocks", content.document.blocks.isNotEmpty())
         // Screenshots are optional (0.2.0 has none); the ones referenced must ship.
         images.forEach { image ->
             context.assets.open(image.assetPath).use { input ->
-                assertTrue(input.read() >= 0)
+                assertTrue("empty screenshot asset: ${image.assetPath}", input.readBytes().isNotEmpty())
             }
         }
     }

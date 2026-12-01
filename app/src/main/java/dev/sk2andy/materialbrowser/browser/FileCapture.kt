@@ -1,9 +1,11 @@
 package dev.sk2andy.materialbrowser.browser
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import java.util.concurrent.ExecutorService
 
 /** A photo or video the camera takes for a site's file field: a pending MediaStore row. */
 internal data class FileCaptureOutput(
@@ -20,7 +22,7 @@ internal class FileCaptureStore(context: Context) {
         val mimeType = if (isVideo) "video/mp4" else "image/jpeg"
         val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val name = "candy-capture-${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}"
+        val name = "${CAPTURE_NAME_PREFIX}${System.currentTimeMillis()}.${if (isVideo) "mp4" else "jpg"}"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
@@ -41,5 +43,54 @@ internal class FileCaptureStore(context: Context) {
                 resolver.delete(output.uri, null, null)
             }
         }
+    }
+
+    /** Runs [settle] on [executor], falling back synchronously if the executor is already shut down. */
+    fun settleAsync(executor: ExecutorService, output: FileCaptureOutput?, keep: Boolean) {
+        output ?: return
+        if (executor.isShutdown || runCatching { executor.execute { settle(output, keep) } }.isFailure) {
+            settle(output, keep)
+        }
+    }
+
+    /** Deletes orphaned pending capture rows left behind if the app was killed mid-capture. */
+    fun clearOrphans() {
+        listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        ).forEach(::clearOrphansIn)
+    }
+
+    private fun clearOrphansIn(collection: Uri) {
+        runCatching {
+            val queryUri = MediaStore.setIncludePending(collection)
+            val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME)
+            val selection = "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("${CAPTURE_NAME_PREFIX}%")
+            val staleIds = mutableListOf<Long>()
+            resolver.query(queryUri, projection, selection, args, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                if (idCol >= 0 && nameCol >= 0) {
+                    while (cursor.moveToNext()) {
+                        if (isOwnedCaptureName(cursor.getString(nameCol))) {
+                            staleIds += cursor.getLong(idCol)
+                        }
+                    }
+                }
+            }
+            staleIds.forEach { id ->
+                runCatching { resolver.delete(ContentUris.withAppendedId(collection, id), null, null) }
+            }
+        }
+    }
+
+    companion object {
+        internal const val CAPTURE_NAME_PREFIX = "candy-capture-"
+
+        internal fun isOwnedCaptureName(name: String?): Boolean =
+            name != null &&
+                name.startsWith(CAPTURE_NAME_PREFIX) &&
+                (name.endsWith(".jpg") || name.endsWith(".mp4"))
     }
 }

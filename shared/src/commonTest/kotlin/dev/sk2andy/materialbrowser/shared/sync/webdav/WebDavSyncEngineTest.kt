@@ -375,6 +375,27 @@ class WebDavSyncEngineTest {
         assertEquals(1, first.bookmarks.size)
     }
 
+    @Test
+    fun existingOwnDeviceFileWithWeakEtagUpdatesWithoutIfNoneMatchStar() {
+        val phone = Phone("A")
+        assertNull(phone.sync())
+        val path = "${server.root}Vola/devices/${phone.deviceId}.json"
+        val existingBytes = server.files.getValue(path).first
+        server.files[path] = existingBytes to "W/\"weak-1\""
+        val capturedPutHeaders = mutableListOf<Map<String, String>>()
+        server.beforeRequest = { request ->
+            if (request.method == "PUT" && request.url == path) {
+                capturedPutHeaders += request.headers
+            }
+        }
+
+        phone.bookmarks += LocalTransferBookmark("https://example.org/", "Weak")
+        assertNull(phone.sync())
+        assertTrue(capturedPutHeaders.isNotEmpty())
+        assertFalse(capturedPutHeaders.last().containsKey("If-None-Match"))
+        assertFalse(capturedPutHeaders.last().containsKey("If-Match"))
+    }
+
     private fun connected(outcome: WebDavConnectOutcome): WebDavAccount = assertIs<WebDavConnectOutcome.Connected>(outcome).account
 
     private companion object {

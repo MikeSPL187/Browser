@@ -23,6 +23,10 @@ internal fun androidHiddenDistractionsController(
             override fun post(action: () -> Unit) {
                 handler.post { action() }
             }
+
+            override fun close() {
+                storeThread.shutdown()
+            }
         },
         pageFor = pageFor,
         onChanged = onChanged,

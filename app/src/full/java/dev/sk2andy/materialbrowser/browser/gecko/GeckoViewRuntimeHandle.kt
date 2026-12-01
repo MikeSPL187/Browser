@@ -180,8 +180,10 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionReques
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionRequestKind
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionChromeHost
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
+import java.util.Locale
 
 internal class GeckoViewRuntimeHandle private constructor(
+    private val appContext: Context,
     private val runtime: GeckoRuntime,
     override val extensions: GeckoExtensionRuntime,
     override val toppings: GeckoToppingHostRuntime,
@@ -210,6 +212,7 @@ internal class GeckoViewRuntimeHandle private constructor(
     ): GeckoBrowserSession {
         require(GeckoProfileRules.isValidProfileId(profileId)) { "Invalid Gecko profile ID" }
         return GeckoViewBrowserSession(
+            appContext = appContext,
             runtime = runtime,
             extensionController = runtime.webExtensionController,
             extensionRuntime = extensions,
@@ -242,6 +245,7 @@ internal class GeckoViewRuntimeHandle private constructor(
         ) return null
         if (session.settings.usePrivateMode != isPrivate) return null
         return GeckoViewBrowserSession(
+            appContext = appContext,
             runtime = runtime,
             extensionController = runtime.webExtensionController,
             extensionRuntime = extensions,
@@ -446,6 +450,7 @@ internal class GeckoViewRuntimeHandle private constructor(
                 controller = extensionController,
             )
             return GeckoViewRuntimeHandle(
+                appContext = appContext,
                 runtime = runtime,
                 extensions = GeckoViewExtensionRuntime(
                     runtime = runtime,
@@ -687,8 +692,8 @@ private class GeckoTrackingPermissionCoordinator(
 
     private fun permissionScopeUri(rawUri: String): String {
         val parsed = runCatching { URI(rawUri) }.getOrNull() ?: return rawUri
-        val scheme = parsed.scheme?.lowercase() ?: return rawUri
-        val host = parsed.host?.lowercase() ?: return rawUri
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return rawUri
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return rawUri
         return runCatching {
             URI(scheme, null, host, parsed.port, null, null, null).toASCIIString()
         }.getOrDefault(rawUri)
@@ -715,6 +720,7 @@ internal class GeckoViewExtensionRuntime(
     ),
 ) : GeckoExtensionRuntime {
     private var chrome: GeckoViewExtensionChrome? = null
+    private val chromeListGate = GeckoExtensionListGate()
     private val defaultExtensionStartup: GeckoDefaultExtensionStartup
     private val userInstallsInFlight = AtomicInteger()
 
@@ -747,14 +753,19 @@ internal class GeckoViewExtensionRuntime(
     @UiThread
     @SuppressLint("WrongThread") // GeckoResult is explicitly rebound to the main Handler below.
     override fun setChromeHost(host: GeckoExtensionChromeHost?) {
+        val generation = chromeListGate.nextGeneration()
         chrome?.close()
         chrome = host?.let {
             GeckoViewExtensionChrome(runtime, controller, it, downloadTransfers)
         }
         if (host == null) return
         controller.list().withHandler(Handler(Looper.getMainLooper())).accept(
-            { installed -> chrome?.reconcile(installed.orEmpty()) },
-            { chrome?.reconcile(emptyList()) },
+            { installed ->
+                if (chromeListGate.isCurrent(generation)) {
+                    chrome?.reconcile(installed.orEmpty())
+                }
+            },
+            { /* Preserve bound delegates and actions on transient list error (VOLA-012). */ },
         )
     }
 
@@ -905,12 +916,19 @@ internal class GeckoViewExtensionRuntime(
 
     @SuppressLint("WrongThread") // GeckoResult is explicitly rebound to the main Handler below.
     private fun notifyChanged() {
+        val generation = chromeListGate.nextGeneration()
         controller.list().withHandler(Handler(Looper.getMainLooper())).accept(
             { installed ->
-                chrome?.reconcile(installed.orEmpty())
-                callbackScope.launch { changeListener.onChanged() }
+                if (chromeListGate.isCurrent(generation)) {
+                    chrome?.reconcile(installed.orEmpty())
+                    callbackScope.launch { changeListener.onChanged() }
+                }
             },
-            { callbackScope.launch { changeListener.onChanged() } },
+            {
+                if (chromeListGate.isCurrent(generation)) {
+                    callbackScope.launch { changeListener.onChanged() }
+                }
+            },
         )
     }
 
@@ -996,6 +1014,7 @@ internal class GeckoViewExtensionRuntime(
 }
 
 private class GeckoViewBrowserSession(
+    private val appContext: Context,
     runtime: GeckoRuntime,
     private val extensionController: WebExtensionController,
     private val extensionRuntime: GeckoExtensionRuntime,
@@ -1169,6 +1188,7 @@ private class GeckoViewBrowserSession(
     private val startedNavigationAttempts = ArrayDeque<CookieNavigationAttempt>()
     private var privacyPolicy = initialPrivacyPolicy
     private var currentPageUrl: String? = null
+    private var bootstrapNavigationActive = false
     private var trackingPermission: GeckoSession.PermissionDelegate.ContentPermission? = null
     private var notificationPermissionDecisionProvider: ((String) -> SitePermissionDecision)? = null
     private val notificationPermissionRevisions = mutableMapOf<String, Int>()
@@ -1208,8 +1228,11 @@ private class GeckoViewBrowserSession(
                 fullscreenStateListener?.onStateChanged(fullScreen)
             }
 
-            override fun onTitleChange(session: GeckoSession, title: String?) =
-                updateState { current -> current.copy(title = title) }
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(title = title) }
+                }
+            }
 
             override fun onContextMenu(
                 session: GeckoSession,
@@ -1384,7 +1407,11 @@ private class GeckoViewBrowserSession(
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
-                if (privacyHost.isBootstrapNavigation(session, url)) return
+                if (privacyHost.isBootstrapNavigation(session, url) || GeckoBootstrapNavigationRules.isInternalBootstrapUrl(url)) {
+                    bootstrapNavigationActive = true
+                    return
+                }
+                bootstrapNavigationActive = false
                 invalidateDomProbe()
                 currentPageUrl = url
                 if (!isPrivate) {
@@ -1434,21 +1461,27 @@ private class GeckoViewBrowserSession(
                 }
             }
 
-            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) =
-                updateState { current -> current.copy(canGoBack = canGoBack) }
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(canGoBack = canGoBack) }
+                }
+            }
 
-            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) =
-                updateState { current -> current.copy(canGoForward = canGoForward) }
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(canGoForward = canGoForward) }
+                }
+            }
         }
         session.historyDelegate = object : GeckoSession.HistoryDelegate {
             override fun onHistoryStateChange(
                 session: GeckoSession,
                 historyList: GeckoSession.HistoryDelegate.HistoryList,
             ) {
+                val updated = historyList.toBrowserHistoryState() ?: return
                 (historyList as? GeckoSession.SessionState)?.let { nativeState ->
                     latestSessionState = GeckoSession.SessionState(nativeState)
                 }
-                val updated = historyList.toBrowserHistoryState()
                 historyState = updated
                 if (updated.matches(pendingRestoredHistoryState)) {
                     finishRestoredHistoryWait()
@@ -1731,10 +1764,9 @@ private class GeckoViewBrowserSession(
                         },
                         response = BrowserEngineFilePromptResponse { values ->
                             val uris = values.orEmpty().map(android.net.Uri::parse).toTypedArray()
-                            val context = boundView?.context?.applicationContext
                             result.complete(
-                                if (!closed && context != null && uris.isNotEmpty()) {
-                                    prompt.confirm(context, uris)
+                                if (!closed && uris.isNotEmpty()) {
+                                    prompt.confirm(appContext, uris)
                                 } else {
                                     prompt.dismiss()
                                 },
@@ -2045,7 +2077,11 @@ private class GeckoViewBrowserSession(
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                if (privacyHost.isBootstrapNavigation(session, url)) return
+                if (privacyHost.isBootstrapNavigation(session, url) || GeckoBootstrapNavigationRules.isInternalBootstrapUrl(url)) {
+                    bootstrapNavigationActive = true
+                    return
+                }
+                bootstrapNavigationActive = false
                 if (navigationTargetUrl == null) beginNavigation(url)
                 markNavigationStarted(url)
                 invalidateDomProbe()
@@ -2077,8 +2113,11 @@ private class GeckoViewBrowserSession(
                 }
             }
 
-            override fun onProgressChange(session: GeckoSession, progress: Int) =
-                updateState { current -> current.copy(progress = progress.coerceIn(0, 100)) }
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (!bootstrapNavigationActive) {
+                    updateState { current -> current.copy(progress = progress.coerceIn(0, 100)) }
+                }
+            }
 
             override fun onSecurityChange(
                 session: GeckoSession,
@@ -2092,6 +2131,10 @@ private class GeckoViewBrowserSession(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (bootstrapNavigationActive) {
+                    bootstrapNavigationActive = false
+                    return
+                }
                 finishStartedNavigation()
                 updateState { current ->
                     current.copy(
@@ -2870,6 +2913,7 @@ private class GeckoViewBrowserSession(
             profileId = profileId,
             isPrivate = isPrivate,
             generation = generation,
+            isolationEnabled = isolationEnabled,
         )
         extensionIdentity = identity
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
@@ -2888,6 +2932,8 @@ private class GeckoViewBrowserSession(
             tabId = tabId,
             isPrivate = isPrivate,
             contentKind = contentKind,
+            profileId = profileId,
+            isolationEnabled = isolationEnabled,
         )
     }
 
@@ -2917,7 +2963,7 @@ private class GeckoViewBrowserSession(
             }
             view.setSession(session)
             boundView = view
-            if (active) credentialPromptHost = VaultCredentialPromptHost.create(context)
+            if (active && !isPrivate) credentialPromptHost = VaultCredentialPromptHost.create(context)
         }
     }
 
@@ -3515,11 +3561,14 @@ private class GeckoViewBrowserSession(
 
     private fun GeckoBrowserHistoryState.currentUrl(): String? = urls.getOrNull(currentIndex)
 
-    private fun GeckoSession.HistoryDelegate.HistoryList.toBrowserHistoryState(): GeckoBrowserHistoryState {
+    private fun GeckoSession.HistoryDelegate.HistoryList.toBrowserHistoryState(): GeckoBrowserHistoryState? {
         val selectedIndex = currentIndex
+        val rawUrls = map { item -> item.uri.orEmpty() }
+        val (filteredUrls, mappedIndex) = GeckoBootstrapNavigationRules.filterHistory(rawUrls, selectedIndex)
+            ?: return null
         return GeckoBrowserHistoryState(
-            urls = map { item -> item.uri.orEmpty() },
-            currentIndex = selectedIndex,
+            urls = filteredUrls,
+            currentIndex = mappedIndex,
             currentTitle = getOrNull(selectedIndex)?.title,
         )
     }
@@ -3745,12 +3794,14 @@ internal class CandyGeckoView(context: Context) :
     }
 
     fun setSession(session: GeckoSession) {
+        engineView.resetSafeAreaDispatchCache()
         engineView.setSession(session)
         engineView.dispatchInsetsAfterSessionAttach()
     }
 
     fun releaseSession(): GeckoSession? {
         engineView.cancelActiveTouch()
+        engineView.resetSafeAreaDispatchCache()
         return engineView.releaseSession()
     }
 
@@ -3871,6 +3922,11 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
     private var latestTouchEvent: MotionEvent? = null
     private var rendererSafeAreaOverride: GeckoViewInsets? = null
     private var windowInsets: WindowInsetsCompat? = null
+    private val safeAreaDispatchGate = GeckoSafeAreaDispatchGate()
+
+    fun resetSafeAreaDispatchCache() {
+        safeAreaDispatchGate.reset()
+    }
 
     fun setBackdropBlurRegion(region: BrowserBackdropBlurRegion?) {
         if (backdropBlurRegion == region) return
@@ -4000,6 +4056,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
 
     override fun onDetachedFromWindow() {
         cancelActiveTouch()
+        resetSafeAreaDispatchCache()
         if (Build.VERSION.SDK_INT >= BrowserBackdropBlurRules.NATIVE_SURFACE_BLUR_MIN_SDK) {
             appliedBackdropSurface?.let(GeckoSurfaceBackdropBlurApi37::clear)
         }
@@ -4032,6 +4089,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
     fun captureContentPixels(): GeckoResult<Bitmap> = capturePixels()
 
     private fun dispatchRendererSafeAreaOverride() {
+        if (!isAttachedToWindow || session == null) return
         val insets = rendererSafeAreaOverride ?: ViewCompat.getRootWindowInsets(this)
             ?.getInsets(SAFE_AREA_INSET_TYPES)
             ?.let { safeArea ->
@@ -4043,6 +4101,7 @@ private class CandyGeckoEngineView(context: Context) : CandyGeckoViewSafeAreaBri
                 )
             }
             ?: return
+        if (!safeAreaDispatchGate.shouldDispatch(insets)) return
         dispatchCandySafeAreaInsets(
             insets.top,
             insets.right,
@@ -4135,13 +4194,13 @@ private fun GeckoPrivacyPolicy.allowsThirdPartyCookiesForSite(
 ): Boolean = blockThirdPartyCookies &&
     allowThirdPartyCookiesForSite &&
     pageHost != null &&
-    runCatching { URI(permission.uri).host?.lowercase() }.getOrNull() == pageHost
+    runCatching { URI(permission.uri).host?.lowercase(Locale.ROOT) }.getOrNull() == pageHost
 
 private fun GeckoPrivacyPolicy.allowsThirdPartyCookiesForPage(url: String?): Boolean =
     blockThirdPartyCookies &&
         allowThirdPartyCookiesForSite &&
         pageHost != null &&
-        runCatching { URI(url.orEmpty()).host?.lowercase() }.getOrNull() == pageHost
+        runCatching { URI(url.orEmpty()).host?.lowercase(Locale.ROOT) }.getOrNull() == pageHost
 
 private object GeckoProfileRules {
     fun isValidProfileId(profileId: String): Boolean =
@@ -4229,3 +4288,18 @@ private suspend fun GeckoResult<*>.awaitCompletion(): Unit =
         )
         continuation.invokeOnCancellation { cancel() }
     }
+
+/** Deduplicates renderer safe-area dispatches across repeated layout/transparent-region passes. */
+internal class GeckoSafeAreaDispatchGate {
+    private var lastDispatched: GeckoViewInsets? = null
+
+    fun shouldDispatch(insets: GeckoViewInsets): Boolean {
+        if (insets == lastDispatched) return false
+        lastDispatched = insets
+        return true
+    }
+
+    fun reset() {
+        lastDispatched = null
+    }
+}

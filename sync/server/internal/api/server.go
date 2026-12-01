@@ -62,19 +62,19 @@ func New(cfg config.Config, repository store.Repository, logger *slog.Logger) ht
 	mux.HandleFunc("GET /.well-known/candy-sync", server.discovery)
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.ready)
-	mux.HandleFunc("GET /v1/bootstrap", server.requireBasic(server.bootstrap))
-	mux.HandleFunc("POST /v1/devices", server.requireBasic(server.enrollDevice))
-	mux.HandleFunc("GET /v1/devices", server.requireBearer(server.listDevices))
-	mux.HandleFunc("DELETE /v1/devices/{deviceId}", server.requireBasic(server.revokeDevice))
-	mux.HandleFunc("POST /v1/sync/push", server.requireBearer(server.push))
-	mux.HandleFunc("GET /v1/sync/pull", server.requireBearer(server.pull))
-	mux.HandleFunc("POST /v1/sync/ack", server.requireBearer(server.ack))
-	mux.HandleFunc("GET /v1/sync/snapshot", server.requireBearer(server.snapshot))
-	mux.HandleFunc("PUT /v1/devices/{deviceId}/tabs", server.requireBearer(server.putTabs))
-	mux.HandleFunc("POST /v2/sync/push", server.requireBearer(server.pushDelta))
-	mux.HandleFunc("GET /v2/sync/pull", server.requireBearer(server.pullDeltas))
-	mux.HandleFunc("POST /v2/realtime/tickets", server.requireBearer(server.createRealtimeTicket))
-	mux.HandleFunc("GET /v2/realtime", server.realtime)
+	mux.HandleFunc("GET /v1/bootstrap", server.requireTransportSecurity(server.requireBasic(server.bootstrap)))
+	mux.HandleFunc("POST /v1/devices", server.requireTransportSecurity(server.requireBasic(server.enrollDevice)))
+	mux.HandleFunc("GET /v1/devices", server.requireTransportSecurity(server.requireBearer(server.listDevices)))
+	mux.HandleFunc("DELETE /v1/devices/{deviceId}", server.requireTransportSecurity(server.requireBasic(server.revokeDevice)))
+	mux.HandleFunc("POST /v1/sync/push", server.requireTransportSecurity(server.requireBearer(server.push)))
+	mux.HandleFunc("GET /v1/sync/pull", server.requireTransportSecurity(server.requireBearer(server.pull)))
+	mux.HandleFunc("POST /v1/sync/ack", server.requireTransportSecurity(server.requireBearer(server.ack)))
+	mux.HandleFunc("GET /v1/sync/snapshot", server.requireTransportSecurity(server.requireBearer(server.snapshot)))
+	mux.HandleFunc("PUT /v1/devices/{deviceId}/tabs", server.requireTransportSecurity(server.requireBearer(server.putTabs)))
+	mux.HandleFunc("POST /v2/sync/push", server.requireTransportSecurity(server.requireBearer(server.pushDelta)))
+	mux.HandleFunc("GET /v2/sync/pull", server.requireTransportSecurity(server.requireBearer(server.pullDeltas)))
+	mux.HandleFunc("POST /v2/realtime/tickets", server.requireTransportSecurity(server.requireBearer(server.createRealtimeTicket)))
+	mux.HandleFunc("GET /v2/realtime", server.requireTransportSecurity(server.realtime))
 	return server.requestMiddleware(mux)
 }
 
@@ -131,6 +131,46 @@ func (s *Server) requireBasic(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) requireTransportSecurity(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.isSecureOrAllowedHTTP(r) {
+			writeProblem(w, r, http.StatusUpgradeRequired, "https_required", "HTTPS is required for sync API endpoints")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) isSecureOrAllowedHTTP(r *http.Request) bool {
+	if s.cfg.AllowHTTP || r.TLS != nil {
+		return true
+	}
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
+	}
+	if s.cfg.ClientIPHeader != "" &&
+		(len(s.cfg.TrustedProxies) == 0 || s.isTrustedProxy(peer)) &&
+		forwardedProtoIsHTTPS(r.Header.Values("X-Forwarded-Proto")) {
+		return true
+	}
+	ip := net.ParseIP(strings.TrimSpace(peer))
+	return ip != nil && ip.IsLoopback()
+}
+
+func forwardedProtoIsHTTPS(values []string) bool {
+	if len(values) == 0 {
+		return false
+	}
+	parts := strings.Split(values[len(values)-1], ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if candidate := strings.TrimSpace(parts[i]); candidate != "" {
+			return strings.EqualFold(candidate, "https")
+		}
+	}
+	return false
+}
+
 func (s *Server) rateLimitPeer(r *http.Request) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
@@ -139,15 +179,44 @@ func (s *Server) rateLimitPeer(r *http.Request) string {
 	if s.cfg.ClientIPHeader == "" {
 		return peer
 	}
-	forwarded := r.Header.Get(s.cfg.ClientIPHeader)
-	if s.cfg.ClientIPHeader == "X-Forwarded-For" {
-		parts := strings.Split(forwarded, ",")
-		forwarded = strings.TrimSpace(parts[len(parts)-1])
+	if len(s.cfg.TrustedProxies) > 0 && !s.isTrustedProxy(peer) {
+		return peer
 	}
-	if parsed := net.ParseIP(strings.TrimSpace(forwarded)); parsed != nil {
+	values := r.Header.Values(s.cfg.ClientIPHeader)
+	if len(values) == 0 {
+		return peer
+	}
+	var candidate string
+	if strings.EqualFold(s.cfg.ClientIPHeader, "X-Forwarded-For") {
+		joined := strings.Join(values, ",")
+		parts := strings.Split(joined, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			trimmed := strings.TrimSpace(parts[i])
+			if trimmed != "" {
+				candidate = trimmed
+				break
+			}
+		}
+	} else {
+		candidate = strings.TrimSpace(values[len(values)-1])
+	}
+	if parsed := net.ParseIP(candidate); parsed != nil {
 		return parsed.String()
 	}
 	return peer
+}
+
+func (s *Server) isTrustedProxy(peer string) bool {
+	peerIP := net.ParseIP(strings.TrimSpace(peer))
+	if peerIP == nil {
+		return false
+	}
+	for _, trusted := range s.cfg.TrustedProxies {
+		if trusted.Equal(peerIP) {
+			return true
+		}
+	}
+	return false
 }
 
 type deviceHandler func(http.ResponseWriter, *http.Request, store.AuthContext)
@@ -169,6 +238,7 @@ func (s *Server) requireBearer(next deviceHandler) http.HandlerFunc {
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 			return
 		}
+		_ = s.store.TouchDeviceLastSeen(r.Context(), token.DeviceID)
 		next(w, r, store.AuthContext{AccountID: token.AccountID, WorkspaceID: token.WorkspaceID, DeviceID: token.DeviceID})
 	}
 }
@@ -366,8 +436,8 @@ type deviceResponse struct {
 	LastSeenAt         string             `json:"lastSeenAt"`
 }
 
-func (s *Server) listDevices(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
-	values, err := s.store.ListDevices(r.Context())
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	values, err := s.store.ListDevicesForWorkspace(r.Context(), authenticated.WorkspaceID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -408,7 +478,12 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	err := s.store.RevokeDevice(r.Context(), deviceID)
+	defaultAuth, err := s.store.DefaultAuthContext(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	err = s.store.RevokeDeviceForWorkspace(r.Context(), defaultAuth.WorkspaceID, deviceID)
 	if errors.Is(err, store.ErrDeviceNotFound) {
 		writeProblem(w, r, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -493,7 +568,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, authenticated stor
 	writeJSON(w, http.StatusOK, map[string]any{"cursor": cursor, "revisions": revisions})
 }
 
-func (s *Server) pull(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
+func (s *Server) pull(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
 	epoch, after, err := parseCursor(r.URL.Query().Get("after"))
 	if err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_cursor", err.Error())
@@ -508,7 +583,7 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request, _ store.AuthContex
 		}
 		limit = value
 	}
-	result, err := s.store.Pull(r.Context(), epoch, after, limit)
+	result, err := s.store.PullForWorkspace(r.Context(), authenticated.WorkspaceID, epoch, after, limit)
 	if errors.Is(err, store.ErrResponseTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "response_too_large", "stored change exceeds the v1 response limit")
 		return
@@ -558,8 +633,8 @@ func (s *Server) ack(w http.ResponseWriter, r *http.Request, authenticated store
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, _ store.AuthContext) {
-	value, err := s.store.Snapshot(r.Context())
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	value, err := s.store.SnapshotForWorkspace(r.Context(), authenticated.WorkspaceID)
 	if errors.Is(err, store.ErrSnapshotTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "snapshot_too_large", "snapshot exceeds the v1 response limit; use paginated pull")
 		return

@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.permissions
 
 import java.net.IDN
 import java.net.URI
+import java.util.Locale
 
 enum class SitePermission {
     Camera,
@@ -97,7 +98,7 @@ object PermissionOrigin {
         val candidate = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
         if (candidate.any { it.code <= 0x20 || it.code == 0x7f }) return null
         val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (!uri.isAbsolute || uri.isOpaque || uri.rawUserInfo != null) return null
         val host = uri.host
@@ -107,7 +108,7 @@ object PermissionOrigin {
             ?.takeIf(String::isNotBlank)
             ?: return null
         val asciiHost = runCatching {
-            if (':' in host) host.lowercase() else IDN.toASCII(host).lowercase()
+            if (':' in host) host.lowercase(Locale.ROOT) else IDN.toASCII(host).lowercase(Locale.ROOT)
         }.getOrNull()
             ?.takeIf(String::isNotBlank)
             ?: return null
@@ -132,7 +133,7 @@ object PermissionOrigin {
         val host = uri.host
             ?.removePrefix("[")
             ?.removeSuffix("]")
-            ?.lowercase()
+            ?.lowercase(Locale.ROOT)
             ?: return false
         return host == "localhost" || host == "127.0.0.1" || host == "::1"
     }
@@ -160,8 +161,9 @@ object PermissionRequestRules {
             state.profileId == identity.profileId &&
             state.navigationGeneration == identity.navigationGeneration &&
             state.isPrivate == identity.isPrivate &&
+            state.topLevelOrigin == identity.origin &&
             PermissionOrigin.isPotentiallyTrustworthy(identity.origin) &&
-            state.topLevelOrigin?.let(PermissionOrigin::isPotentiallyTrustworthy) == true
+            state.topLevelOrigin.let(PermissionOrigin::isPotentiallyTrustworthy)
 
     fun decisions(
         permissions: Set<SitePermission>,

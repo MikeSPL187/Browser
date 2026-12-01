@@ -162,9 +162,9 @@ def restart_emulator(step):
         subprocess.run(["pkill", "-9", "-f", "qemu-system"], check=False)
         time.sleep(2)
     step("starting the emulator again")
-    log = open(os.environ.get(EMULATOR_LOG, os.devnull), "a")
-    subprocess.Popen(["bash", "-c", command], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
+    with open(os.environ.get(EMULATOR_LOG, os.devnull), "a") as log:
+        subprocess.Popen(["bash", "-c", command], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
 
 
 def recover(reason="", timeout=240):

@@ -44,6 +44,7 @@ internal class LocalTransferOffer(
                 request == null -> 400
                 request.path != path -> 404
                 request.method != "POST" -> 405
+                outcome == Outcome.TooManyAttempts -> 429
                 else -> 403
             }
             return Reply(status, "", outcome)

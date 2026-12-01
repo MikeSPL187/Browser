@@ -81,6 +81,7 @@ class WebDavSyncPlan internal constructor(
     internal val cache: Map<String, WebDavCachedDevice>,
     internal val ownEtag: String?,
     internal val sequence: Long,
+    internal val ownExists: Boolean = ownEtag != null,
 )
 
 sealed interface WebDavPullOutcome {
@@ -164,9 +165,14 @@ class WebDavSyncEngine(
             .associateBy { it.name.removeSuffix(WebDavSyncFormat.DEVICE_FILE_SUFFIX) }
             .filterKeys(WebDavSyncFormat::isDeviceId)
         var sequence = memory.sequence
-        val ownEtag = listed[account.deviceId]?.etag
-        if (ownEtag != null && ownEtag != memory.ownEtag) {
-            fetch(account, auth, account.deviceId)?.let { sequence = maxOf(sequence, it.second.sequence) }
+        val ownResource = listed[account.deviceId]
+        val ownExists = ownResource != null
+        var ownEtag = ownResource?.etag
+        if (ownExists && (ownEtag == null || ownEtag != memory.ownEtag)) {
+            fetch(account, auth, account.deviceId)?.let { (fetchedEtag, fetchedRecord) ->
+                sequence = maxOf(sequence, fetchedRecord.sequence)
+                if (isStrongEtag(fetchedEtag)) ownEtag = fetchedEtag
+            }
         }
         val cache = LinkedHashMap<String, WebDavCachedDevice>()
         var budget = MAX_FETCH_BYTES
@@ -196,6 +202,7 @@ class WebDavSyncEngine(
                 cache = cache,
                 ownEtag = ownEtag,
                 sequence = sequence,
+                ownExists = ownExists,
             ),
         )
     }
@@ -219,7 +226,11 @@ class WebDavSyncEngine(
         )
         return try {
             val body = WebDavSyncFormat.sealRecord(record, account.header, account.key, crypto).encodeToByteArray()
-            val condition = plan.ownEtag?.let { mapOf("If-Match" to it) } ?: mapOf("If-None-Match" to "*")
+            val condition = when {
+                isStrongEtag(plan.ownEtag) -> mapOf("If-Match" to requireNotNull(plan.ownEtag))
+                !plan.ownExists -> mapOf("If-None-Match" to "*")
+                else -> emptyMap()
+            }
             val response = send(
                 "PUT",
                 WebDavSyncAddressRules.device(account.root, account.deviceId),
@@ -253,6 +264,9 @@ class WebDavSyncEngine(
         }
         true
     }.getOrDefault(false)
+
+    private fun isStrongEtag(etag: String?): Boolean =
+        etag != null && etag.isNotBlank() && !etag.trim().startsWith("W/", ignoreCase = true)
 
     private fun findRoot(address: String, login: String, appPassword: String): Pair<String, String> {
         val checked = when (val check = WebDavSyncAddressRules.check(address)) {

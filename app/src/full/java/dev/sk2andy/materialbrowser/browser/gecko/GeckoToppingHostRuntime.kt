@@ -4,7 +4,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.UiThread
+import dev.sk2andy.materialbrowser.browser.DEFAULT_PROFILE_ID
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineContentKind
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptBridgeContract
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptBridgeRequest
@@ -14,7 +16,6 @@ import dev.sk2andy.materialbrowser.browser.userscript.UserScriptOpenTabRequest
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptRules
 import dev.sk2andy.materialbrowser.data.UserScriptValueStore
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
-import java.net.URI
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +36,8 @@ internal class GeckoViewToppingHostRuntime(
     private var plan = GeckoToppingPlan(emptyList(), emptyMap())
     private var revision = 0L
     private var hostInstalled = false
+    private var hasEverBeenReady = false
+    private var pendingPublish = false
     private var extension: WebExtension? = null
     private var port: WebExtension.Port? = null
     private var scriptsById: Map<String, UserScript> = emptyMap()
@@ -61,7 +64,7 @@ internal class GeckoViewToppingHostRuntime(
     @UiThread
     override fun reconcile(scripts: List<UserScript>) {
         scriptsById = scripts.associateBy(UserScript::id)
-        plan = CandyToppingHostCompiler.compile(scripts, valueStore::snapshot)
+        plan = CandyToppingHostCompiler.compile(scripts)
         val retainedIds = plan.registrations.mapTo(mutableSetOf(), GeckoToppingRegistration::scriptId)
         val affectedTabs = menuCommands.keys.mapNotNull { key ->
             sessionBindings[key.document.bindingToken]?.candyTabId
@@ -69,6 +72,12 @@ internal class GeckoViewToppingHostRuntime(
         menuCommands.keys.removeAll { key -> key.scriptId !in retainedIds }
         affectedTabs.forEach(::publishCommands)
         revision += 1
+        if (port == null && hostInstalled && hasEverBeenReady) {
+            // Event page is currently suspended/reconnecting; defer publish until onConnect
+            // instead of arming a fatal initialization timeout while disconnected.
+            pendingPublish = true
+            return
+        }
         if (!gate.beginRevision()) return
         mainHandler.removeCallbacks(timeout)
         mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
@@ -110,6 +119,7 @@ internal class GeckoViewToppingHostRuntime(
 
     override fun clearValues(scriptId: String) {
         valueStore.clear(scriptId)
+        publishValuesUpdated(scriptId = scriptId, storageScope = null, encodedSnapshot = "{}")
     }
 
     @UiThread
@@ -118,13 +128,30 @@ internal class GeckoViewToppingHostRuntime(
         tabId: String,
         isPrivate: Boolean,
         contentKind: BrowserEngineContentKind,
+        profileId: String,
+        isolationEnabled: Boolean,
     ): GeckoToppingSessionBinding {
         val token = UUID.randomUUID().toString()
-        val binding = SessionBinding(token, session, tabId, isPrivate, contentKind)
+        val storageScope = UserScriptValueStore.storageScope(profileId, isolationEnabled)
+        val binding = SessionBinding(token, session, tabId, isPrivate, contentKind, storageScope)
         sessionBindings[token] = binding
         extension?.let { installed -> attachSessionDelegate(installed, binding) }
         return GeckoToppingSessionBinding {
             if (sessionBindings.remove(token) !== binding) return@GeckoToppingSessionBinding
+            extension?.let { installed ->
+                runCatching {
+                    session.webExtensionController.setMessageDelegate(
+                        installed,
+                        null,
+                        CandyToppingHostContract.NATIVE_APP,
+                    )
+                }
+            }
+            if (binding.isPrivate && sessionBindings.values.none { other ->
+                other.isPrivate && other.storageScope == binding.storageScope
+            }) {
+                valueStore.clearPrivateScope(binding.storageScope)
+            }
             val affected = menuCommands.keys.removeAll { key -> key.document.bindingToken == token }
             rateWindows.keys.removeAll { key -> key.first == token }
             openTabRateWindows.keys.removeAll { key -> key.first == token }
@@ -224,6 +251,8 @@ internal class GeckoViewToppingHostRuntime(
         when (value.optString("type")) {
             "ready" -> {
                 mainHandler.removeCallbacks(timeout)
+                hasEverBeenReady = true
+                pendingPublish = false
                 gate.complete(GeckoToppingHostState.Ready)
             }
             "failed" -> fail(
@@ -294,16 +323,44 @@ internal class GeckoViewToppingHostRuntime(
                 scriptId = script.id,
                 key = request.key,
                 encodedValue = request.encodedValue,
+                scope = binding.storageScope,
+                isPrivate = binding.isPrivate,
             )
-            valueResponse(request.requestId, script.id, succeeded).also {
-                if (succeeded) reconcile(scriptsById.values.toList())
+            valueResponse(
+                requestId = request.requestId,
+                scriptId = script.id,
+                binding = binding,
+                succeeded = succeeded,
+            ).also { response ->
+                if (succeeded) {
+                    publishValuesUpdated(
+                        scriptId = script.id,
+                        storageScope = binding.storageScope,
+                        encodedSnapshot = response.optString("snapshot", "{}"),
+                    )
+                }
             }
         }
         is UserScriptBridgeRequest.DeleteValue -> {
-            val succeeded = UserScriptGrant.DeleteValue in script.grants &&
-                valueStore.delete(script.id, request.key)
-            valueResponse(request.requestId, script.id, succeeded).also {
-                if (succeeded) reconcile(scriptsById.values.toList())
+            val succeeded = UserScriptGrant.DeleteValue in script.grants && valueStore.delete(
+                scriptId = script.id,
+                key = request.key,
+                scope = binding.storageScope,
+                isPrivate = binding.isPrivate,
+            )
+            valueResponse(
+                requestId = request.requestId,
+                scriptId = script.id,
+                binding = binding,
+                succeeded = succeeded,
+            ).also { response ->
+                if (succeeded) {
+                    publishValuesUpdated(
+                        scriptId = script.id,
+                        storageScope = binding.storageScope,
+                        encodedSnapshot = response.optString("snapshot", "{}"),
+                    )
+                }
             }
         }
         is UserScriptBridgeRequest.RegisterMenu -> {
@@ -370,13 +427,47 @@ internal class GeckoViewToppingHostRuntime(
         else -> JSONObject().put("ok", false)
     }
 
-    private fun valueResponse(requestId: Long, scriptId: String, succeeded: Boolean): JSONObject =
+    private fun valueResponse(
+        requestId: Long,
+        scriptId: String,
+        binding: SessionBinding,
+        succeeded: Boolean,
+    ): JSONObject =
         JSONObject()
             .put("id", requestId)
             .put("ok", succeeded)
             .apply {
-                if (succeeded) put("snapshot", valueStore.encodedSnapshot(scriptId))
+                if (succeeded) {
+                    put(
+                        "snapshot",
+                        valueStore.encodedSnapshot(
+                            scriptId = scriptId,
+                            scope = binding.storageScope,
+                            isPrivate = binding.isPrivate,
+                        ),
+                    )
+                }
             }
+
+    private fun publishValuesUpdated(
+        scriptId: String,
+        storageScope: String?,
+        encodedSnapshot: String,
+    ) {
+        val activePort = port ?: return
+        runCatching {
+            activePort.postMessage(
+                JSONObject()
+                    .put("type", "values-updated")
+                    .put("protocolVersion", CandyToppingHostContract.PROTOCOL_VERSION)
+                    .put("scriptId", scriptId)
+                    .put("values", encodedSnapshot)
+                    .apply {
+                        if (storageScope != null) put("storageScope", storageScope)
+                    },
+            )
+        }
+    }
 
     private fun publishCommands(tabId: String) {
         val commands = menuCommands.mapNotNull { (key, caption) ->
@@ -444,10 +535,25 @@ internal class GeckoViewToppingHostRuntime(
                     }
 
                     override fun onDisconnect(sourcePort: WebExtension.Port) {
-                        if (port === sourcePort) port = null
+                        if (port === sourcePort) {
+                            port = null
+                            if (hasEverBeenReady && gate.state == GeckoToppingHostState.Initializing) {
+                                mainHandler.removeCallbacks(timeout)
+                                pendingPublish = true
+                                gate.complete(GeckoToppingHostState.Ready)
+                            }
+                        }
                     }
                 },
             )
+            if (hostInstalled && gate.state == GeckoToppingHostState.Unavailable) {
+                revision += 1
+                if (gate.resetForReconnect()) {
+                    mainHandler.removeCallbacks(timeout)
+                    mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
+                }
+            }
+            pendingPublish = false
             publishPlanIfReady()
         }
     }
@@ -490,6 +596,15 @@ internal class GeckoViewToppingHostRuntime(
                         if (allowed) {
                             put("bindingToken", binding.token)
                             put("candyTabId", binding.candyTabId)
+                            put("storageScope", binding.storageScope)
+                            put(
+                                "values",
+                                valueStore.encodedSnapshot(
+                                    scriptId = scriptId,
+                                    scope = binding.storageScope,
+                                    isPrivate = binding.isPrivate,
+                                ),
+                            )
                         }
                     }
                     .toString(),
@@ -516,6 +631,7 @@ private data class SessionBinding(
     val candyTabId: String,
     val isPrivate: Boolean,
     val contentKind: BrowserEngineContentKind,
+    val storageScope: String = UserScriptValueStore.DEFAULT_SCOPE,
 ) {
     val allowsToppings: Boolean
         get() = GeckoToppingSessionRules.allows(isPrivate, contentKind)
@@ -557,19 +673,12 @@ internal object GeckoToppingDocumentRules {
         }
     }
 
-    private fun sameOrigin(first: String, second: String): Boolean = runCatching {
-        val firstUri = URI(first)
-        val secondUri = URI(second)
-        firstUri.scheme.equals(secondUri.scheme, ignoreCase = true) &&
-            firstUri.host.equals(secondUri.host, ignoreCase = true) &&
-            effectivePort(firstUri) == effectivePort(secondUri)
-    }.getOrDefault(false)
-
-    private fun effectivePort(uri: URI): Int = when {
-        uri.port >= 0 -> uri.port
-        uri.scheme.equals("http", ignoreCase = true) -> 80
-        uri.scheme.equals("https", ignoreCase = true) -> 443
-        else -> -1
+    private fun sameOrigin(first: String, second: String): Boolean {
+        val firstParts = BrowserUriPolicy.parseHttpParts(first) ?: return false
+        val secondParts = BrowserUriPolicy.parseHttpParts(second) ?: return false
+        return firstParts.scheme == secondParts.scheme &&
+            firstParts.asciiHost == secondParts.asciiHost &&
+            firstParts.effectivePort == secondParts.effectivePort
     }
 }
 

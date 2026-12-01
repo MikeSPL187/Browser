@@ -13,13 +13,13 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["content_top_inset_bridge.js", "text_input_occlusion.js", "content_top_inset.js", "content_site_color.js", "reader_probe.js", "hide_distractions.js"],
+      "js": ["content_top_inset_bridge.js", "text_input_occlusion.js", "content_site_color.js", "reader_probe.js", "hide_distractions.js", "login_field_focus.js"],
       "run_at": "document_start",
       "all_frames": false
     },
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["privacy_signals.js", "animation_policy.js", "dom_probe.js", "login_field_focus.js", "content.js", "tap_highlight.js"],
+      "js": ["privacy_signals.js", "animation_policy.js", "content.js", "tap_highlight.js"],
       "run_at": "document_start",
       "all_frames": true
     }
@@ -28,6 +28,7 @@
     "geckoViewAddons",
     "nativeMessaging",
     "privacy",
+    "webNavigation",
     "webRequest",
     "webRequestBlocking",
     "<all_urls>"

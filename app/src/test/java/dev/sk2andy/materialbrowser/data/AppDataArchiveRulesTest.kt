@@ -64,6 +64,8 @@ class AppDataArchiveRulesTest {
             AppDataArchiveRules.shouldExportRelativePath("no_backup/tab_webview_states/tab.bin"),
         )
         assertFalse(AppDataArchiveRules.shouldExportRelativePath("files/mozilla/profile"))
+        assertFalse(AppDataArchiveRules.shouldExportRelativePath("cache/entry"))
+        assertFalse(AppDataArchiveRules.shouldExportRelativePath("app_webview_p1/Cookies"))
     }
 
     @Test

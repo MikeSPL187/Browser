@@ -90,7 +90,9 @@ jobs:
             scripts/ci/test_startup_timeline.py scripts/ci/test_symbolicate.py \
             scripts/ci/test_release_smoke.py scripts/ci/test_page_probe.py \
             scripts/ci/test_apk_size_gate.py scripts/ci/test_perf_gate.py \
-            scripts/ci/test_memory_budget.py scripts/ci/test_record_ui_video.py; do
+            scripts/ci/test_memory_budget.py scripts/ci/test_record_ui_video.py \
+            scripts/ci/test_audit_register.py scripts/ci/test_instrumented_summary.py \
+            scripts/ci/test_run_instrumented_shard.py; do
             echo "::group::${test}"
             python3 "$test"
             echo "::endgroup::"
@@ -116,7 +118,7 @@ jobs:
           exit "$status"
 
       - name: Dependency policy
-        run: ./gradlew --no-daemon --stacktrace verifyNoPlayServicesDependencies
+        run: ./gradlew --no-daemon --stacktrace verifyNoPlayServicesDependencies verifySystemWebViewReleaseDependencies
 
       # Both flavors compile the large app module; with the default 3 GB heap and a worker per core
       # the Kotlin compiler ran out of memory (GC overhead limit, 17.10). Same budget as the previews.
@@ -129,17 +131,20 @@ jobs:
           :shared:testDebugUnitTest
 
       - name: Android lint
-        run: ./gradlew --no-daemon --stacktrace lintFullDebug
+        run: ./gradlew --no-daemon --stacktrace lintFullDebug lintSystemwebviewDebug
 
       # Gradle prints only the first lint error. List all of them so the job log alone is enough
       # to fix a red build (report artifacts are hard to open from a phone).
       - name: Show lint errors
         if: ${{ failure() }}
         run: |
-          report=app/build/intermediates/lint_intermediate_text_report/fullDebug/lintReportFullDebug/lint-results-fullDebug.txt
-          if [[ -f "$report" ]]; then
-            grep -E -A2 ': Error: ' "$report" || true
-          fi
+          for report in \
+            app/build/intermediates/lint_intermediate_text_report/fullDebug/lintReportFullDebug/lint-results-fullDebug.txt \
+            app/build/intermediates/lint_intermediate_text_report/systemwebviewDebug/lintReportSystemwebviewDebug/lint-results-systemwebviewDebug.txt; do
+            if [[ -f "$report" ]]; then
+              grep -E -A2 ': Error: ' "$report" || true
+            fi
+          done
 
       - name: Upload test and lint reports
         if: ${{ !cancelled() }}
@@ -210,6 +215,24 @@ jobs:
           -Pvola.compressNativeLibs=true
           assembleFullLocalRelease
           assembleSystemwebviewLocalRelease
+
+      - name: Verify preview APKs
+        env:
+          VOLA_REQUIRE_APK: "1"
+          VOLA_SYSTEM_WEBVIEW_REQUIRE_MULTI_ABI: "1"
+          VOLA_STANDARD_APK: app/build/outputs/apk/full/localRelease/app-full-localRelease.apk
+          VOLA_SYSTEM_WEBVIEW_APK: app/build/outputs/apk/systemwebview/localRelease/app-systemwebview-localRelease.apk
+          VOLA_STANDARD_APPLICATION_ID: io.github.mikespl187.vola.preview
+          VOLA_SYSTEM_WEBVIEW_APPLICATION_ID: io.github.mikespl187.vola.systemwebview.preview
+          VOLA_STANDARD_APP_LABEL: Vola Preview
+          VOLA_SYSTEM_WEBVIEW_APP_LABEL: Vola Preview
+          VOLA_STANDARD_LAUNCHER_FOREGROUND: drawable/ic_launcher_foreground_local
+          VOLA_SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND: drawable/ic_launcher_foreground_local
+          VOLA_STANDARD_LAUNCHER_MONOCHROME: drawable/ic_launcher_monochrome_local
+          VOLA_SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME: drawable/ic_launcher_monochrome_local
+        run: |
+          python3 scripts/test_systemwebview_apk.py
+          python3 scripts/test_network_security_apks.py
 
       - name: Collect APKs
         run: |
@@ -457,6 +480,20 @@ jobs:
             "$zipalign" -c -P 16 4 "$apk"
             (cd dist && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256")
           done
+
+          VOLA_REQUIRE_APK=1 \
+          VOLA_SYSTEM_WEBVIEW_REQUIRE_MULTI_ABI=1 \
+          VOLA_STANDARD_APK="$gecko_apk" \
+          VOLA_SYSTEM_WEBVIEW_APK="$webview_apk" \
+          VOLA_STANDARD_APPLICATION_ID="io.github.mikespl187.vola" \
+          VOLA_SYSTEM_WEBVIEW_APPLICATION_ID="io.github.mikespl187.vola.systemwebview" \
+          VOLA_STANDARD_APP_LABEL="Vola" \
+          VOLA_SYSTEM_WEBVIEW_APP_LABEL="Vola WebView" \
+          VOLA_STANDARD_LAUNCHER_FOREGROUND="drawable/ic_launcher_foreground" \
+          VOLA_SYSTEM_WEBVIEW_LAUNCHER_FOREGROUND="drawable/ic_launcher_foreground" \
+          VOLA_STANDARD_LAUNCHER_MONOCHROME="drawable/ic_launcher_monochrome" \
+          VOLA_SYSTEM_WEBVIEW_LAUNCHER_MONOCHROME="drawable/ic_launcher_monochrome" \
+          bash -c 'python3 scripts/test_systemwebview_apk.py && python3 scripts/test_network_security_apks.py'
 
       - name: Publish GitHub release
         env:

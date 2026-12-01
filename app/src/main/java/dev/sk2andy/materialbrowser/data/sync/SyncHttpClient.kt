@@ -45,9 +45,12 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-class SyncHttpClient(endpoint: String) : SyncTransport {
-    private val endpoint = URI(requireNotNull(SyncEndpointRules.normalize(endpoint, allowRemoteHttp = true)))
-    private val requiresRemoteHttpApproval = SyncEndpointRules.requiresRemoteHttpApproval(endpoint.toString())
+class SyncHttpClient(
+    endpoint: String,
+    allowRemoteHttp: Boolean = false,
+) : SyncTransport {
+    private val endpoint = URI(requireNotNull(SyncEndpointRules.normalize(endpoint, allowRemoteHttp = allowRemoteHttp)))
+    private val requiresRemoteHttpApproval = SyncEndpointRules.requiresRemoteHttpApproval(this.endpoint.toString())
     private var remoteHttpApproved = !requiresRemoteHttpApproval
     private var tabMutationsV2 = false
     private var realtime = false
@@ -217,6 +220,9 @@ class SyncHttpClient(endpoint: String) : SyncTransport {
         onEvent: (SyncRealtimeEvent) -> Unit,
         onClosed: (Throwable?) -> Unit,
     ): AutoCloseable {
+        require(remoteHttpApproved) {
+            "Remote HTTP must be approved by Candy Sync discovery before realtime connects"
+        }
         val realtimeHttp = endpoint.resolve(
             "v2/realtime?ticket=${java.net.URLEncoder.encode(ticket.ticket, "UTF-8")}",
         )
@@ -370,14 +376,16 @@ class SyncHttpClient(endpoint: String) : SyncTransport {
         .decode(java.nio.ByteBuffer.wrap(this))
         .toString()
 
-    private companion object {
-        const val TIMEOUT_MILLIS = 10_000
-        const val MAX_REQUEST_BYTES = 1_048_576
-        const val MAX_RESPONSE_BYTES = 1_048_576
-        const val MAX_ERROR_BYTES = 16_384
-        val IDENTIFIER = Regex("[A-Za-z0-9_-]+")
-        val webSocketClient = OkHttpClient.Builder()
+    internal companion object {
+        private const val TIMEOUT_MILLIS = 10_000
+        private const val MAX_REQUEST_BYTES = 1_048_576
+        private const val MAX_RESPONSE_BYTES = 1_048_576
+        private const val MAX_ERROR_BYTES = 16_384
+        private val IDENTIFIER = Regex("[A-Za-z0-9_-]+")
+        internal val webSocketClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
             .build()
     }

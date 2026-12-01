@@ -68,6 +68,8 @@ internal fun BrowserSettingsOverlay(
     /** Closes Settings and opens the tab overview, or Favorites (the sync done page, V26). */
     onOpenTabOverview: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
+    snoozedTabCount: Int = 0,
+    onOpenSnoozedTabs: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // Resolved in composition so callbacks show them in the current language.
@@ -175,6 +177,7 @@ internal fun BrowserSettingsOverlay(
                 httpsOnlyMode = controller.httpsOnlyMode,
                 inactiveTabLifetime = controller.inactiveTabLifetime,
                 archiveInactiveTabs = controller.inactiveTabArchive.enabled,
+                snoozedTabCount = snoozedTabCount,
                 residentTabLimit = controller.residentTabLimit,
                 searchEngine = controller.searchEngine,
                 pageTranslationProvider = controller.pageTranslationProvider,
@@ -257,6 +260,7 @@ internal fun BrowserSettingsOverlay(
                 onHttpsOnlyModeChanged = controller::updateHttpsOnlyMode,
                 onInactiveTabLifetimeChanged = controller::updateInactiveTabLifetime,
                 onArchiveInactiveTabsChanged = controller.inactiveTabArchive::updateEnabled,
+                onOpenSnoozedTabs = onOpenSnoozedTabs,
                 onResidentTabLimitChanged = controller::updateResidentTabLimit,
                 onSearchEngineChanged = controller::updateSearchEngine,
                 onPageTranslationProviderChanged = controller::updatePageTranslationProvider,

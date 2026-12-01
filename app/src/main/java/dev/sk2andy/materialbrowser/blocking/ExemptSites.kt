@@ -1,11 +1,12 @@
 package dev.sk2andy.materialbrowser.blocking
 
-import java.net.URI
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import java.util.Locale
 
 /**
- * The bank, payment and government sites Vola's own Gecko blocker leaves alone
- * (`financial_sites.txt`, read by the extension as well): one domain per line, covering its
- * subdomains.
+ * The bank, payment and government sites Vola's own blocker leaves alone
+ * (`financial_sites.txt`, read by the extension and System WebView as well): one domain per line,
+ * covering its subdomains.
  */
 internal class ExemptSites private constructor(private val sites: Set<String>) {
     fun containsHost(host: String?): Boolean {
@@ -19,8 +20,8 @@ internal class ExemptSites private constructor(private val sites: Set<String>) {
     }
 
     fun containsUrl(url: String?): Boolean {
-        val uri = runCatching { URI(url ?: return false) }.getOrNull() ?: return false
-        return uri.scheme?.lowercase() in setOf("http", "https") && containsHost(uri.host)
+        val parts = BrowserUriPolicy.parseHttpParts(url ?: return false) ?: return false
+        return containsHost(parts.asciiHost)
     }
 
     companion object {
@@ -28,7 +29,7 @@ internal class ExemptSites private constructor(private val sites: Set<String>) {
 
         fun parse(text: String): ExemptSites = ExemptSites(
             text.lineSequence()
-                .map { line -> line.trim().lowercase() }
+                .map { line -> line.trim().lowercase(Locale.ROOT) }
                 .filter { line -> line.isNotEmpty() && !line.startsWith("#") }
                 .toSet(),
         )

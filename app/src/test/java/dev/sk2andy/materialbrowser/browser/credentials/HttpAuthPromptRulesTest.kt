@@ -92,6 +92,33 @@ class HttpAuthPromptRulesTest {
     }
 
     @Test
+    fun `supports idn and urls with special query characters while protecting homoglyphs`() {
+        val safeIdn = HttpAuthPromptRules.challengeDetails(
+            host = "пример.рф",
+            realm = "Вход",
+            pageUrl = "https://пример.рф/auth?a=[1]|2",
+        )
+        assertEquals("пример.рф", safeIdn?.host)
+        assertTrue(safeIdn?.isPageSecure == true)
+
+        val homoglyph = HttpAuthPromptRules.challengeDetails(
+            host = "аррӏе.com",
+            realm = "Login",
+            pageUrl = "https://аррӏе.com/auth?a=[1]|2",
+        )
+        assertTrue(homoglyph?.host?.startsWith("xn--") == true)
+        assertTrue(homoglyph?.isPageSecure == true)
+
+        val proxy = HttpAuthPromptRules.proxyChallengeDetails(
+            host = "аррӏе.com",
+            realm = "Proxy",
+            proxyUrl = "https://аррӏе.com:8443/?a=[1]",
+        )
+        assertTrue(proxy?.host?.startsWith("xn--") == true)
+        assertTrue(proxy?.isPageSecure == true)
+    }
+
+    @Test
     fun `proxy challenge is sanitized independently from page origin`() {
         val details = HttpAuthPromptRules.proxyChallengeDetails(
             host = " proxy.example.com ",

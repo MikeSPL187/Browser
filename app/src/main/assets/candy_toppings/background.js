@@ -3,14 +3,46 @@
 const NATIVE_APP = "dev.sk2andy.materialbrowser.toppings";
 const USER_SCRIPT_PORT = "candy-topping-user-script";
 const PROTOCOL_VERSION = 3;
+const RECONNECT_INITIAL_DELAY_MS = 250;
+const RECONNECT_MAX_DELAY_MS = 4000;
+const RECONCILE_WAIT_TIMEOUT_MS = 5000;
 let reconciliationQueue = Promise.resolve();
 let listenersInstalled = false;
 let nativePort = null;
 let bridgeSequence = 0;
+let hasReconciled = false;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+const reconciliationWaiters = [];
 const pendingBridgeRequests = new Map();
 const scriptWorlds = new Map();
 const documentAuthorizations = new Map();
 const userScriptPorts = new Map();
+
+function markReconciled() {
+  hasReconciled = true;
+  while (reconciliationWaiters.length > 0) {
+    const waiter = reconciliationWaiters.shift();
+    clearTimeout(waiter.timeout);
+    waiter.resolve(true);
+  }
+}
+
+function waitForReconciliation() {
+  if (hasReconciled) return Promise.resolve(true);
+  if (!nativePort) connect();
+  return new Promise((resolve) => {
+    const entry = {
+      resolve,
+      timeout: setTimeout(() => {
+        const index = reconciliationWaiters.indexOf(entry);
+        if (index >= 0) reconciliationWaiters.splice(index, 1);
+        resolve(false);
+      }, RECONCILE_WAIT_TIMEOUT_MS),
+    };
+    reconciliationWaiters.push(entry);
+  });
+}
 
 function documentKey(sender, scriptId) {
   if (!Number.isSafeInteger(sender?.tab?.id) || !Number.isSafeInteger(sender.frameId) ||
@@ -50,17 +82,20 @@ async function authorizeDocument(message, sender) {
   const authorization = {
     bindingToken: response.bindingToken,
     candyTabId: response.candyTabId,
+    storageScope: typeof response.storageScope === "string" ? response.storageScope : "default",
     geckoTabId: sender.tab.id,
     frameId: sender.frameId,
     documentId: sender.documentId,
     url: String(sender.url || ""),
     topUrl: String(sender.tab.url || ""),
   };
-  documentAuthorizations.set(key, authorization);
+  const values = typeof response.values === "string" ? response.values : undefined;
+  const record = { authorization, values };
+  documentAuthorizations.set(key, record);
   setTimeout(() => {
-    if (documentAuthorizations.get(key) === authorization) documentAuthorizations.delete(key);
+    if (documentAuthorizations.get(key) === record) documentAuthorizations.delete(key);
   }, 10000);
-  return authorization;
+  return record;
 }
 
 function notifyDocumentDisconnected(authorization, scriptId) {
@@ -73,11 +108,11 @@ function notifyDocumentDisconnected(authorization, scriptId) {
   });
 }
 
-function ensureListeners() {
-  if (listenersInstalled) return;
-  const connectEvent = browser.runtime.onUserScriptConnect;
-  const messageEvent = browser.runtime.onUserScriptMessage;
-  if (!connectEvent || !messageEvent) throw new Error("user-script messaging is unavailable");
+function tryInstallListeners() {
+  if (listenersInstalled) return true;
+  const connectEvent = browser.runtime?.onUserScriptConnect;
+  const messageEvent = browser.runtime?.onUserScriptMessage;
+  if (!connectEvent || !messageEvent) return false;
   connectEvent.addListener((port) => {
     if (port.name !== USER_SCRIPT_PORT) return;
     const scriptEntry = [...scriptWorlds.entries()].find(
@@ -89,7 +124,7 @@ function ensureListeners() {
     }
     const [scriptId] = scriptEntry;
     const authorizationKey = documentKey(port.sender, scriptId);
-    const authorization = authorizationKey && documentAuthorizations.get(authorizationKey);
+    const authorization = authorizationKey && documentAuthorizations.get(authorizationKey)?.authorization;
     if (!authorization) {
       port.disconnect();
       return;
@@ -113,16 +148,23 @@ function ensureListeners() {
   });
   messageEvent.addListener(async (message, sender) => {
     if (!message || message.protocolVersion !== PROTOCOL_VERSION) return undefined;
+    if (!hasReconciled) {
+      const ready = await waitForReconciliation();
+      if (!ready) return undefined;
+    }
     const expectedWorld = scriptWorlds.get(message.scriptId);
     if (!expectedWorld || sender.userScriptWorldId !== expectedWorld) return undefined;
     if (message.type === "private-check") {
-      let authorization;
+      let authorized;
       try {
-        authorization = await authorizeDocument(message, sender);
+        authorized = await authorizeDocument(message, sender);
       } catch (_) {
-        authorization = null;
+        authorized = null;
       }
-      return { allowed: authorization !== null };
+      return {
+        allowed: authorized !== null,
+        values: authorized?.values,
+      };
     }
     const key = documentKey(sender, message.scriptId);
     const portEntry = key && userScriptPorts.get(portKey(
@@ -143,6 +185,11 @@ function ensureListeners() {
     });
   });
   listenersInstalled = true;
+  return true;
+}
+
+function ensureListeners() {
+  if (!tryInstallListeners()) throw new Error("user-script messaging is unavailable");
 }
 
 function requestNative(message) {
@@ -187,6 +234,7 @@ async function reconcile(port, message) {
     if (removedIds.length > 0) await browser.userScripts.unregister({ ids: removedIds });
     if (updated.length > 0) await browser.userScripts.update(updated);
     if (added.length > 0) await browser.userScripts.register(added);
+    markReconciled();
     port.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION, revision: message.revision });
   } catch (error) {
     port.postMessage({
@@ -198,10 +246,35 @@ async function reconcile(port, message) {
   }
 }
 
+function scheduleReconnect() {
+  if (reconnectTimer !== null || nativePort !== null) return;
+  const delay = Math.min(
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_INITIAL_DELAY_MS * Math.pow(2, reconnectAttempt),
+  );
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delay);
+}
+
 function connect() {
-  const port = browser.runtime.connectNative(NATIVE_APP);
+  if (nativePort) return;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  let port;
+  try {
+    port = browser.runtime.connectNative(NATIVE_APP);
+  } catch (_) {
+    scheduleReconnect();
+    return;
+  }
   nativePort = port;
   port.onMessage.addListener((message) => {
+    reconnectAttempt = 0;
     if (message?.type === "reconcile") {
       reconciliationQueue = reconciliationQueue.then(() => reconcile(port, message));
     } else if (message?.type === "bridge-response" && Number.isSafeInteger(message.bridgeId)) {
@@ -210,6 +283,20 @@ function connect() {
       pendingBridgeRequests.delete(message.bridgeId);
       clearTimeout(pending.timeout);
       pending.resolve(message.response);
+    } else if (message?.type === "values-updated" && typeof message.scriptId === "string" &&
+        typeof message.values === "string") {
+      const targetScope = typeof message.storageScope === "string" && message.storageScope.length > 0
+        ? message.storageScope
+        : null;
+      for (const entry of userScriptPorts.values()) {
+        if (entry.scriptId !== message.scriptId) continue;
+        if (targetScope && entry.authorization.storageScope !== targetScope) continue;
+        entry.port.postMessage({
+          type: "values-updated",
+          scriptId: message.scriptId,
+          values: message.values,
+        });
+      }
     } else if (message?.type === "menu-invoke" && Number.isSafeInteger(message.geckoTabId) &&
         Number.isSafeInteger(message.frameId) && typeof message.documentId === "string" &&
         typeof message.scriptId === "string" && typeof message.commandId === "string") {
@@ -222,13 +309,21 @@ function connect() {
     }
   });
   port.onDisconnect.addListener(() => {
-    if (nativePort === port) nativePort = null;
+    if (nativePort === port) {
+      nativePort = null;
+      hasReconciled = false;
+    }
     for (const pending of pendingBridgeRequests.values()) {
       clearTimeout(pending.timeout);
       pending.reject(new Error("native bridge disconnected"));
     }
     pendingBridgeRequests.clear();
+    scheduleReconnect();
   });
 }
 
+tryInstallListeners();
+browser.permissions?.onAdded?.addListener(() => {
+  tryInstallListeners();
+});
 connect();

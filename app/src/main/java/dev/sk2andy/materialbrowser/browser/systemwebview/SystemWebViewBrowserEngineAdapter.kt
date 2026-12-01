@@ -47,6 +47,7 @@ import dev.sk2andy.materialbrowser.blocking.CandyDecisionAction
 import dev.sk2andy.materialbrowser.blocking.CandyMatcherSnapshot
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineCapabilities
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingScript
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptRequest
@@ -150,6 +151,7 @@ import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.Locale
 
 /** Android System WebView runtime. No Gecko type is instantiated by this adapter. */
 private data class SystemWebViewRequestPrivacyState(
@@ -161,7 +163,10 @@ internal class SystemWebViewBrowserEngineFactory(
     private val context: Context,
 ) : AndroidBrowserEngineFactory {
     override val kind = AndroidBrowserEngineKind.SystemWebView
-    override val capabilities = AndroidBrowserEngineCapabilities.SystemWebView
+    override val capabilities = AndroidBrowserEngineRules.capabilities(
+        kind = AndroidBrowserEngineKind.SystemWebView,
+        systemWebViewToppingsSupported = isToppingsSupported(),
+    )
     override val runtimeVersionName: String?
         get() = WebView.getCurrentWebViewPackage()?.versionName
 
@@ -331,6 +336,9 @@ internal class SystemWebViewBrowserEngineFactory(
         fun supportsMultiProfile(): Boolean =
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+        fun isToppingsSupported(): Boolean =
+            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
+
         private fun cleanupStalePrivateProfiles() {
             if (!supportsMultiProfile()) return
             deletePrivateProfiles()
@@ -384,6 +392,7 @@ private class SystemWebViewBrowserEngineSession(
 ) : AndroidBrowserEngineSessionPort {
     private val appContext = context.applicationContext
     private val profileId = profileId
+    private val isolationEnabled = isolationEnabled
     private val webView = SystemWebViewHost(context, ::onSafeAreaFallback)
     private val host = webView
     private val blobDownloadTransfer = SystemWebViewBlobDownloadTransfer(appContext, webView)
@@ -425,6 +434,7 @@ private class SystemWebViewBrowserEngineSession(
     private var privacySignalHeaderRefreshPending = false
     private var autoplayScriptHandler: ScriptHandler? = null
     private var webRtcScriptHandler: ScriptHandler? = null
+    private var proceduralCosmeticScriptHandler: ScriptHandler? = null
     private var topInsetScriptHandler: ScriptHandler? = null
     private var mediaScriptHandler: ScriptHandler? = null
     private var desktopViewportScriptHandler: ScriptHandler? = null
@@ -494,9 +504,7 @@ private class SystemWebViewBrowserEngineSession(
     override fun execute(command: BrowserEngineCommand) {
         if (closed) return
         when (command.type) {
-            BrowserEngineCommandType.Load -> loadUrlWithPrivacySignals(
-                requireNotNull(command.address),
-            )
+            BrowserEngineCommandType.Load -> loadDirectUrl(requireNotNull(command.address))
             BrowserEngineCommandType.ReplaceHistory -> {
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
@@ -513,7 +521,7 @@ private class SystemWebViewBrowserEngineSession(
                 if (BrowserUriPolicy.normalizeHttpUrl(historyUrlAtOffset(0)) == safeUrl) {
                     reloadWithPrivacySignals()
                 } else {
-                    loadUrlWithPrivacySignals(safeUrl)
+                    loadDirectUrl(safeUrl)
                 }
             }
             BrowserEngineCommandType.Back -> if (webView.canGoBack()) webView.goBack()
@@ -927,13 +935,15 @@ private class SystemWebViewBrowserEngineSession(
                 webView = webView,
                 scripts = scripts,
                 isPrivate = isPrivate || !allowsToppings,
+                profileId = profileId,
+                isolationEnabled = isolationEnabled,
             )
         }
     }
 
     fun setGlobalThirdPartyCookieBlocking(blocked: Boolean) {
         if (closed) return
-        CookieManager.getInstance().setAcceptThirdPartyCookies(
+        cookieManager()?.setAcceptThirdPartyCookies(
             webView,
             !blocked || privacyPolicy.allowThirdPartyCookiesForSite,
         )
@@ -984,6 +994,7 @@ private class SystemWebViewBrowserEngineSession(
         privacySignalScriptHandler?.remove()
         autoplayScriptHandler?.remove()
         webRtcScriptHandler?.remove()
+        proceduralCosmeticScriptHandler?.remove()
         topInsetScriptHandler?.remove()
         desktopViewportScriptHandler?.remove()
         removeMediaBridge()
@@ -1127,7 +1138,8 @@ private class SystemWebViewBrowserEngineSession(
                 lastMainFrameHttpResponse = null
                 return null
             }
-            val candyDecision = if (policy.blockAdsAndTrackers) {
+            val sitePaused = policy.isPausedFor(currentPageUrl ?: policy.pageHost)
+            val candyDecision = if (policy.blockAdsAndTrackers && !sitePaused) {
                 requestState.candyMatcher.decide(
                     requestUrl = url,
                     pageUrl = currentPageUrl,
@@ -1144,12 +1156,15 @@ private class SystemWebViewBrowserEngineSession(
                     isForMainFrame = false,
                     cookieBannerRemovalEnabled = policy.hideCookieConsent &&
                         !policy.cookieBannerRemovalDisabled,
-                    sitePaused = false,
+                    sitePaused = sitePaused,
                     requestHost = request.url.host,
-                ) || (
-                    policy.blockAdsAndTrackers &&
-                        contentBlocker.shouldBlock(url, currentPageUrl)
-                    )
+                ) || contentBlocker.shouldBlock(
+                    requestUrl = url,
+                    pageUrl = currentPageUrl,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
+                    strictBlocking = policy.strictBlocking,
+                )
             }
             if (!blocked) return null
             privacyEventSink.onEvent(
@@ -1368,7 +1383,14 @@ private class SystemWebViewBrowserEngineSession(
                 ): Boolean {
                     if (!popupHandled.compareAndSet(false, true)) return true
                     val targetUrl = request.url.toString()
-                    if (!contentBlocker.shouldBlockPopup(targetUrl, currentPageUrl)) {
+                    val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
+                    if (!contentBlocker.shouldBlockPopup(
+                            targetUrl = targetUrl,
+                            openerUrl = currentPageUrl,
+                            sitePaused = sitePaused,
+                            blockerEnabled = privacyPolicy.blockAdsAndTrackers,
+                        )
+                    ) {
                         if (SystemWebViewBlobDownloadRules.isPopupBlobDownload(
                                 blobUrl = targetUrl,
                                 pageUrl = webView.url.orEmpty(),
@@ -1403,12 +1425,27 @@ private class SystemWebViewBrowserEngineSession(
                     destroyPopup.run()
                     return true
                 }
+
+                override fun onRenderProcessGone(
+                    popupView: WebView,
+                    detail: RenderProcessGoneDetail,
+                ): Boolean {
+                    popupView.removeCallbacks(destroyPopup)
+                    destroyPopup.run()
+                    return true
+                }
             }
             popup.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
                 if (
                     popupHandled.compareAndSet(false, true) &&
                     isUserGesture &&
-                    !contentBlocker.shouldBlockPopup(url, currentPageUrl)
+                    !contentBlocker.shouldBlockPopup(
+                        targetUrl = url,
+                        openerUrl = currentPageUrl,
+                        sitePaused = sitePaused,
+                        blockerEnabled = privacyPolicy.blockAdsAndTrackers,
+                    )
                 ) {
                     dispatchDownloadResponse(url, contentDisposition, mimeType)
                 }
@@ -1637,14 +1674,40 @@ private class SystemWebViewBrowserEngineSession(
         } else {
             webView.evaluateJavascript(contentBlocker.consentRemovalScript, null)
         }
-        if (policy.blockAdsAndTrackers) {
-            val script = listOf(
-                contentBlocker.adCosmeticDocumentStartScript(
+        proceduralCosmeticScriptHandler?.remove()
+        proceduralCosmeticScriptHandler = null
+        val sitePaused = policy.isPausedFor(url ?: policy.pageHost)
+        if (policy.blockAdsAndTrackers && !sitePaused) {
+            val proceduralScript = contentBlocker.adProceduralDocumentStartScript(
                 pageUrl = url,
-                pausedHosts = policy.pausedHosts,
+                sitePaused = sitePaused,
+                blockerEnabled = policy.blockAdsAndTrackers,
+            )
+            val isolatedWorld = isolatedCosmeticWorld()
+            if (proceduralScript.isNotBlank() && isolatedWorld != null) {
+                proceduralCosmeticScriptHandler = runCatching {
+                    WebViewCompat.addJavaScriptOnEvent(
+                        webView,
+                        proceduralScript,
+                        WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                        setOf("*"),
+                        isolatedWorld,
+                    )
+                }.getOrNull()
+            }
+            val script = listOfNotNull(
+                contentBlocker.adCosmeticDocumentStartScript(
+                    pageUrl = url,
+                    pausedHosts = policy.pausedHosts,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
                 ),
-                contentBlocker.adProceduralDocumentStartScript(url),
-                contentBlocker.windowOpenDefuserScript(url),
+                proceduralScript.takeIf { isolatedWorld == null },
+                contentBlocker.windowOpenDefuserScript(
+                    pageUrl = url,
+                    sitePaused = sitePaused,
+                    blockerEnabled = policy.blockAdsAndTrackers,
+                ),
                 candyCosmeticScript(url),
             ).filter(String::isNotBlank).joinToString("\n")
             if (script.isNotBlank()) webView.evaluateJavascript(script, null)
@@ -1699,6 +1762,22 @@ private class SystemWebViewBrowserEngineSession(
         globalPrivacyControlEnabled = privacyPolicy.globalPrivacyControlEnabled,
     )
 
+    private fun loadDirectUrl(rawUrl: String) {
+        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(rawUrl) ?: return
+        val decision = navigationRequestListener?.onNavigationRequest(
+            GeckoMainFrameNavigationRequest(
+                url = safeUrl,
+                isRedirect = false,
+                hasUserGesture = false,
+                isDirectNavigation = true,
+                target = BrowserEngineNavigationTarget.Current,
+            ),
+        ) ?: GeckoNavigationRequestDecision.Allow
+        if (decision == GeckoNavigationRequestDecision.Allow) {
+            loadUrlWithPrivacySignals(safeUrl)
+        }
+    }
+
     private fun loadUrlWithPrivacySignals(url: String) {
         privacySignalHeaderRefreshPending = false
         webView.loadUrl(url, privacySignalSettings().requestHeaders())
@@ -1721,7 +1800,6 @@ private class SystemWebViewBrowserEngineSession(
     private fun installAutoplayPolicy() {
         autoplayScriptHandler?.remove()
         autoplayScriptHandler = null
-        webView.evaluateJavascript(VideoAutoplayBlockerScript.cleanupScript, null)
         if (
             !autoplayBlocked ||
             !supportsDocumentStartInjection()
@@ -1761,7 +1839,7 @@ private class SystemWebViewBrowserEngineSession(
                 SystemWebViewMediaBridge.NAME,
                 setOf("*"),
             ) { _, message, sourceOrigin, _, _ ->
-                if (sourceOrigin.scheme?.lowercase() !in setOf("http", "https")) {
+                if (sourceOrigin.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) {
                     return@addWebMessageListener
                 }
                 val state = SystemWebViewMediaBridge.parse(message.data, mediaBridgeToken)
@@ -1826,6 +1904,15 @@ private class SystemWebViewBrowserEngineSession(
     private fun pageExecutionWorld(): JavaScriptExecutionWorld? = runCatching {
         WebViewCompat.getExecutionWorld(webView, JavaScriptExecutionWorld.PAGE_WORLD_NAME)
     }.getOrNull()
+
+    private fun isolatedCosmeticWorld(): JavaScriptExecutionWorld? =
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)) {
+            runCatching {
+                WebViewCompat.getExecutionWorld(webView, "candy.content.cosmetics")
+            }.getOrNull()
+        } else {
+            null
+        }
 
     private fun supportsDocumentStartInjection(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) ||

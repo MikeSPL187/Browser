@@ -376,7 +376,9 @@ internal fun BoxScope.BrowserModalSurfaces(
             onBack = onSnoozedTabsDismiss,
             onReschedule = controller::rescheduleSnoozedTab,
             onOpenNow = { tabId ->
-                controller.openSnoozedTabNow(tabId)
+                controller.openSnoozedTabNow(tabId).also { opened ->
+                    if (opened) onSnoozedTabsDismiss()
+                }
             },
             onDelete = controller::deleteSnoozedTab,
         )

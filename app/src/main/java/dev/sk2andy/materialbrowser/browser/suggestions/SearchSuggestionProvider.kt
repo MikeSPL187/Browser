@@ -10,8 +10,10 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
@@ -136,7 +138,7 @@ internal class SearchSuggestionClient(
             query = query,
             searxngInstanceUrl = settings.instanceUrl,
         ) ?: return emptyList()
-        val primary = runInterruptible(Dispatchers.IO) { fetch(primaryUrl, query) }
+        val primary = fetchCancellable(primaryUrl, query)
         val result = when (primary) {
             is SuggestionFetchResult.Success -> primary.suggestions
             SuggestionFetchResult.Failure -> {
@@ -144,7 +146,7 @@ internal class SearchSuggestionClient(
                 if (provider != SearchSuggestionProvider.SearXNG) return emptyList()
                 val fallbackUrl = settings.suggestionFallback.buildSuggestionUrl(query)
                     ?: return emptyList()
-                when (val fallback = runInterruptible(Dispatchers.IO) { fetch(fallbackUrl, query) }) {
+                when (val fallback = fetchCancellable(fallbackUrl, query)) {
                     is SuggestionFetchResult.Success -> fallback.suggestions
                     SuggestionFetchResult.Failure -> emptyList()
                 }
@@ -154,9 +156,30 @@ internal class SearchSuggestionClient(
         return result
     }
 
-    private fun fetch(url: String, query: String): SuggestionFetchResult {
+    private suspend fun fetchCancellable(url: String, query: String): SuggestionFetchResult {
+        val activeConnection = AtomicReference<HttpURLConnection?>()
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { activeConnection.getAndSet(null)?.disconnect() }
+        }
         return try {
-            val body = transport.responseBody(url) ?: return SuggestionFetchResult.Failure
+            runInterruptible(Dispatchers.IO) { fetch(url, query, activeConnection) }
+        } finally {
+            cancelHandle?.dispose()
+            runCatching { activeConnection.getAndSet(null)?.disconnect() }
+        }
+    }
+
+    private fun fetch(
+        url: String,
+        query: String,
+        activeConnection: AtomicReference<HttpURLConnection?>,
+    ): SuggestionFetchResult {
+        return try {
+            val body = if (transport === HttpSearchSuggestionTransport) {
+                HttpSearchSuggestionTransport.responseBody(url, activeConnection)
+            } else {
+                transport.responseBody(url)
+            } ?: return SuggestionFetchResult.Failure
             SuggestionFetchResult.Success(parseSearchSuggestions(body, query))
         } catch (cancellation: CancellationException) {
             throw cancellation
@@ -184,13 +207,19 @@ internal class SearchSuggestionClient(
 }
 
 private object HttpSearchSuggestionTransport : SearchSuggestionTransport {
-    override fun responseBody(url: String): String? {
+    override fun responseBody(url: String): String? = responseBody(url, AtomicReference())
+
+    fun responseBody(
+        url: String,
+        activeConnection: AtomicReference<HttpURLConnection?>,
+    ): String? {
         var connection: HttpURLConnection? = null
         return try {
             val uri = URI(url)
             connection = (uri.toURL().openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MILLIS
                 readTimeout = READ_TIMEOUT_MILLIS
+                instanceFollowRedirects = false
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
                 if (uri.host.equals(KAGI_SUGGESTION_HOST, ignoreCase = true)) {
@@ -198,6 +227,7 @@ private object HttpSearchSuggestionTransport : SearchSuggestionTransport {
                 }
                 setRequestProperty("User-Agent", USER_AGENT)
             }
+            activeConnection.set(connection)
             if (connection.responseCode !in 200..299) return null
             connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use {
                 it.readAtMost(MAX_RESPONSE_CHARS)
@@ -208,6 +238,7 @@ private object HttpSearchSuggestionTransport : SearchSuggestionTransport {
             if (Thread.currentThread().isInterrupted) throw CancellationException()
             null
         } finally {
+            activeConnection.compareAndSet(connection, null)
             connection?.disconnect()
         }
     }

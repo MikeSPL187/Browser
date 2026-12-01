@@ -184,6 +184,16 @@ class SitePermissionAccessTest {
         assertEquals(PermissionRadarSnapshot.Empty, access.radarSnapshot("missing", null))
     }
 
+    @Test
+    fun beginningANewRequestDeniesThePreviousPendingRequest() {
+        request(permissions = arrayOf(SitePermission.Location), token = "first")
+        assertEquals(0, denied)
+
+        request(permissions = arrayOf(SitePermission.Camera), token = "second")
+        assertEquals(1, denied)
+        assertEquals(setOf(SitePermission.Camera), access.prompt?.permissions)
+    }
+
     private class InMemoryPersistence : PermissionDecisionPersistence {
         var saved: Map<PermissionSiteKey, Map<SitePermission, SitePermissionDecision>> = emptyMap()
 

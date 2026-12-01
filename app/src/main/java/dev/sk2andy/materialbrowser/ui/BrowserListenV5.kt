@@ -79,7 +79,7 @@ internal fun BrowserListenAccessory(selectedTabPrivate: Boolean) {
 /** V19c: «Listen» in the v5 menu: the page's article read aloud without opening the reader. */
 internal fun listenToSelectedPage(controller: BrowserController, session: ListenSession, title: String) {
     val tab = controller.selectedTab
-    val id = session.prepare(title, tab.url, tab.isIncognito)
+    val id = session.prepare(title, tab.url, tab.isIncognito, tab.profileId)
     controller.extractSelectedPageForReader { result ->
         when (result) {
             is ReaderExtractionResult.Success -> session.prepared(id, result.document)

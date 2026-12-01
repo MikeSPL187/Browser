@@ -112,6 +112,30 @@ class SystemWebViewBlobDownloadTest {
     }
 
     @Test
+    fun `per-operation token lookup rejects cross-operation token reuse`() {
+        val tokens = mapOf(7 to "token-op-7", 8 to "token-op-8")
+        assertEquals(
+            SystemWebViewBlobDownloadMessage.Finish(7, 2),
+            SystemWebViewBlobDownloadMessage.parse(
+                """{"v":1,"token":"token-op-7","id":7,"sequence":2,"type":"finish"}""",
+                tokenForId = tokens::get,
+            ),
+        )
+        assertNull(
+            SystemWebViewBlobDownloadMessage.parse(
+                """{"v":1,"token":"token-op-7","id":8,"sequence":0,"type":"finish"}""",
+                tokenForId = tokens::get,
+            ),
+        )
+        assertNull(
+            SystemWebViewBlobDownloadMessage.parse(
+                """{"v":1,"token":"token-op-7","id":99,"sequence":0,"type":"finish"}""",
+                tokenForId = tokens::get,
+            ),
+        )
+    }
+
+    @Test
     fun `a page cannot turn a checked blob into an app the check never saw`() {
         val blobUrl = "blob:https://example.test/93a7a1f2-7405-4f27-a3bc-4335cc9a3bfd"
         val apk = "application/vnd.android.package-archive"

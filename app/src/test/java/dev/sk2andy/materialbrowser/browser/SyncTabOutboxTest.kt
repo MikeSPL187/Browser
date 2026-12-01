@@ -174,6 +174,36 @@ class SyncTabOutboxTest {
         assertEquals("candy-b", (sent[1] as SyncPendingMutation.SetPinned).candyId)
     }
 
+    @Test
+    fun supersededRemoteEventIsConsumedOnceAndCloseClearsNavigationState() {
+        outbox.applyNavigation(SyncedTabNavigation(runtimeTabId = "a", url = "https://first.example/"))
+        outbox.applyNavigation(SyncedTabNavigation(runtimeTabId = "a", url = "https://second.example/"))
+        loads.clear()
+
+        val stale = BrowserEngineEvent(
+            tabId = "a",
+            type = BrowserEngineEventType.NavigationCommitted,
+            address = "https://first.example/",
+            title = null,
+            canGoBack = false,
+            canGoForward = false,
+            failureDescription = null,
+        )
+        assertTrue(outbox.ignoreSupersededRemoteNavigationEvent(stale))
+        assertEquals(1, loads.size)
+        assertFalse(outbox.ignoreSupersededRemoteNavigationEvent(stale))
+
+        outbox.markLocalNavigationPending("a", "https://typed.example/")
+        outbox.enqueueClose(tabs.first())
+        assertTrue(outbox.pendingLocalNavigationUrls.isEmpty())
+
+        outbox.markLocalNavigationPending("b", "https://other.example/")
+        outbox.enqueueTab("b")
+        outbox.close()
+        assertTrue(outbox.pendingLocalNavigationUrls.isEmpty())
+        assertTrue(outbox.locallyPendingCandyIds.isEmpty())
+    }
+
     private fun remoteTab(candyId: String, url: String) = SyncTab(
         candyId = candyId,
         windowId = 0,

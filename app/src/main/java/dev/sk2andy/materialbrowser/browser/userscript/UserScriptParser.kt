@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.userscript
 
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 import java.net.URI
+import java.util.Locale
 
 internal object UserScriptParser {
     const val MAX_SCRIPTS = 128
@@ -29,7 +30,7 @@ internal object UserScriptParser {
         val values = linkedMapOf<String, MutableList<String>>()
         metadata.forEach { line ->
             val match = METADATA_LINE.matchEntire(line) ?: return@forEach
-            val key = match.groupValues[1].lowercase()
+            val key = match.groupValues[1].lowercase(Locale.ROOT)
             val value = match.groupValues[2].trim()
             values.getOrPut(key, ::mutableListOf).add(value)
         }
@@ -74,7 +75,7 @@ internal object UserScriptParser {
 
         val runAtValues = values["run-at"].orEmpty()
         if (runAtValues.size > 1) return rejected(UserScriptRejectionReason.InvalidRunAt)
-        val runAt = when (runAtValues.singleOrNull()?.lowercase()) {
+        val runAt = when (runAtValues.singleOrNull()?.lowercase(Locale.ROOT)) {
             null, "document-end" -> UserScriptRunAt.DocumentEnd
             "document-start" -> UserScriptRunAt.DocumentStart
             else -> return rejected(UserScriptRejectionReason.InvalidRunAt)
@@ -87,7 +88,7 @@ internal object UserScriptParser {
             noFramesValues.any(String::isNotBlank)
         ) return rejected(UserScriptRejectionReason.InvalidFrameScope)
         val requestedFrameScope = candyFrameValues.singleOrNull()?.let { value ->
-            ToppingFrameScope.fromWireValue(value.lowercase())
+            ToppingFrameScope.fromWireValue(value.lowercase(Locale.ROOT))
                 ?: return rejected(UserScriptRejectionReason.InvalidFrameScope)
         } ?: ToppingFrameScope.Top
         if (noFramesValues.isNotEmpty() && requestedFrameScope != ToppingFrameScope.Top) {
@@ -158,8 +159,8 @@ internal object UserScriptParser {
         }
         if (!isBoundedPattern(value)) return null
         val match = MATCH_PATTERN.matchEntire(value) ?: return null
-        val scheme = match.groupValues[1].lowercase()
-        val host = match.groupValues[2].lowercase()
+        val scheme = match.groupValues[1].lowercase(Locale.ROOT)
+        val host = match.groupValues[2].lowercase(Locale.ROOT)
         val path = match.groupValues[3]
         if (!isValidMatchHost(host)) return null
         return ParsedUserScriptMatchPattern(scheme = scheme, host = host, path = path)
@@ -168,8 +169,8 @@ internal object UserScriptParser {
     internal fun parseGlobPattern(value: String): ParsedUserScriptGlobPattern? {
         if (!isBoundedPattern(value)) return null
         val match = MATCH_PATTERN.matchEntire(value) ?: return null
-        val scheme = match.groupValues[1].lowercase()
-        val authority = match.groupValues[2].lowercase()
+        val scheme = match.groupValues[1].lowercase(Locale.ROOT)
+        val authority = match.groupValues[2].lowercase(Locale.ROOT)
         val path = match.groupValues[3]
         if (!isValidGlobAuthority(authority)) return null
         return ParsedUserScriptGlobPattern(scheme = scheme, authority = authority, path = path)

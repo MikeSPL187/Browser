@@ -19,11 +19,12 @@ class CandySyncRepository(
     private val crypto: SyncCryptoProvider,
     private val recoveryKeyDeriver: SyncRecoveryKeyDeriver,
     private val dispatch: SyncDispatch,
+    deferInitialLoad: Boolean = false,
 ) : AutoCloseable {
     @Volatile
     private var listeners: List<(SyncRepositoryState) -> Unit> = emptyList()
-    private var cache = cacheStore.load()
-    private var currentDeviceId = loadCurrentDeviceId()
+    private var cache = if (deferInitialLoad) SyncCache(cursor = "", profiles = emptyMap()) else cacheStore.load()
+    private var currentDeviceId: String? = if (deferInitialLoad) null else loadCurrentDeviceId()
     private var configurationWriteFailed = false
     @Volatile
     private var realtimeConnection: AutoCloseable? = null
@@ -34,7 +35,23 @@ class CandySyncRepository(
     private var realtimeGeneration = 0L
     private var lastSuccessAt: String? = null
     @Volatile
-    private var state = stateFrom(settingsStore.load(), if (settingsStore.load() == null || !hasVault()) SyncStatus.Unconfigured else SyncStatus.Ready)
+    private var state = if (deferInitialLoad) {
+        stateFrom(null, SyncStatus.Unconfigured)
+    } else {
+        val initialSettings = settingsStore.load()
+        stateFrom(initialSettings, if (initialSettings == null || !hasVault()) SyncStatus.Unconfigured else SyncStatus.Ready)
+    }
+
+    init {
+        if (deferInitialLoad) dispatch.dispatch(::hydrateFromStores)
+    }
+
+    private fun hydrateFromStores() {
+        cache = cacheStore.load()
+        currentDeviceId = loadCurrentDeviceId()
+        val settings = settingsStore.load()
+        publish(stateFrom(settings, if (settings == null || !hasVault()) SyncStatus.Unconfigured else SyncStatus.Ready))
+    }
 
     fun currentState(): SyncRepositoryState = state
 
@@ -203,9 +220,15 @@ class CandySyncRepository(
                     profile.deviceId != secrets.deviceId && profile.revision == 0L
                 }
             ) {
-                val snapshot = transport.snapshot(secrets.deviceToken)
-                working = applyChanges(working, snapshot.changes, metadata.keys, secrets.workspaceKey)
-                    .copy(cursor = snapshot.cursor)
+                try {
+                    val snapshot = transport.snapshot(secrets.deviceToken)
+                    working = applyChanges(working, snapshot.changes, metadata.keys, secrets.workspaceKey)
+                        .copy(cursor = snapshot.cursor)
+                } catch (snapshotError: SyncTransportException) {
+                    if (snapshotError.statusCode != 413 || snapshotError.problemCode != "snapshot_too_large") {
+                        throw snapshotError
+                    }
+                }
             }
             working = try {
                 pullDeltas(transport, secrets, working, metadata.keys)
@@ -214,7 +237,9 @@ class CandySyncRepository(
                 pullDeltas(transport, secrets, working.copy(deltaCursor = ""), metadata.keys)
             }
         }
-        require(cacheStore.save(working)); transport.acknowledge(secrets.deviceToken, working.cursor); cache = working
+        require(cacheStore.save(working))
+        cache = working
+        transport.acknowledge(secrets.deviceToken, working.cursor)
     }
 
     private fun recoverV1(transport: SyncTransport, secrets: SyncVaultSecrets, initial: SyncCache, ids: Set<String>): SyncCache = try {
@@ -303,6 +328,7 @@ class CandySyncRepository(
                 if (!cacheStore.save(updated)) return SyncWriteOutcome.Failed(retryable = true)
                 cache = updated
             }
+            val previousStatus = state.status
             publish(stateFrom(settings, SyncStatus.Syncing))
             var result: SyncWriteOutcome = SyncWriteOutcome.Failed(retryable = true)
             for (queued in cache.pendingMutations.toList()) {
@@ -313,7 +339,11 @@ class CandySyncRepository(
                     result is SyncWriteOutcome.Failed
                 ) break
             }
-            publish(stateFrom(settings, if (result is SyncWriteOutcome.Synced) SyncStatus.Ready else state.status))
+            val nextStatus = when (result) {
+                is SyncWriteOutcome.Synced -> SyncStatus.Ready
+                else -> previousStatus.takeUnless { it == SyncStatus.Syncing } ?: SyncStatus.Ready
+            }
+            publish(stateFrom(settings, nextStatus))
             result
         } catch (error: Throwable) {
             publish(stateFrom(settings, statusFor(error)))
@@ -364,7 +394,13 @@ class CandySyncRepository(
                     try {
                         val response = transport.pushDelta(secrets.deviceToken, encrypted)
                         require(response.revision == profile.revision + 1)
-                        return syncedAndRemove(mutation, applied.profile.copy(revision = response.revision), cache.deltaCursor)
+                        val nextDeltaCursor = response.cursor.ifEmpty { cache.deltaCursor }
+                        return syncedAndRemove(
+                            mutation = mutation,
+                            profile = applied.profile.copy(revision = response.revision),
+                            cursor = nextDeltaCursor,
+                            updatedDeltaCursor = nextDeltaCursor,
+                        )
                     } catch (error: SyncTransportException) {
                         val conflict = error.statusCode == 409 && error.problemCode in setOf("revision_conflict", "snapshot_conflict")
                         if (!conflict) throw error
@@ -388,8 +424,19 @@ class CandySyncRepository(
         cache = cache.copy(preparedDeltas = cache.preparedDeltas + (mutation.mutationId to encrypted)); require(cacheStore.save(cache)); return encrypted
     }
 
-    private fun syncedAndRemove(mutation: SyncPendingMutation, profile: SyncProfile, cursor: String): SyncWriteOutcome {
-        val updated = cache.copy(profiles = cache.profiles + (profile.deviceId to profile), pendingMutations = cache.pendingMutations.filterNot { it.mutationId == mutation.mutationId }, preparedWrites = cache.preparedWrites - mutation.mutationId, preparedDeltas = cache.preparedDeltas - mutation.mutationId)
+    private fun syncedAndRemove(
+        mutation: SyncPendingMutation,
+        profile: SyncProfile,
+        cursor: String,
+        updatedDeltaCursor: String? = null,
+    ): SyncWriteOutcome {
+        val updated = cache.copy(
+            deltaCursor = updatedDeltaCursor ?: cache.deltaCursor,
+            profiles = cache.profiles + (profile.deviceId to profile),
+            pendingMutations = cache.pendingMutations.filterNot { it.mutationId == mutation.mutationId },
+            preparedWrites = cache.preparedWrites - mutation.mutationId,
+            preparedDeltas = cache.preparedDeltas - mutation.mutationId,
+        )
         if (!cacheStore.save(updated)) return SyncWriteOutcome.Failed(retryable = true)
         cache = updated; return SyncWriteOutcome.Synced(profile, cursor)
     }

@@ -38,6 +38,13 @@ internal object PrivateTabsLockRules {
     /** The regular tab «Regular tabs» steps back to: the last one used, or none (a new tab opens). */
     fun regularTabToShow(tabs: List<BrowserTab>): BrowserTab? =
         tabs.filterNot(BrowserTab::isIncognito).maxByOrNull(BrowserTab::lastAccessedAt)
+
+    /** Recents preview is hidden whenever protected profile, private tab, or private overview shows. */
+    fun hidesRecentsPreview(
+        activeProfileProtected: Boolean,
+        selectedTabPrivate: Boolean,
+        privateOverviewVisible: Boolean,
+    ): Boolean = activeProfileProtected || selectedTabPrivate || privateOverviewVisible
 }
 
 /**
@@ -65,7 +72,18 @@ class PrivateTabsLock internal constructor(
     var isLocked by mutableStateOf(false)
         private set
 
+    var isPrivateOverviewVisible by mutableStateOf(false)
+        private set
+
+    fun onPrivateOverviewVisibilityChanged(visible: Boolean) {
+        isPrivateOverviewVisible = visible
+    }
+
     private var promptPending = false
+    private var authAttemptId = 0L
+    private var activeAuthAttemptId: Long? = null
+    private var backgroundedDuringAuth = false
+    private var inBackground = false
 
     fun hides(tab: BrowserTab?): Boolean = PrivateTabsLockRules.hides(isLocked, tab)
 
@@ -84,8 +102,8 @@ class PrivateTabsLock internal constructor(
             return
         }
         if (!canAuthenticate()) return
-        authenticate(ProfileAuthenticationPurpose.ConfigurePrivateTabsLock) { authenticated ->
-            if (!authenticated) return@authenticate
+        authenticateAttempt(ProfileAuthenticationPurpose.ConfigurePrivateTabsLock) { authenticated ->
+            if (!authenticated) return@authenticateAttempt
             enabled = value
             saveEnabled(value)
             if (!value) release(resume = true)
@@ -93,12 +111,16 @@ class PrivateTabsLock internal constructor(
     }
 
     fun onAppBackgrounded() {
-        if (isLocked) return
-        val privateTabIds = tabs().filter(BrowserTab::isIncognito).mapTo(hashSetOf(), BrowserTab::id)
-        if (!PrivateTabsLockRules.locksOnLeave(enabled, privateTabIds.size)) return
-        isLocked = true
-        promptPending = true
-        suspendTabs(privateTabIds, selectedTab()?.isIncognito == true)
+        inBackground = true
+        if (activeAuthAttemptId != null) {
+            backgroundedDuringAuth = true
+            return
+        }
+        lockIfNeeded()
+    }
+
+    fun onAppForegrounded() {
+        inBackground = false
     }
 
     fun onPrivateTabCountChanged(count: Int) {
@@ -119,9 +141,36 @@ class PrivateTabsLock internal constructor(
     fun unlock() {
         if (!isLocked) return
         promptPending = false
-        authenticate(ProfileAuthenticationPurpose.UnlockPrivateTabs) { authenticated ->
+        authenticateAttempt(ProfileAuthenticationPurpose.UnlockPrivateTabs) { authenticated ->
             if (authenticated) release(resume = true)
         }
+    }
+
+    private fun authenticateAttempt(
+        purpose: ProfileAuthenticationPurpose,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        val attemptId = ++authAttemptId
+        activeAuthAttemptId = attemptId
+        backgroundedDuringAuth = false
+        authenticate(purpose) { authenticated ->
+            if (activeAuthAttemptId == attemptId) activeAuthAttemptId = null
+            val deferredBackground = backgroundedDuringAuth
+            backgroundedDuringAuth = false
+            onComplete(authenticated)
+            if (!authenticated && deferredBackground && inBackground) {
+                lockIfNeeded()
+            }
+        }
+    }
+
+    private fun lockIfNeeded() {
+        if (isLocked) return
+        val privateTabIds = tabs().filter(BrowserTab::isIncognito).mapTo(hashSetOf(), BrowserTab::id)
+        if (!PrivateTabsLockRules.locksOnLeave(enabled, privateTabIds.size)) return
+        isLocked = true
+        promptPending = true
+        suspendTabs(privateTabIds, selectedTab()?.isIncognito == true)
     }
 
     private fun release(resume: Boolean) {

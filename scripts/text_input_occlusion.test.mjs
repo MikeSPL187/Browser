@@ -263,4 +263,12 @@ test("background rejects malformed or stale probe", () => {
     harness.context.probeTextInputOcclusion(invalid);
     assert.equal(harness.sent.length, 0);
   }
+  const unbound = backgroundHarness(policy);
+  unbound.context.tokenByTab.clear();
+  unbound.context.probeTextInputOcclusion(request);
+  assert.equal(unbound.sent.length, 0);
+  assert.equal(unbound.posted.length, 1);
+  assert.equal(unbound.posted[0].type, "text-input-occlusion-result");
+  assert.equal(unbound.posted[0].requestId, 3);
+  assert.equal(unbound.posted[0].result, 0);
 });

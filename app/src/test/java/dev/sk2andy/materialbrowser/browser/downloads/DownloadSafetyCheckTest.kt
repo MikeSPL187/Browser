@@ -57,6 +57,14 @@ class DownloadSafetyCheckTest {
             listOf(AndroidApp, InsecureSource),
             check("HTTP://example.com/a.apk", "a.apk", APK),
         )
+        assertEquals(
+            listOf(InsecureSource),
+            check("http://example.com/a[1].zip", "a[1].zip", "application/zip"),
+        )
+        assertEquals(
+            listOf(TypeMismatch, AndroidApp),
+            check(HTTPS, "photo.jpg", "$APK; charset=utf-8"),
+        )
     }
 
     private companion object {

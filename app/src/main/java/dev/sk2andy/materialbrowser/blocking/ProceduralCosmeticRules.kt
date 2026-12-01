@@ -104,20 +104,6 @@ internal class ProceduralCosmeticRules private constructor(
 }
 
 internal object CandyProceduralCosmeticScript {
-    const val cleanupScript =
-        "(function clean(w){try{var s=w.__candyProceduralState;if(s){s.active=false;" +
-            "if(s.start)w.removeEventListener('DOMContentLoaded',s.start);" +
-            "if(s.observer)s.observer.disconnect();if(s.timer)w.clearTimeout(s.timer);" +
-            "delete w.__candyProceduralState}w.document.querySelectorAll(" +
-            "'[data-candy-procedural-hidden]').forEach(function(e){" +
-            "var v=e.getAttribute('data-candy-procedural-display')||'';" +
-            "var p=e.getAttribute('data-candy-procedural-priority')||'';" +
-            "if(v)e.style.setProperty('display',v,p);else e.style.removeProperty('display');" +
-            "e.removeAttribute('data-candy-procedural-hidden');" +
-            "e.removeAttribute('data-candy-procedural-display');" +
-            "e.removeAttribute('data-candy-procedural-priority')});" +
-            "Array.from(w.frames).forEach(clean)}catch(ignored){}})(window)"
-
     fun create(rules: Collection<ProceduralCosmeticRule>): String {
         val encodedRules = rules.distinct().take(64).joinToString(",") { rule ->
             val selector = encode(rule.selector)
@@ -132,9 +118,7 @@ internal object CandyProceduralCosmeticScript {
                 frame=frame.parent;
                 try{void frame.document}catch(ignored){return}
               }
-              if(window.__candyProceduralState)return;
               var state={active:true,observer:null,start:null,timer:null};
-              window.__candyProceduralState=state;
               var decode=function(value){
                 var binary=atob(value);
                 var bytes=Uint8Array.from(binary,function(c){return c.charCodeAt(0)});

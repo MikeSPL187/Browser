@@ -143,12 +143,17 @@ type Repository interface {
 	Bootstrap(context.Context) (Bootstrap, error)
 	EnrollDevice(context.Context, EnrollDeviceParams) (Device, error)
 	Token(context.Context, string) (Token, error)
+	TouchDeviceLastSeen(context.Context, string) error
 	ListDevices(context.Context) ([]Device, error)
+	ListDevicesForWorkspace(context.Context, string) ([]Device, error)
 	RevokeDevice(context.Context, string) error
+	RevokeDeviceForWorkspace(context.Context, string, string) error
 	Push(context.Context, string, []Change) ([]PushResult, string, error)
 	Pull(context.Context, string, int64, int) (PullResult, error)
+	PullForWorkspace(context.Context, string, string, int64, int) (PullResult, error)
 	Ack(context.Context, string, string, int64) error
 	Snapshot(context.Context) (Snapshot, error)
+	SnapshotForWorkspace(context.Context, string) (Snapshot, error)
 	PutTabSnapshot(context.Context, string, string, int64, TabSnapshot) (TabSnapshot, string, error)
 	DefaultAuthContext(context.Context) (AuthContext, error)
 	PushDelta(context.Context, AuthContext, Change) (PushResult, string, error)

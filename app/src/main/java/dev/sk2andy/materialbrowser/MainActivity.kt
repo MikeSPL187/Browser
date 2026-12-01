@@ -139,11 +139,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileBiometricAuthenticator: ProfileBiometricAuthenticator
     private val profileProcessLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockIfExpired(); dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(applicationContext)
             if (::browserController.isInitialized) browserController.onAppForegrounded()
         }
 
         override fun onStop(owner: LifecycleOwner) {
-            if (::browserController.isInitialized) browserController.onAppBackgrounded()
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockNow(); if (::browserController.isInitialized) browserController.onAppBackgrounded()
         }
     }
     private val launcherShortcutPublisher by lazy {
@@ -177,12 +178,12 @@ class MainActivity : AppCompatActivity() {
     }
     private val privateTabsNotifier by lazy { PrivateTabsNotifier(this) }
     private var appliedNightConfiguration = Configuration.UI_MODE_NIGHT_UNDEFINED
-    private val webPermissionLauncher = registerForActivityResult(
+    private val webPermissionLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         if (::browserController.isInitialized) browserController.onRuntimePermissionResult(results)
     }
-    private val notificationPermissionLauncher = registerForActivityResult(
+    private val notificationPermissionLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         CandyDownloadNotifier(this).onPermissionResult(granted)
@@ -190,27 +191,27 @@ class MainActivity : AppCompatActivity() {
             privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
         }
     }
-    private val fileChooserLauncher = registerForActivityResult(
+    private val fileChooserLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (::browserController.isInitialized) {
             browserController.onFileChooserResult(result.resultCode, result.data)
         }
     }
-    private val geckoWebAuthnLauncher = registerForActivityResult(
+    private val geckoWebAuthnLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
         geckoActivityIntegration?.onActivityResult(result.resultCode, result.data)
     }
-    private val userScriptImportLauncher = registerForActivityResult(
+    private val userScriptImportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && ::userScriptImporter.isInitialized) userScriptImporter.import(uri)
     }
-    private val appDataExportLauncher = registerForActivityResult(
+    private val appDataExportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
-        if (uri == null || !::browserController.isInitialized) return@registerForActivityResult
+        if (uri == null || !::browserController.isInitialized) return@registerTransientExternalLauncher
         browserController.authenticateProtectedProfilesForExport { authenticated ->
             if (authenticated) {
                 startAppDataExport(uri)
@@ -219,7 +220,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private val appDataImportLauncher = registerForActivityResult(
+    private val appDataImportLauncher = registerTransientExternalLauncher(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && ::browserController.isInitialized) stageAppDataImport(uri)
@@ -248,7 +249,6 @@ class MainActivity : AppCompatActivity() {
     internal val downloadsLauncher = libraryLauncher {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        BrowsingHistoryLifecycle.install(application)
         val launchStore = BrowserSessionStore(this)
         val launchAppearance = launchStore.loadAppearanceSettings()
         applyAppearanceNightMode(launchAppearance.appearanceMode)
@@ -260,6 +260,7 @@ class MainActivity : AppCompatActivity() {
             finish()
             return
         }
+        BrowsingHistoryLifecycle.install(application)
         AppDataArchiveRestore.cleanupOrphanedWorkDirectories(
             stateDirectory = appDataTransferStateDirectory(),
             recoveryMarker = appDataRestoreRecoveryMarker(),
@@ -415,7 +416,7 @@ class MainActivity : AppCompatActivity() {
         SideEffect {
             applyAppearanceNightMode(appearanceSettings.appearanceMode)
             applyAppearanceSystemBars(appearanceDark)
-            setRecentsPreviewEnabled(activeProfile?.protection == null && !privateMode)
+            setRecentsPreviewEnabled(!dev.sk2andy.materialbrowser.browser.PrivateTabsLockRules.hidesRecentsPreview(activeProfile?.protection != null, privateMode, browserController.privateTabsLock.isPrivateOverviewVisible))
         }
         CandyTheme(
             settings = appearanceSettings,
@@ -1145,16 +1146,13 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (appDataTransferActive) return
+        dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockIfExpired(); dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(this)
         fullscreenVideoSystemControls.onAppResumed()
-        if (::pictureInPictureController.isInitialized) {
-            pictureInPictureController.reconcileStateOnResume()
-        }
+        if (::pictureInPictureController.isInitialized) pictureInPictureController.reconcileStateOnResume()
         if (::browserController.isInitialized) browserController.onResume()
         // «Move to Vola» may have added bookmarks from the Passwords window.
         if (::browserController.isInitialized && FavoriteLibrarySignal.consumeChanged()) browserController.reloadFavorites()
-        if (::browserController.isInitialized) {
-            privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
-        }
+        if (::browserController.isInitialized) privateTabsNotifier.update(browserController.tabs.count { it.isIncognito })
         geckoActivityIntegration?.onHostResumed()
         updatePictureInPictureParams()
     }
@@ -1168,13 +1166,13 @@ class MainActivity : AppCompatActivity() {
         firefoxExtensionManager = null
         geckoActivityIntegration?.close()
         geckoActivityIntegration = null
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(profileProcessLifecycleObserver)
         if (appDataTransferActive) {
             super.onDestroy()
             return
         }
         if (::pictureInPictureController.isInitialized) pictureInPictureController.onDestroy()
         if (::castSessionController.isInitialized) castSessionController.release()
-        ProcessLifecycleOwner.get().lifecycle.removeObserver(profileProcessLifecycleObserver)
         if (!isChangingConfigurations && ::browserMediaSystemSession.isInitialized) {
             browserMediaSystemSession.stopAndClear()
         }
@@ -1275,7 +1273,7 @@ class MainActivity : AppCompatActivity() {
         }
         val preparing = runCatching {
             browserController.prepareForAppDataTransfer { ready ->
-                val canStartNow = ready && dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository.get(this).flush() && canStart()
+                val canStartNow = ready && canStart()
                 val started = canStartNow && runCatching {
                     startActivity(intent(lockToken))
                 }.isSuccess
@@ -1410,19 +1408,15 @@ class MainActivity : AppCompatActivity() {
                 incomingBrowserNavigationRequestId++
                 return
             }
-            if (
-                browserController.isExternalLinkPreviewEnabled &&
-                browserController.openExternalLinkPreview(
-                    url = request.url,
-                )
-            ) {
+            if (browserController.isExternalLinkPreviewEnabled && browserController.openExternalLinkPreview(request.url)) {
                 incomingBrowserNavigationRequestId++
                 return
             }
             browserController.dismissExternalLinkPreview()
-            if (!browserController.openUrlFromOtherApp(request.url)) return
-            externalLaunchTabId = browserController.selectedTabId
-            incomingBrowserNavigationRequestId++
+            browserController.openUrlFromOtherApp(request.url) { tabId ->
+                externalLaunchTabId = tabId
+                incomingBrowserNavigationRequestId++
+            }
         }
     }
 
@@ -1542,7 +1536,7 @@ class MainActivity : AppCompatActivity() {
             !firefoxExtensionsVisible &&
             !appDataExportWarningVisible &&
             pendingAppDataImport == null &&
-            browserController.contentActions.allowsHardwareInput(action)
+            browserController.contentActions.allowsHardwareInput(action, browserController.isSelectedContentLocked)
 
     private fun requestBrowserEngineFocusForHardwareInput(): Boolean =
         isBrowserHardwareInputAvailable() && browserController.requestSelectedBrowserEngineFocus()
