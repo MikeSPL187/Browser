@@ -38,6 +38,13 @@ internal object PrivateTabsLockRules {
     /** The regular tab «Regular tabs» steps back to: the last one used, or none (a new tab opens). */
     fun regularTabToShow(tabs: List<BrowserTab>): BrowserTab? =
         tabs.filterNot(BrowserTab::isIncognito).maxByOrNull(BrowserTab::lastAccessedAt)
+
+    /** Recents preview is hidden whenever protected profile, private tab, or private overview shows. */
+    fun hidesRecentsPreview(
+        activeProfileProtected: Boolean,
+        selectedTabPrivate: Boolean,
+        privateOverviewVisible: Boolean,
+    ): Boolean = activeProfileProtected || selectedTabPrivate || privateOverviewVisible
 }
 
 /**
@@ -64,6 +71,13 @@ class PrivateTabsLock internal constructor(
 
     var isLocked by mutableStateOf(false)
         private set
+
+    var isPrivateOverviewVisible by mutableStateOf(false)
+        private set
+
+    fun onPrivateOverviewVisibilityChanged(visible: Boolean) {
+        isPrivateOverviewVisible = visible
+    }
 
     private var promptPending = false
     private var authAttemptId = 0L

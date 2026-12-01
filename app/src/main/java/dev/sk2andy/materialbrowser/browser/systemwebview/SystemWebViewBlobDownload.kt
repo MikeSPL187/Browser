@@ -37,6 +37,7 @@ internal class SystemWebViewBlobDownloadTransfer(
 ) : AutoCloseable {
     private data class Operation(
         val id: Int,
+        val token: String,
         val blobUrl: String,
         val pageUrl: String,
         val contentDisposition: String?,
@@ -52,7 +53,6 @@ internal class SystemWebViewBlobDownloadTransfer(
         var timeout: Runnable? = null,
     )
 
-    private val token = UUID.randomUUID().toString().replace("-", "")
     private val operations = ConcurrentHashMap<Int, Operation>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { runnable ->
@@ -82,8 +82,10 @@ internal class SystemWebViewBlobDownloadTransfer(
             return null
         }
         val id = DownloadRuntimeRegistry.nextTransferId()
+        val operationToken = UUID.randomUUID().toString().replace("-", "")
         val operation = Operation(
             id = id,
+            token = operationToken,
             blobUrl = blobUrl,
             pageUrl = safePageUrl,
             contentDisposition = contentDisposition,
@@ -94,7 +96,7 @@ internal class SystemWebViewBlobDownloadTransfer(
         operations[id] = operation
         webView.evaluateJavascript(
             SystemWebViewBlobDownloadScript.create(
-                token = token,
+                token = operationToken,
                 id = id,
                 blobUrl = blobUrl,
                 reportedMimeType = mimeType,
@@ -107,7 +109,7 @@ internal class SystemWebViewBlobDownloadTransfer(
 
     fun cancelAll() {
         if (closed) return
-        io.execute {
+        runIo {
             operations.values.toList().forEach { operation ->
                 fail(operation, GeckoDownloadFailure.Cancelled)
             }
@@ -117,7 +119,7 @@ internal class SystemWebViewBlobDownloadTransfer(
     override fun close() {
         if (closed) return
         closed = true
-        io.execute {
+        runIo {
             operations.values.toList().forEach { operation ->
                 fail(operation, GeckoDownloadFailure.Cancelled)
             }
@@ -151,19 +153,20 @@ internal class SystemWebViewBlobDownloadTransfer(
         isMainFrame: Boolean,
         replyProxy: JavaScriptReplyProxy,
     ) {
-        val message = SystemWebViewBlobDownloadMessage.parse(raw, token) ?: return
+        if (closed) return
+        val message = SystemWebViewBlobDownloadMessage.parse(raw) { id -> operations[id]?.token } ?: return
         val operation = operations[message.id] ?: return
         if (
             !isMainFrame ||
             !SystemWebViewBlobDownloadRules.isSameOrigin(sourceOrigin.toString(), operation.pageUrl)
         ) {
-            io.execute {
+            runIo {
                 fail(operation, GeckoDownloadFailure.InvalidRequest)
                 reply(replyProxy, message, accepted = false)
             }
             return
         }
-        io.execute {
+        runIo {
             val accepted = synchronized(operation) {
                 if (operation.terminal.get() || operation.nextSequence != message.sequence) {
                     fail(operation, GeckoDownloadFailure.InvalidRequest)
@@ -352,8 +355,12 @@ internal class SystemWebViewBlobDownloadTransfer(
 
     private fun cancel(id: Int, reason: GeckoDownloadFailure) {
         if (!closed) {
-            io.execute { operations[id]?.let { operation -> fail(operation, reason) } }
+            runIo { operations[id]?.let { operation -> fail(operation, reason) } }
         }
+    }
+
+    private fun runIo(task: () -> Unit) {
+        if (!io.isShutdown) runCatching { io.execute(task) }
     }
 
     private fun fail(operation: Operation, reason: GeckoDownloadFailure) {
@@ -467,12 +474,17 @@ internal sealed interface SystemWebViewBlobDownloadMessage {
     ) : SystemWebViewBlobDownloadMessage
 
     companion object {
-        fun parse(raw: String?, expectedToken: String): SystemWebViewBlobDownloadMessage? {
+        fun parse(raw: String?, expectedToken: String): SystemWebViewBlobDownloadMessage? =
+            parse(raw) { expectedToken }
+
+        fun parse(raw: String?, tokenForId: (Int) -> String?): SystemWebViewBlobDownloadMessage? {
             if (raw == null || raw.length !in 1..MAX_MESSAGE_LENGTH) return null
             return runCatching {
                 val json = JSONObject(raw)
-                if (json.optInt("v") != 1 || json.optString("token") != expectedToken) return null
+                if (json.optInt("v") != 1) return null
                 val id = json.optInt("id").takeIf { it > 0 } ?: return null
+                val expectedToken = tokenForId(id)?.takeIf(String::isNotEmpty) ?: return null
+                if (json.optString("token") != expectedToken) return null
                 val sequence = json.optInt("sequence", -1).takeIf { it >= 0 } ?: return null
                 when (json.optString("type")) {
                     "start" -> Start(

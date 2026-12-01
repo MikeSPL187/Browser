@@ -50,6 +50,38 @@ class PrivateTabsLockRulesTest {
         assertEquals("recent", PrivateTabsLockRules.regularTabToShow(tabs)?.id)
         assertNull(PrivateTabsLockRules.regularTabToShow(listOf(BrowserTab("p", 1L, isIncognito = true))))
     }
+
+    @Test
+    fun `recents preview is hidden for protected profile, private tab, or private overview`() {
+        assertFalse(
+            PrivateTabsLockRules.hidesRecentsPreview(
+                activeProfileProtected = false,
+                selectedTabPrivate = false,
+                privateOverviewVisible = false,
+            ),
+        )
+        assertTrue(
+            PrivateTabsLockRules.hidesRecentsPreview(
+                activeProfileProtected = true,
+                selectedTabPrivate = false,
+                privateOverviewVisible = false,
+            ),
+        )
+        assertTrue(
+            PrivateTabsLockRules.hidesRecentsPreview(
+                activeProfileProtected = false,
+                selectedTabPrivate = true,
+                privateOverviewVisible = false,
+            ),
+        )
+        assertTrue(
+            PrivateTabsLockRules.hidesRecentsPreview(
+                activeProfileProtected = false,
+                selectedTabPrivate = false,
+                privateOverviewVisible = true,
+            ),
+        )
+    }
 }
 
 class PrivateTabsLockTest {

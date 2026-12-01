@@ -39,6 +39,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -182,6 +183,10 @@ private fun OverviewContent(
     var query by rememberSaveable { mutableStateOf("") }
     var privateSegment by rememberSaveable {
         mutableStateOf(V5TabOverviewRules.initialSegmentIsPrivate(controller.selectedTab.isIncognito, counts))
+    }
+    DisposableEffect(visible, privateSegment) {
+        controller.privateTabsLock.onPrivateOverviewVisibilityChanged(visible && privateSegment)
+        onDispose { controller.privateTabsLock.onPrivateOverviewVisibilityChanged(false) }
     }
     // The tabs «Close all» asked about: the ones on screen when it was chosen (О-1).
     var closeAllIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }

@@ -11,7 +11,7 @@
 - **план v5 (AAA): решения владельца 2026-10-10, бюджеты, функции, дорожная карта V0–V29 — `plan-v5.md`.**
 
 
-_Обновлено: 2026-12-01 01:50 МСК (автономная сессия: #632 слит — Sync CI на Go 1.27.4 зелёный; Этап 3 PR `V-18..V-21` — WebRTC SystemWebView, опасные схемы, уборка FileCapture/stager, IDN в error pages и v5 UI)._
+_Обновлено: 2026-12-01 03:18 МСК (автономная сессия: #632 и #633 слиты; Этап 3 PR `V-22..V-25` — SensitiveClipboard, PasswordsActivity/CredentialVaultSession, защита Recents/обзора приватных вкладок и profileProcessLifecycleObserver, валидация загрузок)._
 
 ## Сессии
 

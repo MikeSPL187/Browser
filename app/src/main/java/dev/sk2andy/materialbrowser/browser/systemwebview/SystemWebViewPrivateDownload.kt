@@ -7,14 +7,17 @@ import android.os.Looper
 import dev.sk2andy.materialbrowser.browser.downloads.CandyDownloadNotifier
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamEntry
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferStart
 import dev.sk2andy.materialbrowser.browser.engine.MediaStoreDownloadStreamSink
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.data.DownloadRetry
 import dev.sk2andy.materialbrowser.data.DownloadRetryUnavailable
 import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
+import dev.sk2andy.materialbrowser.data.SafeDownloadValues
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -64,7 +67,9 @@ internal class SystemWebViewPrivateDownloadTransfer(
     ): GeckoDownloadCancellation {
         val id = DownloadRuntimeRegistry.nextTransferId()
         val cancelled = AtomicBoolean(false)
-        io.execute { transfer(id, request, listener, cancelled) }
+        if (detached || io.isShutdown || runCatching { io.execute { transfer(id, request, listener, cancelled) } }.isFailure) {
+            dispatch { listener.onFailed(GeckoDownloadFailure.Cancelled) }
+        }
         return GeckoDownloadCancellation { cancelled.set(true) }
     }
 
@@ -72,6 +77,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
     override fun close() {
         detached = true
         retryRequests.keys.toList().forEach { id -> forgetRetry(id) }
+        io.shutdown()
     }
 
     /** Lets the failed or cancelled row of [id] start again with the same [request]. */
@@ -99,7 +105,13 @@ internal class SystemWebViewPrivateDownloadTransfer(
             return false
         }
         val id = DownloadRuntimeRegistry.nextTransferId()
-        io.execute { transfer(id, request, RetryListener, AtomicBoolean(false), replaces = failedId) }
+        if (detached || io.isShutdown || runCatching {
+                io.execute { transfer(id, request, RetryListener, AtomicBoolean(false), replaces = failedId) }
+            }.isFailure
+        ) {
+            DownloadRuntimeRegistry.retryFailed(failedId, System.currentTimeMillis(), PRIVATE_CLOSED)
+            return false
+        }
         return true
     }
 
@@ -120,16 +132,23 @@ internal class SystemWebViewPrivateDownloadTransfer(
             val connection = connect(request, cancelled)
             try {
                 val total = connection.contentLengthLong
+                val candidateMime = SafeDownloadValues.mimeType(request.mimeType, request.url)
+                val safeFileName = SafeDownloadValues.fileName(
+                    request.url,
+                    GeckoDownloadResponseRules.syntheticContentDisposition(request.fileName),
+                    candidateMime,
+                )
+                val safeMimeType = SafeDownloadValues.finalMimeType(safeFileName, candidateMime)
                 val opened = try {
-                    sink.open(request.fileName, request.mimeType)
+                    sink.open(safeFileName, safeMimeType)
                 } catch (cause: Exception) {
                     throw StorageFailure(cause)
                 }
                 entry = opened
                 val start = GeckoDownloadTransferStart(
                     id = id,
-                    fileName = request.fileName,
-                    mimeType = request.mimeType,
+                    fileName = safeFileName,
+                    mimeType = safeMimeType,
                     sourceUrl = request.pageUrl ?: request.url,
                     referrer = null,
                     startedAtMillis = System.currentTimeMillis(),
@@ -166,6 +185,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
             } finally {
                 connection.disconnect()
             }
+        } catch (error: InvalidRequestFailure) {
+            GeckoDownloadFailure.InvalidRequest
         } catch (error: StorageFailure) {
             GeckoDownloadFailure.Storage
         } catch (error: HttpFailure) {
@@ -199,15 +220,18 @@ internal class SystemWebViewPrivateDownloadTransfer(
         request: SystemWebViewPrivateDownloadRequest,
         cancelled: AtomicBoolean,
     ): HttpURLConnection {
-        var url = request.url
+        var url = SystemWebViewPrivateDownloadRules.normalizeInitialUrl(request.url)
+            ?: throw InvalidRequestFailure()
+        val safeUserAgent = SystemWebViewPrivateDownloadRules.sanitizeHeaderValue(request.userAgent)
         repeat(SystemWebViewPrivateDownloadRules.MAX_REDIRECTS + 1) {
             if (cancelled.get()) throw IOException("Cancelled")
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = TIMEOUT_MILLIS
                 readTimeout = TIMEOUT_MILLIS
-                setRequestProperty("User-Agent", request.userAgent)
-                request.cookiesFor(url)?.takeIf(String::isNotBlank)?.let { setRequestProperty("Cookie", it) }
+                safeUserAgent?.let { setRequestProperty("User-Agent", it) }
+                SystemWebViewPrivateDownloadRules.sanitizeHeaderValue(request.cookiesFor(url))
+                    ?.let { setRequestProperty("Cookie", it) }
             }
             val status = connection.responseCode
             if (status in 200..299) return connection
@@ -244,6 +268,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     throw StorageFailure(cause)
                 }
                 received += count
+                if (total >= 0 && received > total) throw IOException("Download exceeded declared length")
                 val now = System.currentTimeMillis()
                 if (now - reportedAt >= PROGRESS_INTERVAL_MILLIS) {
                     reportedAt = now
@@ -260,6 +285,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
     private fun dispatch(action: () -> Unit) {
         mainHandler.post { if (!detached) action() }
     }
+
+    private class InvalidRequestFailure : IOException()
 
     private class StorageFailure(cause: Throwable) : IOException(cause)
 
@@ -284,6 +311,13 @@ internal class SystemWebViewPrivateDownloadTransfer(
 internal object SystemWebViewPrivateDownloadRules {
     const val MAX_REDIRECTS = 5
 
+    /** Only http(s) addresses without credentials or control characters may start a download. */
+    fun normalizeInitialUrl(url: String?): String? = BrowserUriPolicy.normalizeHttpUrl(url)
+
+    /** Rejects blank or CR/LF/NUL-tainted header values before they reach HttpURLConnection. */
+    fun sanitizeHeaderValue(value: String?): String? =
+        value?.trim()?.takeIf { it.isNotEmpty() && it.none { ch -> ch == '\r' || ch == '\n' || ch == '\u0000' } }
+
     /**
      * Where a redirect may lead: an http(s) address without credentials in it, never from HTTPS
      * down to plain HTTP. Anything else ends the download.
@@ -296,6 +330,6 @@ internal object SystemWebViewPrivateDownloadRules {
         if (scheme != "http" && scheme != "https") return null
         if (from.scheme.equals("https", ignoreCase = true) && scheme != "https") return null
         if (next.rawUserInfo != null || next.host.isNullOrBlank()) return null
-        next.toString()
+        BrowserUriPolicy.normalizeHttpUrl(next.toString())
     }.getOrNull()
 }
