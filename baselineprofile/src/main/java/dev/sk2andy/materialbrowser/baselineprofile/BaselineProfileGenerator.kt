@@ -18,7 +18,7 @@ class BaselineProfileGenerator {
     @Test
     fun startAndOpenAPage() = rule.collect(
         packageName = TARGET_PACKAGE,
-        includeInStartupProfile = false,
+        includeInStartupProfile = true,
     ) {
         pressHome()
         startActivityAndWait()

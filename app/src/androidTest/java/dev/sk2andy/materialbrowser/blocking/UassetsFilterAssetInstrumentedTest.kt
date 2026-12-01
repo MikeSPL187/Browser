@@ -37,7 +37,7 @@ class UassetsFilterAssetInstrumentedTest {
 
     @Test
     fun compiledAssetsMatchPinnedSourceThroughProductionParser() {
-        val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val source = assets.open("uassets_filters_source.txt").bufferedReader().use { it.readText() }
         val preview = CandySubscriptionRules.validatePreview(
             CandyFilterPresets.UBLOCK_ORIGIN_BASE_URL,

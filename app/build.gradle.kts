@@ -281,6 +281,7 @@ android {
 
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             buildConfigField("boolean", "ENABLE_GITHUB_UPDATES", "true")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
@@ -303,13 +304,15 @@ android {
             matchingFallbacks += listOf("release")
         }
 
-        // Release code without R8 renaming, debug-signed and profileable by the shell: the baseline
-        // profile generator and the startup benchmark (:baselineprofile) run against it. Release
-        // builds map src/main/baseline-prof.txt through R8 themselves.
+        // Release code with R8 shrinking/resource shrinking and -dontobfuscate, debug-signed and
+        // profileable by the shell: the baseline profile generator and startup benchmark
+        // (:baselineprofile) run against it while keeping generated baseline-prof.txt readable.
         create("benchmark") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFile("proguard-benchmark-rules.pro")
             applicationIdSuffix = ".benchmark"
             versionNameSuffix = "-benchmark"
             manifestPlaceholders["appLabel"] = "Vola Benchmark"
@@ -389,6 +392,7 @@ android {
     }
 
     androidResources {
+        localeFilters += listOf("en", "ru")
         if (!performanceDiagnostics.get()) {
             ignoreAssetsPatterns += "dom_probe.js"
         }
@@ -453,9 +457,8 @@ tasks.matching { task ->
 }
 
 val generateGeckoPrivacyRuleAssets by tasks.registering(Sync::class) {
-    val ruleAssets = listOf("candy_default_rules.txt")
-    from(ruleAssets.map { fileName -> layout.projectDirectory.file("src/main/assets/$fileName") })
-    // Vola's own Gecko blocker reads the network filter lists from its extension.
+    // Vola's own Gecko blocker reads the network filter lists (including candy_default_rules.txt)
+    // from its extension.
     from(layout.projectDirectory.dir("src/blocking/assets")) { include("*.txt") }
     // Lists only the Gecko blocker reads (System WebView has no use for them).
     from(layout.projectDirectory.dir("src/blocking/gecko")) { include("*.txt") }

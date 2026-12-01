@@ -11,6 +11,7 @@ ADVANCED_SOURCE_NAMES="filters.txt filters-general.txt filters-mobile.txt filter
 LICENSE_URL="$SOURCE_ROOT/LICENSE"
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 ASSET_DIR="$PROJECT_DIR/app/src/main/assets"
+ANDROID_TEST_ASSET_DIR="$PROJECT_DIR/app/src/androidTest/assets"
 BLOCKING_ASSET_DIR="$PROJECT_DIR/app/src/blocking/assets"
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
@@ -196,8 +197,7 @@ write_header() {
     printf '%s\n' '- Literal :has-text and :remove rules use Candy-owned bounded declarative runtime.'
     printf '%s\n' '- +js(nowoif) is translated into Candy-owned window.open policy; no upstream JavaScript is shipped.'
     printf '%s\n' '- Regexes, redirects, arbitrary scriptlets, and trusted JavaScript are excluded.'
-    printf '%s\n' '- The complete pinned input is shipped as uassets_filters_source.txt.'
-    printf '%s\n' '- Additional advanced inputs are shipped as uassets_advanced_filters_source.txt.'
+    printf '%s\n' "- The complete pinned input (uassets_filters_source.txt) and additional advanced inputs (uassets_advanced_filters_source.txt) are preserved in the GPLv3 §6 corresponding source repository at https://github.com/MikeSPL187/Browser (app/src/androidTest/assets/, pinned uAssets revision $SOURCE_REVISION)."
     printf '%s\n' '- scripts/update_uassets_filters.sh is the corresponding transformation source.'
     printf '%s\n' ''
     cat "$TEMP_DIR/license.txt"
@@ -209,11 +209,12 @@ mv "$TEMP_DIR/uassets_blocked_host_pairs.txt" "$BLOCKING_ASSET_DIR/uassets_block
 mv "$TEMP_DIR/uassets_allowed_host_pairs.txt" "$BLOCKING_ASSET_DIR/uassets_allowed_host_pairs.txt"
 mv "$TEMP_DIR/uassets_cosmetic_rules.txt" "$BLOCKING_ASSET_DIR/uassets_cosmetic_rules.txt"
 mv "$TEMP_DIR/uassets_advanced_filters.txt" "$BLOCKING_ASSET_DIR/uassets_advanced_filters.txt"
+mkdir -p "$ANDROID_TEST_ASSET_DIR"
 mv "$TEMP_DIR/uassets_advanced_filters_source.txt" \
-    "$ASSET_DIR/uassets_advanced_filters_source.txt"
+    "$ANDROID_TEST_ASSET_DIR/uassets_advanced_filters_source.txt"
 mv "$TEMP_DIR/uassets_procedural_cosmetic_rules.txt" \
     "$BLOCKING_ASSET_DIR/uassets_procedural_cosmetic_rules.txt"
 mv "$TEMP_DIR/uassets.LICENSE.txt" "$ASSET_DIR/uassets.LICENSE.txt"
-mv "$TEMP_DIR/source.txt" "$ASSET_DIR/uassets_filters_source.txt"
+mv "$TEMP_DIR/source.txt" "$ANDROID_TEST_ASSET_DIR/uassets_filters_source.txt"
 
 echo "Wrote $BLOCK_HOST_COUNT hosts, $BLOCK_PAIR_COUNT block pairs, and $ALLOW_PAIR_COUNT allow pairs"
