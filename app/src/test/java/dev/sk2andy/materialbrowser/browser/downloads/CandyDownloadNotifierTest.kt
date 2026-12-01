@@ -1,7 +1,9 @@
 package dev.sk2andy.materialbrowser.browser.downloads
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CandyDownloadNotifierTest {
@@ -12,5 +14,55 @@ class CandyDownloadNotifierTest {
         assertEquals(0, CandyDownloadNotifier.progressPercent(received = -10L, total = 200L))
         assertEquals(50, CandyDownloadNotifier.progressPercent(received = 100L, total = 200L))
         assertEquals(100, CandyDownloadNotifier.progressPercent(received = 300L, total = 200L))
+    }
+
+    @Test
+    fun `progress throttle passes first update, suppresses within 400ms, and passes after window`() {
+        var now = 1_000L
+        val throttle = CandyDownloadNotifier.ProgressThrottle(
+            throttleMillis = CandyDownloadNotifier.PROGRESS_THROTTLE_MILLIS,
+            nowMillis = { now },
+        )
+
+        assertTrue(throttle.shouldNotify(transferId = 7, progressPercent = 10))
+        now += 100L
+        assertFalse(throttle.shouldNotify(transferId = 7, progressPercent = 20))
+        now += 299L
+        assertFalse(throttle.shouldNotify(transferId = 7, progressPercent = 30))
+        now += 1L
+        assertTrue(throttle.shouldNotify(transferId = 7, progressPercent = 40))
+    }
+
+    @Test
+    fun `100 percent bypasses throttling and clear resets window`() {
+        var now = 500L
+        val throttle = CandyDownloadNotifier.ProgressThrottle(
+            throttleMillis = CandyDownloadNotifier.PROGRESS_THROTTLE_MILLIS,
+            nowMillis = { now },
+        )
+
+        assertTrue(throttle.shouldNotify(transferId = 11, progressPercent = 50))
+        now += 50L
+        assertFalse(throttle.shouldNotify(transferId = 11, progressPercent = 75))
+        assertTrue(throttle.shouldNotify(transferId = 11, progressPercent = 100))
+
+        throttle.clear(transferId = 11)
+        now += 10L
+        assertTrue(throttle.shouldNotify(transferId = 11, progressPercent = 15))
+    }
+
+    @Test
+    fun `throttle tracks transfers independently`() {
+        var now = 100L
+        val throttle = CandyDownloadNotifier.ProgressThrottle(
+            throttleMillis = CandyDownloadNotifier.PROGRESS_THROTTLE_MILLIS,
+            nowMillis = { now },
+        )
+
+        assertTrue(throttle.shouldNotify(transferId = 1, progressPercent = 10))
+        assertTrue(throttle.shouldNotify(transferId = 2, progressPercent = 10))
+        now += 50L
+        assertFalse(throttle.shouldNotify(transferId = 1, progressPercent = 20))
+        assertFalse(throttle.shouldNotify(transferId = 2, progressPercent = 20))
     }
 }

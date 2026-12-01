@@ -330,12 +330,13 @@ fun ReaderStudioScreen(
     onOpenLink: (String) -> Unit,
     /** Opens with «Reading view» shown, for previews. */
     initialSettingsVisible: Boolean = false,
+    initialSnapshot: ReaderSnapshot? = null,
 ) {
     var library by remember(isPrivate) { mutableStateOf(ReaderLibraryState()) }
-    var activeDocument by remember(result) {
-        mutableStateOf((result as? ReaderExtractionResult.Success)?.document)
+    var activeDocument by remember(result, initialSnapshot) {
+        mutableStateOf(initialSnapshot?.document ?: (result as? ReaderExtractionResult.Success)?.document)
     }
-    var activeSnapshot by remember { mutableStateOf<ReaderSnapshot?>(null) }
+    var activeSnapshot by remember(initialSnapshot) { mutableStateOf(initialSnapshot) }
     var libraryVisible by remember { mutableStateOf(false) }
     var settingsVisible by remember { mutableStateOf(initialSettingsVisible) }
     var libraryLoaded by remember(isPrivate) { mutableStateOf(isPrivate) }

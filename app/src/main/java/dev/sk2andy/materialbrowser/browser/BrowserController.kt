@@ -1322,6 +1322,7 @@ class BrowserController(
 
     /** Restored tabs of workspaces whose stored entry is unreadable: saved back, never shown. */
     private var unreadableWorkspaceTabs = emptyList<BrowserTab>()
+    private var createdFallbackBlankTabId: String? = null
 
     /** Bumps when a workspace deletion fails; the browser screen answers with a snackbar. */
     var workspaceDeletionFailures by mutableIntStateOf(0)
@@ -2296,7 +2297,11 @@ class BrowserController(
             snoozedTabs.clear()
             snoozedTabs += remaining
         }
-        if (activeTabs.isEmpty()) tabs += newTabState(nowMillis = nowMillis)
+        if (activeTabs.isEmpty()) {
+            val fallbackTab = newTabState(nowMillis = nowMillis)
+            tabs += fallbackTab
+            createdFallbackBlankTabId = fallbackTab.id
+        }
         val rememberedSelection = profiles.first { it.id == activeProfileId }.selectedTabId
         selectedTabId = rememberedSelection
             ?.takeIf { id -> activeTabs.any { it.id == id } }
@@ -2329,7 +2334,11 @@ class BrowserController(
                 tabs += startupSnapshot.tabs
                 snoozedTabs.clear()
                 snoozedTabs += startupSnapshot.snoozedTabs
-                if (activeTabs.isEmpty()) tabs += newTabState(nowMillis = nowMillis)
+                if (activeTabs.isEmpty()) {
+                    val fallbackTab = newTabState(nowMillis = nowMillis)
+                    tabs += fallbackTab
+                    createdFallbackBlankTabId = fallbackTab.id
+                }
                 selectedTabId = rememberedSelection
                     ?.takeIf { id -> activeTabs.any { it.id == id } }
                     ?: restoredSelection?.takeIf { id -> activeTabs.any { it.id == id } }
@@ -9193,6 +9202,48 @@ class BrowserController(
         store.flush()
     }
 
+    internal fun restoreRetainedPrivateTabs(
+        retainedTabs: List<BrowserTab>,
+        selectedPrivateTabId: String?,
+    ) {
+        if (retainedTabs.isEmpty() || !isProfileIsolationSupported) return
+        val profileIds = profiles.mapTo(mutableSetOf(), BrowserProfile::id)
+        val existingIds = tabs.mapTo(mutableSetOf(), BrowserTab::id)
+        val availableSlots = (MAX_TABS - tabs.size).coerceAtLeast(0)
+        val toRestore = retainedTabs.asSequence()
+            .filter { tab ->
+                tab.isIncognito &&
+                    tab.id !in existingIds &&
+                    tab.profileId in profileIds &&
+                    !isSyncedProfile(tab.profileId)
+            }
+            .map { tab ->
+                tab.copy(
+                    isLoading = false,
+                    progress = if (tab.url == BLANK_URL) 0 else 100,
+                )
+            }
+            .take(availableSlots)
+            .toList()
+        if (toRestore.isEmpty()) return
+        tabs += toRestore
+        val fallbackId = createdFallbackBlankTabId
+        if (fallbackId != null && toRestore.any { it.profileId == activeProfileId }) {
+            tabs.removeAll { it.id == fallbackId }
+            createdFallbackBlankTabId = null
+        }
+        val targetSelection = selectedPrivateTabId?.takeIf { id -> activeTabs.any { it.id == id } }
+        if (targetSelection != null) {
+            updateSelectedTabId(targetSelection)
+            rememberSelectedTab(activeProfileId, targetSelection)
+        } else if (activeTabs.none { it.id == selectedTabId } && activeTabs.isNotEmpty()) {
+            val fallbackSelection = activeTabs.first().id
+            updateSelectedTabId(fallbackSelection)
+            rememberSelectedTab(activeProfileId, fallbackSelection)
+        }
+        persist()
+    }
+
     fun onAppBackgrounded(nowElapsedRealtime: Long = SystemClock.elapsedRealtime()) {
         profileLock.onAppBackgrounded(nowElapsedRealtime)
         privateTabsLock.onAppBackgrounded()
@@ -9221,7 +9272,10 @@ class BrowserController(
         clearGeckoMediaPresentation()
     }
 
-    fun destroy(lockClosedProfiles: Boolean = false) {
+    fun destroy(
+        lockClosedProfiles: Boolean = false,
+        isChangingConfigurations: Boolean = false,
+    ) {
         stopInlineVideoGestureHaptic()
         mediaLayout.cancel()
         if (lockClosedProfiles) profileLock.onAppClosed()
@@ -9302,7 +9356,9 @@ class BrowserController(
         federatedLoginPopupTabIds.clear()
         federatedLoginCompatibilityTabIds.clear()
         destroyLinkPeekPreviewSessions()
-        if (tabs.any(BrowserTab::isIncognito)) prepareIncognitoProfileForRemoval()
+        if (!isChangingConfigurations && tabs.any(BrowserTab::isIncognito)) {
+            prepareIncognitoProfileForRemoval()
+        }
         geckoViewBindings.keys.toList().forEach(::detachBrowserEngineView)
         browserEngineSessions.keys.toList().forEach(::closeBrowserEngineSession)
         browserEngineSessionFactory.shutdown()
@@ -12506,7 +12562,6 @@ class BrowserController(
             .takeIf { id -> persistentProfiles.any { it.id == id } }
             ?: persistentProfiles.first().id
         store.saveProfiles(persistentProfiles, persistentActiveProfileId)
-        savePersistentFilterRules()
     }
 
     /**

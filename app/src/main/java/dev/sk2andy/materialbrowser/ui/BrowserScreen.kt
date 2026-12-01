@@ -105,6 +105,7 @@ import dev.sk2andy.materialbrowser.data.AddressSuggestion
 import dev.sk2andy.materialbrowser.data.FavoriteMutation
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionResult
 import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
+import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSession
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
@@ -208,6 +209,7 @@ internal fun BrowserScreen(
     webViewVideoOnlyPresentation: Boolean = false,
     videoOnlyPresentation: Boolean = webViewVideoOnlyPresentation,
     incomingBrowserNavigationRequestId: Int = 0,
+    incomingReadLaterSnapshotRequest: Pair<Int, String>? = null,
     externalLaunchTabId: String? = null,
     onReturnToExternalApp: () -> Unit = {},
     onExternalPreviewCommitted: (String) -> Unit = {},
@@ -286,6 +288,7 @@ internal fun BrowserScreen(
     var filterStudioSelectedRuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var readerStudioSession by remember { mutableStateOf<ReaderStudioSession?>(null) }
     var readerStudioResult by remember { mutableStateOf<ReaderExtractionResult?>(null) }
+    var readerStudioInitialSnapshot by remember { mutableStateOf<ReaderSnapshot?>(null) }
     var readerStudioRequestId by remember { mutableIntStateOf(0) }
     var clearDialogVisible by remember { mutableStateOf(false) }
     var pendingCapsuleDelete by remember { mutableStateOf<SiteCapsule?>(null) }
@@ -605,6 +608,7 @@ internal fun BrowserScreen(
     val favoriteAddedMessage = stringResource(R.string.favorite_added_confirmation)
     val favoriteRemovedMessage = stringResource(R.string.favorite_removed_confirmation)
     val snoozeConfirmationMessage = stringResource(R.string.snooze_confirmation)
+    val readLaterMissingMessage = stringResource(R.string.v5_read_later_deleted)
     val undoLabel = stringResource(R.string.action_undo)
     val showFavoriteMutation: (FavoriteMutation) -> Unit = { mutation ->
         rootView.performConfirmHaptic()
@@ -687,9 +691,58 @@ internal fun BrowserScreen(
         snoozedTabsVisible = false
         filterStudioVisible = false
         readerStudioSession = null
+        readerStudioInitialSnapshot = null
         privacyXRayTabId = null
         pendingCommand = null
         commandFeedback = null
+    }
+    LaunchedEffect(incomingReadLaterSnapshotRequest) {
+        val (_, snapshotId) = incomingReadLaterSnapshotRequest ?: return@LaunchedEffect
+        closeTabOverview()
+        addressEditor.close()
+        settingsVisible = false
+        snoozedTabsVisible = false
+        filterStudioVisible = false
+        privacyXRayTabId = null
+        pendingCommand = null
+        commandFeedback = null
+        readerStudioInitialSnapshot = null
+        readerStudioResult = null
+        val requestId = ++readerStudioRequestId
+        val hostTabId = controller.selectedTabId
+        readerStudioSession = ReaderStudioSession(
+            tabId = hostTabId,
+            sourceUrl = "",
+            isPrivate = false,
+            requestId = requestId,
+        )
+        readerLibraryRepository.load(isPrivate = false) { libraryState ->
+            if (!ReaderStudioSessionRules.acceptsResult(readerStudioSession, requestId)) {
+                return@load
+            }
+            val snapshot = libraryState.snapshots.firstOrNull { it.id == snapshotId }
+            if (snapshot == null) {
+                readerStudioSession = null
+                readerStudioInitialSnapshot = null
+                readerStudioResult = null
+                feedbackSnackbarJob?.cancel()
+                feedbackSnackbarJob = backAnimationScope.launch {
+                    feedbackSnackbarHostState.showSnackbar(
+                        message = readLaterMissingMessage,
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            } else {
+                readerStudioInitialSnapshot = snapshot
+                readerStudioSession = ReaderStudioSession(
+                    tabId = hostTabId,
+                    sourceUrl = snapshot.document.sourceUrl,
+                    isPrivate = false,
+                    requestId = requestId,
+                )
+                readerStudioResult = ReaderExtractionResult.Success(snapshot.document)
+            }
+        }
     }
     // «Open side by side» in the overview: the two cards show at once.
     LaunchedEffect(controller.splitView.openRequests) {
@@ -735,6 +788,7 @@ internal fun BrowserScreen(
         }
     }
     fun openReaderStudio() {
+        readerStudioInitialSnapshot = null
         readerStudioResult = null
         val requestId = ++readerStudioRequestId
         readerStudioSession = ReaderStudioSession(
@@ -1132,6 +1186,7 @@ internal fun BrowserScreen(
     LaunchedEffect(selectedTab.id, readerStudioSession) {
         if (ReaderStudioSessionRules.shouldClose(readerStudioSession, selectedTab.id)) {
             readerStudioSession = null
+            readerStudioInitialSnapshot = null
             readerStudioRequestId++
         }
     }
@@ -1206,7 +1261,10 @@ internal fun BrowserScreen(
                 }
             }
             when (target) {
-                BrowserBackTarget.ReaderStudio -> readerStudioSession = null
+                BrowserBackTarget.ReaderStudio -> {
+                    readerStudioSession = null
+                    readerStudioInitialSnapshot = null
+                }
                 BrowserBackTarget.FilterStudio -> filterStudioVisible = false
                 BrowserBackTarget.SnoozedTabs -> snoozedTabsVisible = false
                 BrowserBackTarget.SettingsSubpage -> {
@@ -1545,7 +1603,9 @@ internal fun BrowserScreen(
                 sourceUrl = session.sourceUrl,
                 isPrivate = session.isPrivate,
                 repository = readerLibraryRepository,
+                initialSnapshot = readerStudioInitialSnapshot,
                 onRetry = {
+                    readerStudioInitialSnapshot = null
                     readerStudioResult = null
                     val requestId = ++readerStudioRequestId
                     readerStudioSession = session.copy(requestId = requestId)
@@ -1559,14 +1619,27 @@ internal fun BrowserScreen(
                         }
                     }
                 },
-                onDismiss = { readerStudioSession = null },
+                onDismiss = {
+                    readerStudioSession = null
+                    readerStudioInitialSnapshot = null
+                },
                 onOpenOriginal = { url ->
                     readerStudioSession = null
-                    if (url != selectedTab.url) controller.openUrl(url)
+                    readerStudioInitialSnapshot = null
+                    if (selectedTab.isIncognito && !session.isPrivate) {
+                        controller.createTab(initialUrl = url, isIncognito = false)
+                    } else if (url != selectedTab.url) {
+                        controller.openUrl(url)
+                    }
                 },
                 onOpenLink = { url ->
                     readerStudioSession = null
-                    controller.openUrl(url)
+                    readerStudioInitialSnapshot = null
+                    if (selectedTab.isIncognito && !session.isPrivate) {
+                        controller.createTab(initialUrl = url, isIncognito = false)
+                    } else {
+                        controller.openUrl(url)
+                    }
                 },
             )
         }

@@ -16,6 +16,7 @@ import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionResult
 import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
+import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
 import dev.sk2andy.materialbrowser.reader.ListenSession
 import dev.sk2andy.materialbrowser.shared.ui.ReaderPalette
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioIcon
@@ -40,6 +41,7 @@ internal fun ReaderStudioScreen(
     onDismiss: () -> Unit,
     onOpenOriginal: (String) -> Unit,
     onOpenLink: (String) -> Unit,
+    initialSnapshot: ReaderSnapshot? = null,
 ) {
     val context = LocalContext.current
     SharedReaderStudioScreen(
@@ -58,6 +60,7 @@ internal fun ReaderStudioScreen(
         onDismiss = onDismiss,
         onOpenOriginal = onOpenOriginal,
         onOpenLink = onOpenLink,
+        initialSnapshot = initialSnapshot,
     )
 }
 
