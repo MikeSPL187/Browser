@@ -164,4 +164,30 @@ class ProfileFavoritesTest {
         assertTrue(called)
         assertTrue(storage.libraries.isEmpty())
     }
+
+    @Test
+    fun toggleAndUndoPersistThroughBackgroundExecutor() {
+        val queued = mutableListOf<() -> Unit>()
+        val asyncFavorites = ProfileFavorites(
+            storage = storage,
+            runInBackground = { task -> queued += task },
+            post = { task -> task() },
+            isDestroyed = { false },
+            pruneIcons = { _, _ -> },
+        )
+        asyncFavorites.select("work")
+        queued.clear()
+
+        val added = asyncFavorites.toggle("https://async.example/", "Async", now = 1)!!
+        assertTrue(storage.load("work").favorites.isEmpty())
+        assertTrue(queued.isNotEmpty())
+        queued.forEach { it() }
+        queued.clear()
+        assertEquals(listOf("https://async.example/"), storage.load("work").favorites.map(FavoriteEntry::url))
+
+        assertTrue(asyncFavorites.undo(added))
+        assertEquals(1, storage.load("work").favorites.size)
+        queued.forEach { it() }
+        assertTrue(storage.load("work").favorites.isEmpty())
+    }
 }

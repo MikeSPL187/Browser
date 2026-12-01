@@ -5,11 +5,13 @@ import android.util.JsonReader
 import dev.sk2andy.materialbrowser.VolaProject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.StringReader
 import java.net.URL
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 internal class GitHubAppUpdateChecker {
@@ -18,9 +20,13 @@ internal class GitHubAppUpdateChecker {
         channel: AppReleaseChannel,
     ): AvailableAppUpdate? =
         withContext(Dispatchers.IO) {
+            val activeConnection = AtomicReference<HttpsURLConnection?>()
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { activeConnection.getAndSet(null)?.disconnect() }
+            }
             try {
                 ensureActive()
-                val release = fetchLatestRelease()
+                val release = fetchLatestRelease(activeConnection)
                 ensureActive()
                 AppUpdateRules.findAvailableUpdate(
                     currentVersionName = currentVersionName,
@@ -31,12 +37,19 @@ internal class GitHubAppUpdateChecker {
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
+                ensureActive()
                 null
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { activeConnection.getAndSet(null)?.disconnect() }
             }
         }
 
-    private fun fetchLatestRelease(): GitHubReleaseMetadata {
+    private fun fetchLatestRelease(
+        activeConnection: AtomicReference<HttpsURLConnection?>,
+    ): GitHubReleaseMetadata {
         val connection = URL(LATEST_RELEASE_URL).openConnection() as HttpsURLConnection
+        activeConnection.set(connection)
         return try {
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
             connection.readTimeout = READ_TIMEOUT_MILLIS
@@ -48,6 +61,7 @@ internal class GitHubAppUpdateChecker {
             val json = connection.inputStream.bufferedReader(Charsets.UTF_8).use(::readBounded)
             JsonReader(StringReader(json)).use(::readRelease)
         } finally {
+            activeConnection.compareAndSet(connection, null)
             connection.disconnect()
         }
     }

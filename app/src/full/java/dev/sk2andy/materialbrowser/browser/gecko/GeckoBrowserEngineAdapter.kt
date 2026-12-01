@@ -322,7 +322,15 @@ internal class GeckoBrowserEngineSessionFactory(
             onActiveChanged = { active ->
                 runtime.toppings.setActiveTab(tabId.takeIf { active })
             },
-            onClosed = { sessions.remove(session) },
+            onClosed = {
+                sessions.remove(session)
+                if (extensionSessionIdentities[tabId]?.generation == generation) {
+                    extensionSessionIdentities.remove(tabId)
+                }
+                if (extensionSessionGenerations[tabId] == generation) {
+                    extensionSessionGenerations.remove(tabId)
+                }
+            },
         ).also { adapter -> sessions[session] = adapter }
     }
 }

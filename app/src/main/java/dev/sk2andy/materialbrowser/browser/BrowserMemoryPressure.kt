@@ -15,6 +15,7 @@ internal class BrowserMemoryPressure(
     context: Context,
     private val limit: () -> Int,
     private val trim: (limit: Int) -> Unit,
+    private val trimVisualCaches: () -> Unit = {},
 ) : ComponentCallbacks2, AutoCloseable {
     private val application = context.applicationContext
     private var listening = true
@@ -25,6 +26,7 @@ internal class BrowserMemoryPressure(
 
     override fun onTrimMemory(level: Int) {
         if (!listening) return
+        if (BrowserSessionResidencyRules.shouldTrimVisualCaches(level)) trimVisualCaches()
         BrowserSessionResidencyRules.pressureLimit(level, limit())?.let(trim)
     }
 

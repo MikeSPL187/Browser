@@ -45,6 +45,14 @@ class AppDataTransferLockTest {
         assertFalse(AppDataTransferLock.isActive(stateDir, packageName, inspector))
     }
 
+    @Test
+    fun `isActive fast-paths without creating state directory when no lock file exists`() {
+        val missingDir = java.io.File(temporaryFolder.root, "absent-transfer-state")
+        assertFalse(missingDir.exists())
+        assertFalse(AppDataTransferLock.isActive(missingDir, "io.github.mikespl187.vola"))
+        assertFalse(missingDir.exists())
+    }
+
     private class FakeProcessInspector(
         val ticks: MutableMap<Int, Long>,
         val commands: MutableMap<Int, String>,

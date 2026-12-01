@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserSessionResidencyRulesTest {
@@ -170,5 +172,14 @@ class BrowserSessionResidencyRulesTest {
         )
 
         assertEquals(listOf("a", "b", "middle", "recent"), unloads)
+    }
+
+    @Test
+    fun `visual caches trim on low memory and when UI hides but not on mild warnings`() {
+        assertFalse(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 5))
+        assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 10))
+        assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 15))
+        assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 20))
+        assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 80))
     }
 }

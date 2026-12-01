@@ -476,7 +476,7 @@ class BrowserController(
         private set
     var residentTabLimit by mutableIntStateOf(BrowserSessionResidencyRules.DEFAULT_LIMIT)
         private set
-    private val memoryPressure = BrowserMemoryPressure(activity, { residentTabLimit }, ::trimResidentSessions)
+    private val memoryPressure = BrowserMemoryPressure(activity, { residentTabLimit }, ::trimResidentSessions, ::trimVisualCachesOnMemoryPressure)
     var searchEngine by mutableStateOf(SearchEngine.Google)
         private set
     var pageTranslationProvider by mutableStateOf(PageTranslationProvider.Google)
@@ -9268,6 +9268,7 @@ class BrowserController(
         federatedLoginOffers.clear()
         captchaOffers.clear()
         pageTranslation.clear()
+        onDeviceTranslation.detachAll()
         crashedTabs.clearAll()
         permissionAccess.cancelPending()
         pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
@@ -11479,12 +11480,14 @@ class BrowserController(
         }
     }
 
+    private fun trimVisualCachesOnMemoryPressure() {
+        val kept = setOfNotNull(selectedTabId, splitView.companionTabId, closedTabUndoOffer?.tab?.id)
+        previews.keys.toList().filterNot(kept::contains).forEach(previews::remove)
+        releaseActiveProfileTabSwitcherWallpaper()
+    }
+
     private fun trimResidentSessions(limit: Int = residentTabLimit) {
-        val evictionIds = residentSessionAccess.evictionOrder(
-            residentTabIds = browserEngineSessions.keys,
-            protectedTabIds = protectedResidentTabIds(),
-            limit = limit,
-        )
+        val evictionIds = residentSessionAccess.evictionOrder(browserEngineSessions.keys, protectedResidentTabIds(), limit)
         if (evictionIds.isEmpty()) return
         evictionIds.forEach(::evictResidentSession)
         engineViewRevision++
@@ -11502,14 +11505,8 @@ class BrowserController(
         addAll(transientPopupTabIds)
         addAll(activeFederatedLoginFlowTabIds())
         blockedPopupOffer?.popupTabId?.let(::add)
-        pendingPopupNavigations.forEach { (popupTabId, pending) ->
-            add(popupTabId)
-            add(pending.openerTabId)
-        }
-        pendingPopunderNavigations.values.forEach { pending ->
-            add(pending.openerTabId)
-            add(pending.popupTabId)
-        }
+        pendingPopupNavigations.forEach { (popupTabId, pending) -> add(popupTabId); add(pending.openerTabId) }
+        pendingPopunderNavigations.values.forEach { pending -> add(pending.openerTabId); add(pending.popupTabId) }
         browserEngineSessions.keys.filterTo(this) { id -> hasPermissionActivity(id) || geckoMediaStates[id]?.isPlaying == true }
     }
 

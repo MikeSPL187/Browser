@@ -98,14 +98,17 @@ internal class SyncTabOutbox(
 
     fun ignoreSupersededRemoteNavigationEvent(event: BrowserEngineEvent): Boolean {
         val safeUrl = event.address?.let(BrowserUriPolicy::normalizeHttpUrl) ?: return false
-        if (safeUrl !in supersededRemoteNavigationUrls[event.tabId].orEmpty()) return false
+        val superseded = supersededRemoteNavigationUrls[event.tabId] ?: return false
+        if (safeUrl !in superseded) return false
         if (
             event.type == BrowserEngineEventType.NavigationCommitted ||
             event.type == BrowserEngineEventType.NavigationFailed ||
             event.isLoading == false
         ) {
+            superseded.remove(safeUrl)
+            if (superseded.isEmpty()) supersededRemoteNavigationUrls.remove(event.tabId)
             val expectedUrl = remoteNavigationUrls[event.tabId] ?: return true
-            host.loadRemoteNavigation(event.tabId, expectedUrl)
+            if (!host.isDestroyed) host.loadRemoteNavigation(event.tabId, expectedUrl)
         }
         return true
     }
@@ -140,7 +143,7 @@ internal class SyncTabOutbox(
         tabId: String,
         remoteNavigationFinished: Boolean = false,
     ) {
-        if (host.isSessionEphemeralTab(tabId)) {
+        if (host.isDestroyed || host.isSessionEphemeralTab(tabId)) {
             pendingNavigationRunnables.remove(tabId)?.let(mainThread::cancel)
             return
         }
@@ -163,7 +166,7 @@ internal class SyncTabOutbox(
     }
 
     fun enqueueTab(tabId: String, forceOpen: Boolean = false) {
-        if (host.isSessionEphemeralTab(tabId)) return
+        if (host.isDestroyed || host.isSessionEphemeralTab(tabId)) return
         val tab = host.tabs.firstOrNull { it.id == tabId } ?: return
         val targetDeviceId = host.syncTargetDeviceId(tab.profileId) ?: return
         val tabIndex = host.tabs.filter { candidate ->
@@ -207,10 +210,11 @@ internal class SyncTabOutbox(
     }
 
     fun enqueueClose(tab: BrowserTab) {
-        if (host.isSessionEphemeralTab(tab.id)) return
+        if (host.isDestroyed || host.isSessionEphemeralTab(tab.id)) return
         val candyId = tab.syncCandyId ?: return
         val targetDeviceId = host.syncTargetDeviceId(tab.profileId) ?: return
         pendingNavigationRunnables.remove(tab.id)?.let(mainThread::cancel)
+        forgetNavigation(tab.id)
         locallyPendingCandyIds.remove(candyId)
         pendingReopenMutationIds.remove(candyId)
         mutate(
@@ -223,6 +227,7 @@ internal class SyncTabOutbox(
     }
 
     fun enqueueOrder(profileId: String) {
+        if (host.isDestroyed) return
         val targetDeviceId = host.syncTargetDeviceId(profileId) ?: return
         val orderedCandyIds = host.tabs.filter { tab ->
             tab.profileId == profileId && !host.isSessionEphemeralTab(tab.id)
@@ -238,7 +243,7 @@ internal class SyncTabOutbox(
     }
 
     fun enqueuePinned(tabId: String, pinned: Boolean) {
-        if (host.isSessionEphemeralTab(tabId)) return
+        if (host.isDestroyed || host.isSessionEphemeralTab(tabId)) return
         val tab = host.tabs.firstOrNull { it.id == tabId } ?: return
         val candyId = tab.syncCandyId ?: return
         val targetDeviceId = host.syncTargetDeviceId(tab.profileId) ?: return
@@ -256,6 +261,7 @@ internal class SyncTabOutbox(
         mutation: SyncPendingMutation,
         onComplete: (() -> Unit)? = null,
     ) {
+        if (host.isDestroyed) return
         mutationObserverForTesting?.invoke(mutation)
         val future = send(mutation)
         if (onComplete != null) {
@@ -270,6 +276,8 @@ internal class SyncTabOutbox(
     fun close() {
         pendingNavigationRunnables.values.forEach(mainThread::cancel)
         pendingNavigationRunnables.clear()
+        pendingLocalNavigationUrls.clear()
+        locallyPendingCandyIds.clear()
         pendingReopenMutationIds.clear()
         remoteNavigationUrls.clear()
         supersededRemoteNavigationUrls.clear()
