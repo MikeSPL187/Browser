@@ -25,7 +25,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SIZE_BASELINE = Path(__file__).resolve().parent / "size-baseline.json"
-SOURCE_ROOTS = ("app/src/main/java/", "shared/src/commonMain/", "shared/src/androidMain/")
+SOURCE_ROOTS = (
+    "app/src/main/java/",
+    "app/src/full/java/",
+    "app/src/systemwebview/java/",
+    "shared/src/commonMain/",
+    "shared/src/androidMain/",
+)
 STRINGS_GLOB = "app/src/main/res/values*/strings.xml"
 
 # Engine types belong to the adapters (CLAUDE.md rule 1). userscript injects scripts into WebView

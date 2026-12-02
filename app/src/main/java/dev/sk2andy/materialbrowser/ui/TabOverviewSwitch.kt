@@ -30,7 +30,6 @@ internal fun TabOverview(
     onExitHeroVisibilityChanged: (Boolean) -> Unit,
     onToggleFavoriteTab: (String) -> Unit,
     onSnoozeTab: (String) -> Unit,
-    onHeroPagerSnapshotObserved: ((HeroPagerSnapshotObservation) -> Unit)? = null,
 ) {
     BrowserTabOverviewV5(
         controller = controller,
