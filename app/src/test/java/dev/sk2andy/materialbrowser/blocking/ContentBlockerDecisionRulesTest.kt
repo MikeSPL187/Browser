@@ -223,7 +223,14 @@ class ContentBlockerDecisionRulesTest {
                 appendLine(advancedRule("B", "P", "*", "*", pages = "bank.example", behavior = "W"))
             },
         )
-        val financialSnapshot = snapshot.copy(advancedRules = advancedPopupAndDefuser)
+        val financialSnapshot = snapshot.copy(
+            requestBlocker = RequestBlocker(
+                hostRules = sequenceOf("ads.example", "popup.example", "pay.example"),
+                allowedHostPairs = sequenceOf("ads.example\tnews.example"),
+                allowedFirstPartyFamilyPairs = sequenceOf("ads.example\tpartner.example"),
+            ),
+            advancedRules = advancedPopupAndDefuser,
+        )
 
         // Standard mode honors financial_sites.txt exemptions.
         assertFalse(
@@ -240,6 +247,15 @@ class ContentBlockerDecisionRulesTest {
                 requestUrl = "https://ads.example/banner.js",
                 requestHost = "ads.example",
                 pageHost = "bank.example",
+                snapshot = financialSnapshot,
+                strictBlocking = false,
+            ),
+        )
+        assertFalse(
+            ContentBlockerDecisionRules.shouldBlockRequest(
+                requestUrl = "https://pay.example/tracker.js",
+                requestHost = "pay.example",
+                pageHost = "news.example",
                 snapshot = financialSnapshot,
                 strictBlocking = false,
             ),
