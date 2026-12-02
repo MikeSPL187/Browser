@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTintSetting
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
@@ -87,9 +89,19 @@ internal fun BrowserV5Bar(
     modifier: Modifier = Modifier,
     /** What an address bar command just answered, shown above the bar (V28, B6b). */
     commandFeedback: AddressCommandFeedback? = null,
+    /** Neighbour tab during horizontal swipe for live OKLab bar tint blending. */
+    adjacentTab: BrowserTab? = null,
+    /** Current horizontal swipe fraction in `0f..1f`. */
+    tabSwipeFraction: () -> Float = { 0f },
 ) {
     val tab = selectedTab
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
+    val tabSiteColors = remember(controller) { mutableMapOf<String, Int?>() }
+    val activeTabIds = controller.activeTabs.mapTo(hashSetOf()) { it.id }
+    SideEffect {
+        tabSiteColors[tab.id] = controller.selectedSiteThemeColor
+        tabSiteColors.keys.retainAll(activeTabIds)
+    }
     val state = V5BarState(
         tabId = tab.id,
         domain = if (tab.url == BLANK_URL) null else v5BarDomain(tab.url) ?: AddressResolver.displayText(tab.url),
@@ -123,6 +135,24 @@ internal fun BrowserV5Bar(
         val accentArgb = V5Theme.colors.accent.toArgb()
         val view = LocalView.current
         val tint = remember(siteColor, chrome, label) { V5SiteTints.of(siteColor, chrome, label) }
+        val adjacentColor = adjacentTab
+            ?.takeIf { siteTint }
+            ?.takeUnless { it.isIncognito || it.url == BLANK_URL || it.error != null || it.failureKind != null }
+            ?.let { tabSiteColors[it.id] }
+        val adjacentTint = remember(adjacentTab?.id, adjacentColor, darkShell, chrome, label) {
+            adjacentTab?.let { adj ->
+                if (adj.isIncognito == tab.isIncognito) {
+                    V5SiteTints.of(adjacentColor, chrome, label)
+                } else {
+                    val adjColors = when {
+                        adj.isIncognito -> V5Colors.privateBrowsing()
+                        darkShell -> V5Colors.dark(controller.v5Accent)
+                        else -> V5Colors.light(controller.v5Accent)
+                    }
+                    V5SiteTints.of(adjacentColor, adjColors.chrome, adjColors.label)
+                }
+            }
+        }
         Box(modifier) {
             V5BottomBar(
                 state = state,
@@ -140,6 +170,8 @@ internal fun BrowserV5Bar(
                 },
                 onTabs = onTabs,
                 onBarPositioned = onBarPositioned,
+                adjacentTint = adjacentTint,
+                tabSwipeFraction = tabSwipeFraction,
                 accessory = {
                     Column {
                         V5CommandNoticeAccessory(
@@ -239,6 +271,7 @@ internal fun BrowserV5AddressEditor(
     searchEngine: String? = null,
     /** A snapshot of the page under the editor, for its glass. */
     backdrop: Bitmap? = null,
+    modifier: Modifier = Modifier,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val highlighted = suggestionItems.getOrNull(highlightedIndex)
@@ -278,6 +311,7 @@ internal fun BrowserV5AddressEditor(
             onCancel = onCancel,
             onHighlight = { item -> onHighlightChange(suggestionItems.indexOf(item)) },
             onFindOnPage = onFindOnPage,
+            modifier = modifier,
             notice = commandFeedback?.let { feedback ->
                 V5CommandNotice(
                     text = feedback.localizedText(),

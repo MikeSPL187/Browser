@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.ui.theme.v5
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.atan2
 import kotlin.math.cbrt
 import kotlin.math.cos
@@ -45,6 +46,12 @@ data class V5SiteTint(
     }
 }
 
+internal data class StatusBarTintResolution(
+    val colorArgb: Int,
+    val solid: Boolean,
+    val useDarkIcons: Boolean?,
+)
+
 object V5SiteTints {
     private const val CHROMA_KNEE = 0.15
     private const val CHROMA_SLOPE = 0.25
@@ -86,6 +93,102 @@ object V5SiteTints {
             lighten += STEP
         }
         return tint(at(lightness + lighten), DarkText)
+    }
+
+    /**
+     * Interpolates [a] and [b] in OKLab by [fraction] (`0f..1f`), recomputing contrast-verified
+     * `onTint` (`>= 4.5 : 1`) and `onTintSecondary`.
+     */
+    fun lerpOklab(a: V5SiteTint, b: V5SiteTint, fraction: Float): V5SiteTint {
+        val t = fraction.coerceIn(0f, 1f)
+        if (t <= 0f) return a
+        if (t >= 1f) return b
+        val aRgb = a.container.toRgb()
+        val bRgb = b.container.toRgb()
+        if (aRgb == bRgb) return if (t < 0.5f) a else b
+        val blendedRgb = lerpOklabRgb(aRgb, bRgb, t)
+        val aOnRgb = a.onTint.toRgb()
+        val bOnRgb = b.onTint.toRgb()
+        if (a.neutral && b.neutral) {
+            val pickedText = if (contrast(aOnRgb, blendedRgb) >= contrast(bOnRgb, blendedRgb)) a.onTint else b.onTint
+            return V5SiteTint(
+                container = Color(OPAQUE or blendedRgb),
+                onTint = pickedText,
+                neutral = true,
+            )
+        }
+        val preferWhite = contrast(White, blendedRgb) >= contrast(DarkText, blendedRgb)
+        val (finalRgb, textRgb) = accessibleOnTintRgb(blendedRgb, preferWhite)
+        return tint(finalRgb, textRgb)
+    }
+
+    /** Pure RGB interpolation in OKLab space, clamped to `0..1`. */
+    internal fun lerpOklabRgb(firstRgb: Int, secondRgb: Int, fraction: Float): Int {
+        val t = fraction.coerceIn(0f, 1f).toDouble()
+        if (t <= 0.0) return firstRgb and 0xFFFFFF
+        if (t >= 1.0) return secondRgb and 0xFFFFFF
+        val labA = toOklab(firstRgb and 0xFFFFFF)
+        val labB = toOklab(secondRgb and 0xFFFFFF)
+        return fromOklab(
+            lightness = labA[0] + (labB[0] - labA[0]) * t,
+            a = labA[1] + (labB[1] - labA[1]) * t,
+            b = labA[2] + (labB[2] - labA[2]) * t,
+        )
+    }
+
+    /** Adjusts lightness only if neither white nor dark text hits `4.5 : 1` on [containerRgb]. */
+    internal fun accessibleOnTintRgb(containerRgb: Int, preferWhite: Boolean): Pair<Int, Int> {
+        val rgb = containerRgb and 0xFFFFFF
+        if (preferWhite && contrast(White, rgb) >= TEXT_CONTRAST) return rgb to White
+        if (!preferWhite && contrast(DarkText, rgb) >= TEXT_CONTRAST) return rgb to DarkText
+        if (contrast(White, rgb) >= TEXT_CONTRAST) return rgb to White
+        if (contrast(DarkText, rgb) >= TEXT_CONTRAST) return rgb to DarkText
+        val lab = toOklab(rgb)
+        var lightness = lab[0]
+        var candidate = rgb
+        if (preferWhite) {
+            while (contrast(White, candidate) < TEXT_CONTRAST && lightness > 0.0) {
+                lightness = (lightness - STEP).coerceAtLeast(0.0)
+                candidate = fromOklab(lightness, lab[1], lab[2])
+            }
+            return candidate to White
+        }
+        while (contrast(DarkText, candidate) < TEXT_CONTRAST && lightness < 1.0) {
+            lightness = (lightness + STEP).coerceAtMost(1.0)
+            candidate = fromOklab(lightness, lab[1], lab[2])
+        }
+        return candidate to DarkText
+    }
+
+    /** Synchronizes status bar tint with [V5SiteTint] and [V5SiteTintSetting]. */
+    internal fun resolveStatusBarTint(
+        siteTintEnabled: Boolean,
+        siteTint: V5SiteTint,
+        webContentColorArgb: Int?,
+        webContentUseDarkIcons: Boolean?,
+        hasSolidWebContentBackdrop: Boolean,
+        fallbackBackgroundArgb: Int,
+    ): StatusBarTintResolution {
+        if (!siteTintEnabled) {
+            return StatusBarTintResolution(
+                colorArgb = fallbackBackgroundArgb,
+                solid = false,
+                useDarkIcons = null,
+            )
+        }
+        if (webContentColorArgb != null) {
+            return StatusBarTintResolution(
+                colorArgb = webContentColorArgb,
+                solid = hasSolidWebContentBackdrop,
+                useDarkIcons = webContentUseDarkIcons,
+            )
+        }
+        val colorArgb = if (!siteTint.neutral) siteTint.container.toArgb() else fallbackBackgroundArgb
+        return StatusBarTintResolution(
+            colorArgb = colorArgb,
+            solid = hasSolidWebContentBackdrop,
+            useDarkIcons = webContentUseDarkIcons,
+        )
     }
 
     /** WCAG 2.1 contrast of two 0xRRGGBB colors. */
