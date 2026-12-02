@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.downloads
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,5 +65,15 @@ class CandyDownloadNotifierTest {
         now += 50L
         assertFalse(throttle.shouldNotify(transferId = 1, progressPercent = 20))
         assertFalse(throttle.shouldNotify(transferId = 2, progressPercent = 20))
+    }
+
+    @Test
+    fun `transfer notification ids never collide with foreground service notification id`() {
+        listOf(0, 1, 42, 0x43414E45, Int.MAX_VALUE).forEach { transferId ->
+            assertNotEquals(
+                DownloadForegroundService.FOREGROUND_NOTIFICATION_ID,
+                CandyDownloadNotifier.notificationId(transferId),
+            )
+        }
     }
 }

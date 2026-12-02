@@ -10,6 +10,7 @@ import dev.sk2andy.materialbrowser.data.DownloadDirectoryRules
 import dev.sk2andy.materialbrowser.data.DownloadRetry
 import dev.sk2andy.materialbrowser.data.DownloadRetryUnavailable
 import java.io.Closeable
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -145,6 +146,14 @@ internal interface GeckoDownloadStreamEntry : Closeable {
     fun abort()
 }
 
+internal interface ResumableGeckoDownloadStreamEntry : GeckoDownloadStreamEntry {
+    fun pauseStream()
+
+    fun reopenForAppend(): OutputStream
+
+    fun reopenForOverwrite(): OutputStream
+}
+
 /** Scoped-storage writer. Incomplete and cancelled transfers never become visible downloads. */
 internal class MediaStoreDownloadStreamSink(context: Context) : GeckoDownloadStreamSink {
     private val resolver = context.applicationContext.contentResolver
@@ -176,14 +185,62 @@ internal class MediaStoreDownloadStreamSink(context: Context) : GeckoDownloadStr
 private class MediaStoreDownloadStreamEntry(
     private val resolver: ContentResolver,
     override val uri: Uri,
-    override val output: OutputStream,
-) : GeckoDownloadStreamEntry {
+    @Volatile private var currentOutput: OutputStream,
+) : ResumableGeckoDownloadStreamEntry {
+    @Volatile
+    private var streamPaused = false
     private val finished = AtomicBoolean(false)
+
+    override val output: OutputStream
+        get() = currentOutput
+
+    @Synchronized
+    override fun pauseStream() {
+        if (finished.get() || streamPaused) return
+        try {
+            currentOutput.flush()
+        } finally {
+            runCatching(currentOutput::close)
+            streamPaused = true
+        }
+    }
+
+    @Synchronized
+    override fun reopenForAppend(): OutputStream {
+        check(!finished.get()) { "Download stream is already finished" }
+        if (!streamPaused) return currentOutput
+        val reopened = checkNotNull(resolver.openOutputStream(uri, "wa")) {
+            "MediaStore could not reopen download for append"
+        }
+        currentOutput = reopened
+        streamPaused = false
+        return reopened
+    }
+
+    @Synchronized
+    override fun reopenForOverwrite(): OutputStream {
+        check(!finished.get()) { "Download stream is already finished" }
+        if (!streamPaused) {
+            runCatching { currentOutput.flush() }
+            runCatching(currentOutput::close)
+            streamPaused = true
+        }
+        val reopened = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: checkNotNull(resolver.openOutputStream(uri, "w")) {
+                "MediaStore could not reopen download for overwrite"
+            }
+        runCatching { (reopened as? FileOutputStream)?.channel?.truncate(0L) }
+        currentOutput = reopened
+        streamPaused = false
+        return reopened
+    }
 
     @Synchronized
     override fun commit() {
         if (finished.get()) return
-        output.close()
+        if (!streamPaused) {
+            currentOutput.close()
+        }
         val updated = resolver.update(
             uri,
             ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
@@ -197,7 +254,9 @@ private class MediaStoreDownloadStreamEntry(
     @Synchronized
     override fun abort() {
         if (!finished.compareAndSet(false, true)) return
-        runCatching(output::close)
+        if (!streamPaused) {
+            runCatching(currentOutput::close)
+        }
         resolver.delete(uri, null, null)
     }
 
