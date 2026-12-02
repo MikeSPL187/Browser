@@ -264,6 +264,7 @@ class BrowserSessionStoreSingletonTest {
             val externalRaw = """[{"id":"$DEFAULT_PROFILE_ID","emoji":"C","name":"Default"}]"""
             prefs.edit().putString(BrowserSessionStore.KEY_PROFILES, externalRaw).commit()
             assertFalse(store.loadStoredProfiles().hasUnreadableEntries)
+            assertEquals(2, prefs.readCount(BrowserSessionStore.KEY_PROFILES))
         } finally {
             ioExecutor.shutdownNow()
         }
@@ -330,6 +331,7 @@ class BrowserSessionStoreSingletonTest {
         private val readCounts = mutableMapOf<String, AtomicInteger>()
         private val activeCommitters = AtomicInteger(0)
         private val commitSignal = Object()
+        private val notifyingDepth = ThreadLocal.withInitial { 0 }
         val overlappingCommits = AtomicInteger(0)
         val commitCount = AtomicInteger(0)
 
@@ -356,7 +358,9 @@ class BrowserSessionStoreSingletonTest {
         override fun getAll(): MutableMap<String, *> = synchronized(lock) { HashMap(values) }
 
         override fun getString(key: String, defValue: String?): String? = synchronized(lock) {
-            readCounts.getOrPut(key) { AtomicInteger(0) }.incrementAndGet()
+            if (notifyingDepth.get() == 0) {
+                readCounts.getOrPut(key) { AtomicInteger(0) }.incrementAndGet()
+            }
             values[key] as? String ?: defValue
         }
 
@@ -415,10 +419,15 @@ class BrowserSessionStoreSingletonTest {
                         }
                         snapshotListeners = listeners.toList()
                     }
-                    changedKeys.forEach { key ->
-                        snapshotListeners.forEach { listener ->
-                            listener.onSharedPreferenceChanged(this@TrackingSharedPreferences, key)
+                    notifyingDepth.set(notifyingDepth.get() + 1)
+                    try {
+                        changedKeys.forEach { key ->
+                            snapshotListeners.forEach { listener ->
+                                listener.onSharedPreferenceChanged(this@TrackingSharedPreferences, key)
+                            }
                         }
+                    } finally {
+                        notifyingDepth.set(notifyingDepth.get() - 1)
                     }
                     commitCount.incrementAndGet()
                     synchronized(commitSignal) { commitSignal.notifyAll() }

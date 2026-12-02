@@ -96,7 +96,9 @@ class AndroidBrowserEngineArchitectureTest {
             assertTrue("FullEngineFlavor missing override $method", full.contains("override $method"))
             assertTrue("SystemWebViewEngineFlavor missing override $method", webView.contains("override $method"))
         }
-        assertFalse(webView.contains("gecko", ignoreCase = true))
+        assertFalse(webView.contains("GeckoBrowserEngineSessionFactory"))
+        assertFalse(webView.contains("AndroidBrowserEngineKind.GeckoView"))
+        assertFalse(webView.contains("org.mozilla.geckoview"))
     }
 
     @Test

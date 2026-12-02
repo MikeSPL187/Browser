@@ -97,6 +97,10 @@ class VolaRemoteSyncThreadTest {
             }
             remoteSync.attach(libraryProxy)
 
+            // Ensure WebDavRemoteSync init() finishes on worker + main before connect().
+            workerExecutor.submit {}.get(5, TimeUnit.SECONDS)
+            mainExecutor.submit { remoteSync.onAppOpened() }.get(5, TimeUnit.SECONDS)
+
             // Seed a second device on the server so pull produces a non-empty change set.
             val peerEngine = WebDavSyncEngine(server, crypto)
             val peerConnect = peerEngine.connect(
@@ -104,7 +108,7 @@ class VolaRemoteSyncThreadTest {
                 login = LOGIN,
                 appPassword = PASSWORD,
                 phrase = PHRASE.encodeToByteArray(),
-                deviceId = "peer-device",
+                deviceId = WebDavSyncFormat.newDeviceId(crypto),
             ) as WebDavConnectOutcome.Connected
             val peerPulled = peerEngine.pull(
                 account = peerConnect.account,
