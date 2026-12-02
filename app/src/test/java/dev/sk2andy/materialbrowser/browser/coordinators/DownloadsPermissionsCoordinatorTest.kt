@@ -12,6 +12,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
+import androidx.compose.runtime.mutableStateOf
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAndroidPermissionRequest
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptRequest
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptResponse
@@ -25,15 +26,17 @@ import dev.sk2andy.materialbrowser.browser.BrowserEngineScrollListener
 import dev.sk2andy.materialbrowser.browser.BrowserEngineWebPromptRequest
 import dev.sk2andy.materialbrowser.browser.BrowserEngineWebPromptResponse
 import dev.sk2andy.materialbrowser.browser.BrowserTab
+import dev.sk2andy.materialbrowser.browser.BrowserWebPrompt
 import dev.sk2andy.materialbrowser.browser.BrowserWebPromptKind
 import dev.sk2andy.materialbrowser.browser.BrowserWebPromptRules
 import dev.sk2andy.materialbrowser.browser.FileCaptureStore
 import dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener
-import dev.sk2andy.materialbrowser.browser.actions.BrowserDownloadManager
 import dev.sk2andy.materialbrowser.browser.actions.DownloadActionResult
-import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadManager
+import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadLaunchResult
 import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadManagerApp
 import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadProtocol
+import dev.sk2andy.materialbrowser.browser.credentials.HttpAuthPrompt
+import dev.sk2andy.materialbrowser.browser.downloads.DownloadRouter
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
@@ -46,13 +49,16 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionPromptChoice
+import dev.sk2andy.materialbrowser.browser.permissions.PermissionRadarRepository
 import dev.sk2andy.materialbrowser.browser.permissions.SitePermission
+import dev.sk2andy.materialbrowser.browser.permissions.SitePermissionAccess
 import dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision
 import dev.sk2andy.materialbrowser.browser.permissions.runtimePermissions
 import dev.sk2andy.materialbrowser.data.BrowserDownloadSettings
 import dev.sk2andy.materialbrowser.data.DownloadManagerMode
 import dev.sk2andy.materialbrowser.data.PermissionRadarStore
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommand
+import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommands
 import java.io.File
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
@@ -451,20 +457,74 @@ class DownloadsPermissionsCoordinatorTest {
         }
 
         private val stubContext = allocateStub(StubContext::class.java)
+        private val permissionStore = PermissionRadarStore(stubContext)
+        private val permissionRepository = PermissionRadarRepository(permissionStore)
+        private val permissionAccess = SitePermissionAccess(
+            repository = permissionRepository,
+            host = object : SitePermissionAccess.Host {
+                override val tabs: List<BrowserTab> get() = host.tabs
+                override val selectedTabId: String get() = host.selectedTabId
+                override val isActivityResumed: Boolean get() = host.isActivityResumed
+                override val isActivityStarted: Boolean get() = host.isActivityStarted
+                override val isDestroyed: Boolean get() = host.isDestroyed
+                override fun pageUrl(tabId: String): String? = host.pageUrl(tabId)
+                override fun navigationGeneration(tabId: String): Int? = host.navigationGeneration(tabId)
+                override fun hasEngineSession(tabId: String): Boolean = host.engineSession(tabId) != null
+                override fun setNotificationPermission(
+                    tabId: String,
+                    origin: String,
+                    decision: SitePermissionDecision,
+                    onComplete: (() -> Unit)?,
+                ): Boolean {
+                    val session = host.engineSession(tabId) ?: return false
+                    session.setNotificationPermission(origin, decision, onComplete)
+                    return true
+                }
+                override fun reload(tabId: String) {
+                    host.engineSession(tabId)?.execute(BrowserEngineCommands.reload())
+                }
+                override fun hasRuntimePermission(permission: String): Boolean =
+                    host.hasRuntimePermission(permission)
+                override fun requestRuntimePermissions(permissions: Set<String>) =
+                    host.requestRuntimePermissions(permissions)
+                override fun clearExternalNavigationAuthorization(tabId: String) =
+                    host.clearExternalNavigationAuthorization(tabId)
+                override fun scheduleResidentSessionTrim() = host.scheduleResidentSessionTrim()
+            },
+        )
+        private val downloadRouter = DownloadRouter(
+            host = object : DownloadRouter.Host {
+                override val settings: BrowserDownloadSettings get() = host.downloadSettings
+                override fun isIncognito(tabId: String): Boolean =
+                    host.tabs.any { it.id == tabId && it.isIncognito }
+                override fun isDangerousDownloadUrl(url: String): Boolean =
+                    host.isDangerousDownloadUrl(url)
+                override fun requestNotificationPermission() = host.requestDownloadNotificationPermission()
+                override fun report(result: DownloadActionResult) = host.showDownloadResult(result)
+            },
+            enqueueBuiltIn = { DownloadActionResult.Failed("unused") },
+            launchExternal = { _, _, _, _ -> ExternalDownloadLaunchResult.Unavailable },
+            discover = { host.externalDownloadDiscoveryForTesting?.invoke(it).orEmpty() },
+        )
         private val stager = allocateStub(GeckoFileUploadStager::class.java).also {
             setField(it, "retained", mutableMapOf<String, MutableList<File>>())
         }
 
-        val coordinator = DownloadsPermissionsCoordinator(
-            appContext = stubContext,
-            fileChooserValidationExecutor = Executor { it.run() },
-            host = host,
-            downloadManager = allocateStub(BrowserDownloadManager::class.java),
-            externalDownloadManager = allocateStub(ExternalDownloadManager::class.java),
-            permissionStore = PermissionRadarStore(stubContext),
-            geckoFileUploadStager = stager,
-            fileCaptures = allocateStub(FileCaptureStore::class.java),
-        )
+        // Allocate coordinator directly without triggering ExternalDownloadManager.<clinit> (PROBE_URI = Uri.parse(...)).
+        val coordinator = allocateStub(DownloadsPermissionsCoordinator::class.java).also { target ->
+            setField(target, "fileChooserValidationExecutor", Executor { it.run() })
+            setField(target, "host", host)
+            setField(target, "permissionStore", permissionStore)
+            setField(target, "geckoFileUploadStager", stager)
+            setField(target, "fileCaptures", allocateStub(FileCaptureStore::class.java))
+            setField(target, "permissionRepository", permissionRepository)
+            setField(target, "permissionAccess", permissionAccess)
+            setField(target, "downloadRouter", downloadRouter)
+            setField(target, "httpAuthPrompt\$delegate", mutableStateOf<HttpAuthPrompt?>(null))
+            setField(target, "webPrompt\$delegate", mutableStateOf<BrowserWebPrompt?>(null))
+            setField(target, "httpAuthPromptSequence", 0L)
+            setField(target, "webPromptSequence", 0L)
+        }
     }
 
     private class FakeSessionPort(override val tabId: String) : AndroidBrowserEngineSessionPort {

@@ -157,12 +157,12 @@ class SplitViewSessionCoordinatorTest {
         assertEquals(true, restoredOutcome)
         assertEquals(listOf("gecko-state-payload"), restoringSession.restoredEncodedStates)
 
-        // Incognito, blank, and synced tabs delete persisted state instead of saving.
+        // Incognito, blank, and synced tabs delete persisted state instead of saving (1 prior + 4 new = 5).
         harness.coordinator.persistEngineSessionState("reg-1", geckoSession)
         harness.coordinator.persistEngineSessionState("priv-1", FakeSessionPort("priv-1", encodedSnapshot = "x"))
         harness.coordinator.persistEngineSessionState("blank-1", FakeSessionPort("blank-1", encodedSnapshot = "x"))
         harness.coordinator.persistEngineSessionState("sync-1", FakeSessionPort("sync-1", encodedSnapshot = "x"))
-        assertEquals(4, harness.geckoExecutor.pendingCount())
+        assertEquals(5, harness.geckoExecutor.pendingCount())
         assertEquals(3, harness.webViewExecutor.pendingCount())
 
         // Clearing deletes cached Gecko snapshots and schedules repository clears.

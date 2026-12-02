@@ -212,7 +212,7 @@ class PrivacyProtectionCoordinatorTest {
         assertEquals(initialSignalRev, harness.coordinator.privacySignalRevision)
 
         // Changed settings bump revision, update policy, and reload active HTTP session.
-        val updatedSignals = PrivacySignalSettings(doNotTrackEnabled = false, globalPrivacyControlEnabled = true)
+        val updatedSignals = PrivacySignalSettings(doNotTrackEnabled = false, globalPrivacyControlEnabled = false)
         harness.coordinator.updatePrivacySignalSettings(updatedSignals)
         assertTrue(harness.coordinator.privacySignalRevision > initialSignalRev)
         assertEquals(updatedSignals, harness.privacySignalSettings)
@@ -259,6 +259,7 @@ class PrivacyProtectionCoordinatorTest {
         harness.tabs += listOf(regular, priv)
         harness.selectedTabId = "r1"
         harness.filterRules += rule
+        harness.developerSettings = DeveloperSettings(volaGeckoBlocker = false)
 
         val regularPolicy = requireNotNull(harness.coordinator.buildPrivacyPolicy("r1"))
         assertEquals("paused.example", regularPolicy.pageHost)
@@ -268,9 +269,13 @@ class PrivacyProtectionCoordinatorTest {
         assertTrue(regularPolicy.inlineMediaPlayerEnabled)
         assertFalse(regularPolicy.hideCookieConsent) // paused site disables cookie consent hiding
         assertTrue(regularPolicy.allowThirdPartyCookiesForSite)
-        assertTrue(regularPolicy.candyRules.isEmpty()) // Gecko uses extension-owned ad filtering
+        assertTrue(regularPolicy.candyRules.isEmpty()) // volaGeckoBlocker=false uses extension-owned ad filtering
 
-        // When usesGeckoEngine = false (or volaGeckoBlocker = false), buildPrivacyPolicy attaches candyRules.
+        // When volaGeckoBlocker=true (default) or usesGeckoEngine=false, buildPrivacyPolicy attaches candyRules.
+        harness.developerSettings = DeveloperSettings(volaGeckoBlocker = true)
+        val geckoBlockerPolicy = requireNotNull(harness.coordinator.buildPrivacyPolicy("r1"))
+        assertEquals(listOf(rule), geckoBlockerPolicy.candyRules)
+
         harness.usesGeckoEngine = false
         val webViewPrivatePolicy = requireNotNull(harness.coordinator.buildPrivacyPolicy("p1"))
         assertFalse(webViewPrivatePolicy.inlineMediaPlayerEnabled)

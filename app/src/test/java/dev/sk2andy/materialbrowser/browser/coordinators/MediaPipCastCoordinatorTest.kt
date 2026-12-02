@@ -74,6 +74,12 @@ class MediaPipCastCoordinatorTest {
         // Switch selection to t1 on host and verify inline readiness, PiP eligibility, and aspect ratio.
         harness.selectedTabId = "t1"
         assertTrue(harness.coordinator.canOpenInlineMediaPlayer)
+        assertFalse(harness.coordinator.isPictureInPictureEligible)
+
+        // Once inline video is presented (or fullscreen video plays), PiP becomes eligible.
+        harness.selectedTabId = "t2"
+        harness.coordinator.onGeckoMediaState("t1", session1, inlineState.copy(isInlineVideoPresented = true))
+        harness.selectedTabId = "t1"
         assertTrue(harness.coordinator.isPictureInPictureEligible)
         val ratio = harness.coordinator.pictureInPictureAspectRatio
         assertEquals(16, ratio.width)
@@ -286,7 +292,14 @@ class MediaPipCastCoordinatorTest {
         harness.coordinator.onGeckoMediaState(
             "t1",
             session,
-            GeckoMediaSessionState(isActive = true, isPlaying = false, isFullscreen = true, videoTrackCount = 1),
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = false,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
         )
         harness.selectedTabId = "t1"
 
