@@ -15,8 +15,25 @@ class AntiFingerprintingScriptTest {
         assertTrue(script.contains("location?.hostname"))
         assertTrue(script.contains("getImageData"))
         assertTrue(script.contains("toDataURL"))
+        assertTrue(script.contains("toBlob"))
         assertTrue(script.contains("ANGLE (Google, Vulkan)"))
         assertFalse(script.contains("Pixel 9"))
+    }
+
+    @Test
+    fun `script hardens iframes, offscreen canvas, and audio channel data`() {
+        val script = AntiFingerprintingScript.create("0123456789abcdef")
+
+        assertTrue(script.contains("const patched = new WeakSet()"))
+        assertTrue(script.contains("HTMLIFrameElement"))
+        assertTrue(script.contains("contentWindow"))
+        assertTrue(script.contains("contentDocument"))
+        assertTrue(script.contains("OffscreenCanvasRenderingContext2D"))
+        assertTrue(script.contains("OffscreenCanvas"))
+        assertTrue(script.contains("convertToBlob"))
+        assertTrue(script.contains("AudioBuffer"))
+        assertTrue(script.contains("getChannelData"))
+        assertTrue(script.contains("perturbedAudioBuffers"))
     }
 
     @Test(expected = IllegalArgumentException::class)

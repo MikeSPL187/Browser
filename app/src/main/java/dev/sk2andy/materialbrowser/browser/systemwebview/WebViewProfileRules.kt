@@ -2,7 +2,13 @@ package dev.sk2andy.materialbrowser.browser.systemwebview
 
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
+import java.io.File
 import java.util.UUID
+
+data class PrivateProfileCleanupResult(
+    val deletedDirectories: List<String>,
+    val remainingDirectories: List<String>,
+)
 
 sealed interface WebViewProfileAssignment {
     val storageKey: String
@@ -70,6 +76,43 @@ object WebViewProfileRules {
     fun isPrivateProfileName(profileName: String): Boolean =
         profileName.startsWith(INCOGNITO_WEBVIEW_PROFILE_PREFIX) ||
             profileName.startsWith(LEGACY_INCOGNITO_WEBVIEW_PROFILE_PREFIX)
+
+    fun isPrivateProfileDirName(dirName: String): Boolean =
+        dirName.startsWith(WEBVIEW_PROFILE_DIR_PREFIX) &&
+            isPrivateProfileName(dirName.removePrefix(WEBVIEW_PROFILE_DIR_PREFIX))
+
+    fun cleanupOrphanedPrivateProfileDirectories(
+        dataDir: File?,
+        activeProfileNames: Set<String> = emptySet(),
+    ): PrivateProfileCleanupResult {
+        if (dataDir == null || !dataDir.isDirectory) {
+            return PrivateProfileCleanupResult(emptyList(), emptyList())
+        }
+        val deleted = mutableListOf<String>()
+        val remaining = mutableListOf<String>()
+        val webViewDirs = dataDir.listFiles { file ->
+            file.isDirectory && (file.name == APP_WEBVIEW_DIR || file.name.startsWith(APP_WEBVIEW_DIR_PREFIX))
+        }.orEmpty()
+        for (webViewDir in webViewDirs) {
+            val profileDirs = webViewDir.listFiles { file ->
+                file.isDirectory && isPrivateProfileDirName(file.name)
+            }.orEmpty()
+            for (dir in profileDirs) {
+                val profileName = dir.name.removePrefix(WEBVIEW_PROFILE_DIR_PREFIX)
+                if (profileName in activeProfileNames) continue
+                runCatching { dir.deleteRecursively() }
+                if (!dir.exists()) {
+                    deleted += dir.name
+                } else {
+                    remaining += dir.name
+                }
+            }
+        }
+        return PrivateProfileCleanupResult(
+            deletedDirectories = deleted.sorted(),
+            remainingDirectories = remaining.sorted(),
+        )
+    }
 
     fun regularTabIdsForStorageChange(tabs: List<BrowserTab>, profileId: String): Set<String> =
         tabs.asSequence()
@@ -143,6 +186,9 @@ object WebViewProfileRules {
     }
 
     private const val HEX_DIGITS = "0123456789abcdef"
+    private const val APP_WEBVIEW_DIR = "app_webview"
+    private const val APP_WEBVIEW_DIR_PREFIX = "app_webview_"
+    private const val WEBVIEW_PROFILE_DIR_PREFIX = "WebViewProfile_"
 }
 
 internal const val DEFAULT_STORAGE_KEY = "Default"

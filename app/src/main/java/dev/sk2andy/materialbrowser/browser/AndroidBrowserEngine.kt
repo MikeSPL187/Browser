@@ -69,6 +69,7 @@ internal data class AndroidBrowserEngineCapabilities(
                 SitePermission.Camera,
                 SitePermission.Microphone,
                 SitePermission.Location,
+                SitePermission.ProtectedMedia,
             ),
             perSiteFingerprintingProtection = false,
             onDeviceTranslation = false,

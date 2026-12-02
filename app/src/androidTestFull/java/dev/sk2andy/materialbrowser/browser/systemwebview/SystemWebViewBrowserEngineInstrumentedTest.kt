@@ -203,10 +203,8 @@ class SystemWebViewBrowserEngineInstrumentedTest {
             controller = browserController
             if (WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)) {
                 assertTrue(WebSettingsCompat.getPaymentRequestEnabled(webView.settings))
-                assertTrue(webView.settings.userAgentString.endsWith(" GOOGLE_PAY_SUPPORTED"))
-            } else {
-                assertFalse(webView.settings.userAgentString.contains("GOOGLE_PAY_SUPPORTED"))
             }
+            assertFalse(webView.settings.userAgentString.contains("GOOGLE_PAY_SUPPORTED"))
         }
     }
 
@@ -238,20 +236,43 @@ class SystemWebViewBrowserEngineInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 20_000L) {
             composeRule.runOnUiThread<Int> { webView.progress } == 100
         }
-        val result = AtomicReference<String>()
-        val completed = CountDownLatch(1)
-        composeRule.runOnIdle {
-            assertEquals(0, (webView.layoutParams as ViewGroup.MarginLayoutParams).topMargin)
-            webView.evaluateJavascript(
-                "${dev.sk2andy.materialbrowser.browser.WebContentTopInsetScript.bridgeName}.topInsetPx()",
-            ) { value ->
-                result.set(value)
-                completed.countDown()
+        val bridgeName = dev.sk2andy.materialbrowser.browser.WebContentTopInsetScript.bridgeName
+        val probeResult = AtomicReference("")
+        composeRule.waitUntil(timeoutMillis = 20_000L) {
+            val completed = CountDownLatch(1)
+            composeRule.runOnIdle {
+                assertEquals(0, (webView.layoutParams as ViewGroup.MarginLayoutParams).topMargin)
+                webView.evaluateJavascript(
+                    """
+                    (() => {
+                      const bridgeType = typeof globalThis.$bridgeName;
+                      const rawInset = getComputedStyle(document.documentElement)
+                        .getPropertyValue('--candy-browser-content-top-inset')
+                        .trim();
+                      const dpr = Number(globalThis.devicePixelRatio) || 1;
+                      return bridgeType + '|' + rawInset + '|' + dpr;
+                    })()
+                    """.trimIndent(),
+                ) { value ->
+                    probeResult.set(value.orEmpty().trim('"'))
+                    completed.countDown()
+                }
             }
+            completed.await(5, TimeUnit.SECONDS) &&
+                probeResult.get().split('|').getOrNull(1)?.endsWith("px") == true
         }
 
-        assertTrue("WebView did not answer the inset query", completed.await(20, TimeUnit.SECONDS))
-        assertTrue("topInsetPx=${result.get()}", result.get().toInt() >= EXPECTED_TOP_INSET)
+        val parts = probeResult.get().split('|')
+        assertEquals(3, parts.size)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)) {
+            assertEquals("undefined", parts[0])
+        }
+        val cssInsetPx = parts[1].removeSuffix("px").toDouble()
+        val dpr = parts[2].toDouble()
+        assertTrue(
+            "Expected non-zero --candy-browser-content-top-inset, got ${parts[1]} (dpr=$dpr)",
+            cssInsetPx > 0.0 && cssInsetPx * dpr >= EXPECTED_TOP_INSET - 1.0,
+        )
     }
 
     @Test

@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** What a private tab's download sends: the cookies are read again for every hop. */
+/** What a WebView download sends: the cookies are read again for every hop. */
 internal data class SystemWebViewPrivateDownloadRequest(
     val url: String,
     val fileName: String,
@@ -35,19 +35,21 @@ internal data class SystemWebViewPrivateDownloadRequest(
     val pageUrl: String?,
     val userAgent: String,
     val cookiesFor: (String) -> String?,
+    val referrer: String? = null,
+    val isPrivate: Boolean = true,
 )
 
 /**
- * Streams a private tab's download straight into Downloads, as blob downloads already are (V29).
- * Android's DownloadManager keeps every download's address and request headers, the private
- * profile's cookies included, in its own database long after the private session has ended; this
- * transfer leaves only the file. A failed or cancelled row may start again while the tab lives
- * (V22): its request stays in memory only, and the retry sends what the first attempt did.
+ * Streams a WebView download straight into Downloads, as blob downloads already are (V29).
+ * Android's DownloadManager keeps every download's address and request headers, including private
+ * profile cookies, in its own database; this transfer leaves only the file and provides full
+ * 64-bit MediaStore IDs, per-hop cookies, and downgrade-safe Referer headers.
  */
 internal class SystemWebViewPrivateDownloadTransfer(
     context: Context,
     private val sink: GeckoDownloadStreamSink = MediaStoreDownloadStreamSink(context),
     private val notifier: CandyDownloadNotifier = CandyDownloadNotifier(context),
+    private val forgetRetriesOnClose: Boolean = true,
 ) : AutoCloseable {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool { runnable ->
@@ -73,10 +75,14 @@ internal class SystemWebViewPrivateDownloadTransfer(
         return GeckoDownloadCancellation { cancelled.set(true) }
     }
 
-    /** The tab is gone: its downloads finish quietly, and its failed rows no longer start again. */
+    /** The session or factory is gone: its downloads finish quietly; private rows forget retries. */
     override fun close() {
         detached = true
-        retryRequests.keys.toList().forEach { id -> forgetRetry(id) }
+        if (forgetRetriesOnClose) {
+            retryRequests.keys.toList().forEach { id -> forgetRetry(id) }
+        } else {
+            retryRequests.clear()
+        }
         io.shutdown()
     }
 
@@ -87,7 +93,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
         retryRequests[id] = request
         if (!DownloadRuntimeRegistry.offerRetry(id) { retry(id) }) retryRequests.remove(id)
         // The tab may have closed meanwhile; then close() has not seen this row.
-        if (detached) forgetRetry(id)
+        if (detached && forgetRetriesOnClose) forgetRetry(id)
     }
 
     private fun forgetRetry(id: Int) {
@@ -100,7 +106,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
         val request = retryRequests[failedId]
         if (detached || request == null) {
             retryRequests.remove(failedId)
-            val reason = if (detached) PRIVATE_CLOSED else NOT_REMEMBERED
+            val reason = if (detached && forgetRetriesOnClose) PRIVATE_CLOSED else NOT_REMEMBERED
             DownloadRuntimeRegistry.retryFailed(failedId, System.currentTimeMillis(), reason)
             return false
         }
@@ -109,7 +115,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
                 io.execute { transfer(id, request, RetryListener, AtomicBoolean(false), replaces = failedId) }
             }.isFailure
         ) {
-            DownloadRuntimeRegistry.retryFailed(failedId, System.currentTimeMillis(), PRIVATE_CLOSED)
+            val reason = if (forgetRetriesOnClose) PRIVATE_CLOSED else NOT_REMEMBERED
+            DownloadRuntimeRegistry.retryFailed(failedId, System.currentTimeMillis(), reason)
             return false
         }
         return true
@@ -150,7 +157,9 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     fileName = safeFileName,
                     mimeType = safeMimeType,
                     sourceUrl = request.pageUrl ?: request.url,
-                    referrer = null,
+                    referrer = SystemWebViewPrivateDownloadRules
+                        .sanitizeReferrer(request.url, request.referrer)
+                        .takeUnless { request.isPrivate },
                     startedAtMillis = System.currentTimeMillis(),
                     totalBytes = total,
                 )
@@ -208,7 +217,11 @@ internal class SystemWebViewPrivateDownloadTransfer(
                 DownloadRuntimeRegistry.retryFailed(
                     id = replaces,
                     updatedAt = System.currentTimeMillis(),
-                    retry = if (detached) PRIVATE_CLOSED else DownloadRetry.Available,
+                    retry = when {
+                        !detached -> DownloadRetry.Available
+                        forgetRetriesOnClose -> PRIVATE_CLOSED
+                        else -> NOT_REMEMBERED
+                    },
                 )
             }
             dispatch { listener.onFailed(failure) }
@@ -230,6 +243,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
                 connectTimeout = TIMEOUT_MILLIS
                 readTimeout = TIMEOUT_MILLIS
                 safeUserAgent?.let { setRequestProperty("User-Agent", it) }
+                SystemWebViewPrivateDownloadRules.sanitizeReferrer(url, request.referrer)
+                    ?.let { setRequestProperty("Referer", it) }
                 SystemWebViewPrivateDownloadRules.sanitizeHeaderValue(request.cookiesFor(url))
                     ?.let { setRequestProperty("Cookie", it) }
             }
@@ -317,6 +332,18 @@ internal object SystemWebViewPrivateDownloadRules {
     /** Rejects blank or CR/LF/NUL-tainted header values before they reach HttpURLConnection. */
     fun sanitizeHeaderValue(value: String?): String? =
         value?.trim()?.takeIf { it.isNotEmpty() && it.none { ch -> ch == '\r' || ch == '\n' || ch == '\u0000' } }
+
+    /**
+     * Validates an HTTP(S) referrer and enforces `no-referrer-when-downgrade` (drops `https://`
+     * referrer when the current hop is `http://`).
+     */
+    fun sanitizeReferrer(currentUrl: String, referrer: String?): String? {
+        val normalizedReferrer = BrowserUriPolicy.normalizeHttpUrl(referrer) ?: return null
+        val referrerParts = BrowserUriPolicy.parseHttpParts(normalizedReferrer) ?: return null
+        val currentParts = BrowserUriPolicy.parseHttpParts(currentUrl) ?: return null
+        if (referrerParts.scheme == "https" && currentParts.scheme != "https") return null
+        return normalizedReferrer
+    }
 
     /**
      * Where a redirect may lead: an http(s) address without credentials in it, never from HTTPS

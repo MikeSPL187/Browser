@@ -4,6 +4,8 @@ import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.DEFAULT_PROFILE_ID
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -272,5 +274,71 @@ class WebViewProfileRulesTest {
                 setOf("isolated-a", "isolated-b", "private", "shared"),
             ),
         )
+    }
+
+    @Test
+    fun `private profile directory names cover v2 and legacy v1 only`() {
+        assertTrue(WebViewProfileRules.isPrivateProfileDirName("WebViewProfile_candy_incognito_v2_gen1_ab"))
+        assertTrue(WebViewProfileRules.isPrivateProfileDirName("WebViewProfile_candy_incognito_v1_legacy"))
+        assertFalse(WebViewProfileRules.isPrivateProfileDirName("WebViewProfile_candy_profile_v1_abcd"))
+        assertFalse(WebViewProfileRules.isPrivateProfileDirName("WebViewProfile_Default"))
+        assertFalse(WebViewProfileRules.isPrivateProfileDirName("candy_incognito_v2_gen1_ab"))
+    }
+
+    @Test
+    fun `orphaned private profile directory cleanup removes stale v1 and v2 while keeping active and regular profiles`() {
+        val dataDir = Files.createTempDirectory("webview-profile-cleanup").toFile()
+        try {
+            val defaultWebView = File(dataDir, "app_webview").apply { mkdirs() }
+            val suffixedWebView = File(dataDir, "app_webview_secondary").apply { mkdirs() }
+            val unrelatedDir = File(dataDir, "other_dir").apply { mkdirs() }
+
+            val activePrivateName = "candy_incognito_v2_live_01"
+            val staleV2Name = "candy_incognito_v2_stale_02"
+            val staleV1Name = "candy_incognito_v1_legacy_03"
+            val isolatedName = WebViewProfileRules.isolatedProfileName("work")
+
+            val activePrivateDir = File(defaultWebView, "WebViewProfile_$activePrivateName").apply {
+                mkdirs()
+                File(this, "Cookies").writeText("secret")
+            }
+            val staleV2Dir = File(defaultWebView, "WebViewProfile_$staleV2Name").apply {
+                mkdirs()
+                File(this, "Cache/data.bin").apply {
+                    parentFile?.mkdirs()
+                    writeText("stale-v2")
+                }
+            }
+            val staleV1Dir = File(suffixedWebView, "WebViewProfile_$staleV1Name").apply {
+                mkdirs()
+                File(this, "Local Storage").mkdirs()
+            }
+            val isolatedDir = File(defaultWebView, "WebViewProfile_$isolatedName").apply { mkdirs() }
+            val defaultProfileDir = File(defaultWebView, "Default").apply { mkdirs() }
+            val unrelatedPrivateDir = File(unrelatedDir, "WebViewProfile_$staleV2Name").apply { mkdirs() }
+
+            val emptyResult = WebViewProfileRules.cleanupOrphanedPrivateProfileDirectories(null)
+            assertEquals(emptyList<String>(), emptyResult.deletedDirectories)
+            assertEquals(emptyList<String>(), emptyResult.remainingDirectories)
+
+            val result = WebViewProfileRules.cleanupOrphanedPrivateProfileDirectories(
+                dataDir = dataDir,
+                activeProfileNames = setOf(activePrivateName),
+            )
+
+            assertEquals(
+                listOf("WebViewProfile_$staleV1Name", "WebViewProfile_$staleV2Name"),
+                result.deletedDirectories,
+            )
+            assertEquals(emptyList<String>(), result.remainingDirectories)
+            assertFalse(staleV2Dir.exists())
+            assertFalse(staleV1Dir.exists())
+            assertTrue(activePrivateDir.exists())
+            assertTrue(isolatedDir.exists())
+            assertTrue(defaultProfileDir.exists())
+            assertTrue(unrelatedPrivateDir.exists())
+        } finally {
+            dataDir.deleteRecursively()
+        }
     }
 }

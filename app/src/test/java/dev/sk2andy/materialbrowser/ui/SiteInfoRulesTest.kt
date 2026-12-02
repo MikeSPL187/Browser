@@ -82,7 +82,7 @@ class SiteInfoRulesTest {
         assertFalse(SitePermission.MidiSysex in geckoRows)
         assertTrue(SitePermission.ProtectedMedia in geckoRows)
         assertFalse(SitePermission.MidiSysex in webViewRows)
-        assertFalse(SitePermission.ProtectedMedia in webViewRows)
+        assertTrue(SitePermission.ProtectedMedia in webViewRows)
     }
 
     @Test
@@ -93,6 +93,7 @@ class SiteInfoRulesTest {
                 SitePermission.Microphone,
                 SitePermission.Location,
                 SitePermission.Notifications,
+                SitePermission.ProtectedMedia,
             ),
             SiteInfoRules.radarEntries(untouched, webView).map(PermissionRadarEntry::permission),
         )

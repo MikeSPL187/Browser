@@ -1,9 +1,9 @@
 package dev.sk2andy.materialbrowser.browser
 
-import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -13,11 +13,16 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
+import dev.sk2andy.materialbrowser.data.DownloadRepository
+import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
+import dev.sk2andy.materialbrowser.data.DownloadStatus
 import dev.sk2andy.materialbrowser.grantNotificationPermissionForTests
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,21 +39,27 @@ class BrowserControllerApkDownloadInstrumentedTest {
     val activityRule = ActivityScenarioRule(ComponentActivity::class.java)
 
     private var controller: BrowserController? = null
-    private val downloadUrls = mutableSetOf<String>()
+    private val trackedFileNames = mutableSetOf<String>()
 
     @After
     fun tearDown() {
         activityRule.scenario.onActivity { activity ->
             controller?.destroy()
             controller = null
-            val downloadIds = downloadUrls.flatMap { url ->
-                downloadRows(url).map(DownloadRow::id)
+            val matchingIds = DownloadRuntimeRegistry.snapshot()
+                .filter { it.name in trackedFileNames }
+                .map { it.id }
+            if (matchingIds.isNotEmpty()) {
+                DownloadRuntimeRegistry.clear(matchingIds)
             }
-            if (downloadIds.isNotEmpty()) {
-                activity.getSystemService(DownloadManager::class.java)
-                    .remove(*downloadIds.toLongArray())
+            trackedFileNames.forEach { fileName ->
+                activity.contentResolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(fileName),
+                )
             }
-            downloadUrls.clear()
+            trackedFileNames.clear()
             activity.getSharedPreferences(
                 BrowserSessionStore.PREFERENCES_NAME,
                 Context.MODE_PRIVATE,
@@ -64,98 +75,98 @@ class BrowserControllerApkDownloadInstrumentedTest {
 
     @Test
     fun externalPreviewRoutesTappedApkBeforeWebViewNavigation() {
-        val apkUrl = "https://downloads.example.invalid/Candy-${System.nanoTime()}.apk"
-        downloadUrls += apkUrl
+        LocalDownloadServer().use { server ->
+            trackedFileNames += server.fileName
 
-        activityRule.scenario.onActivity { activity ->
-            activity.getSharedPreferences(
-                BrowserSessionStore.PREFERENCES_NAME,
-                Context.MODE_PRIVATE,
-            ).edit().clear().commit()
-            SystemWebViewLegacyTestAccess.selectEngine(activity)
-            val browserController = BrowserController(activity).also { controller = it }
-            assertTrue(browserController.openExternalLinkPreview(SOURCE_URL))
-            val preview = requireNotNull(browserController.externalLinkPreviewState)
-            assertTrue(browserController.prepareExternalLinkPreview(preview.sessionId))
-            val previewWebView = requireNotNull(
-                browserController.externalLinkPreviewWebViewForTesting(),
-            )
+            activityRule.scenario.onActivity { activity ->
+                activity.getSharedPreferences(
+                    BrowserSessionStore.PREFERENCES_NAME,
+                    Context.MODE_PRIVATE,
+                ).edit().clear().commit()
+                SystemWebViewLegacyTestAccess.selectEngine(activity)
+                val browserController = BrowserController(activity).also { controller = it }
+                assertTrue(browserController.openExternalLinkPreview(server.startUrl))
+                val preview = requireNotNull(browserController.externalLinkPreviewState)
+                assertTrue(browserController.prepareExternalLinkPreview(preview.sessionId))
+                val previewWebView = requireNotNull(
+                    browserController.externalLinkPreviewWebViewForTesting(),
+                )
 
-            val handled = previewWebView.webViewClient.shouldOverrideUrlLoading(
-                previewWebView,
-                TestWebResourceRequest(
-                    url = apkUrl,
-                    hasGesture = true,
-                ),
-            )
+                val handled = previewWebView.webViewClient.shouldOverrideUrlLoading(
+                    previewWebView,
+                    TestWebResourceRequest(
+                        url = server.directApkUrl,
+                        hasGesture = true,
+                    ),
+                )
 
-            assertTrue(handled)
-        }
-        saveHeldApk()
-        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertTrue(handled)
+            }
+            saveHeldApk()
 
-        val rows = downloadRows(apkUrl)
-        assertEquals(1, rows.size)
-        assertTrue(rows.single().title.endsWith(".apk", ignoreCase = true))
-        activityRule.scenario.onActivity {
-            assertNull(controller?.externalLinkPreviewState)
+            val rows = awaitMediaStoreRows(server.fileName)
+            assertEquals(1, rows.size)
+            assertEquals(server.fileName, rows.single().displayName)
+            assertEquals(ANDROID_PACKAGE_MIME_TYPE, rows.single().mimeType)
+            assertRepositoryContainsCompletedDownload(server.fileName)
+            awaitPreviewDismissed()
         }
     }
 
     @Test
     fun externalPreviewKeepsDownloadAuthorizationAcrossRedirect() {
-        val apkUrl = "https://downloads.example.invalid/Candy-${System.nanoTime()}.apk"
-        downloadUrls += apkUrl
+        LocalDownloadServer().use { server ->
+            trackedFileNames += server.fileName
 
-        activityRule.scenario.onActivity { activity ->
-            activity.getSharedPreferences(
-                BrowserSessionStore.PREFERENCES_NAME,
-                Context.MODE_PRIVATE,
-            ).edit().clear().commit()
-            SystemWebViewLegacyTestAccess.selectEngine(activity)
-            val browserController = BrowserController(activity).also { controller = it }
-            assertTrue(browserController.openExternalLinkPreview(SOURCE_URL))
-            val preview = requireNotNull(browserController.externalLinkPreviewState)
-            assertTrue(browserController.prepareExternalLinkPreview(preview.sessionId))
-            val previewWebView = requireNotNull(
-                browserController.externalLinkPreviewWebViewForTesting(),
-            )
-            val client = previewWebView.webViewClient
+            activityRule.scenario.onActivity { activity ->
+                activity.getSharedPreferences(
+                    BrowserSessionStore.PREFERENCES_NAME,
+                    Context.MODE_PRIVATE,
+                ).edit().clear().commit()
+                SystemWebViewLegacyTestAccess.selectEngine(activity)
+                val browserController = BrowserController(activity).also { controller = it }
+                assertTrue(browserController.openExternalLinkPreview(server.startUrl))
+                val preview = requireNotNull(browserController.externalLinkPreviewState)
+                assertTrue(browserController.prepareExternalLinkPreview(preview.sessionId))
+                val previewWebView = requireNotNull(
+                    browserController.externalLinkPreviewWebViewForTesting(),
+                )
+                val client = previewWebView.webViewClient
 
-            assertFalse(
-                client.shouldOverrideUrlLoading(
-                    previewWebView,
-                    TestWebResourceRequest(
-                        url = "https://downloads.example.invalid/latest",
-                        hasGesture = true,
+                assertFalse(
+                    client.shouldOverrideUrlLoading(
+                        previewWebView,
+                        TestWebResourceRequest(
+                            url = server.redirectUrl,
+                            hasGesture = true,
+                        ),
                     ),
-                ),
-            )
-            assertTrue(
-                client.shouldOverrideUrlLoading(
-                    previewWebView,
-                    TestWebResourceRequest(
-                        url = apkUrl,
-                        hasGesture = false,
-                        isRedirect = true,
+                )
+                assertTrue(
+                    client.shouldOverrideUrlLoading(
+                        previewWebView,
+                        TestWebResourceRequest(
+                            url = server.directApkUrl,
+                            hasGesture = false,
+                            isRedirect = true,
+                        ),
                     ),
-                ),
-            )
-        }
-        saveHeldApk()
-        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                )
+            }
+            saveHeldApk()
 
-        val rows = downloadRows(apkUrl)
-        assertEquals(1, rows.size)
-        activityRule.scenario.onActivity {
-            assertNull(controller?.externalLinkPreviewState)
+            val rows = awaitMediaStoreRows(server.fileName)
+            assertEquals(1, rows.size)
+            assertEquals(ANDROID_PACKAGE_MIME_TYPE, rows.single().mimeType)
+            assertRepositoryContainsCompletedDownload(server.fileName)
+            awaitPreviewDismissed()
         }
     }
 
     @Test
     fun realPreviewTapRoutesRedirectedServerDeclaredApkDownload() {
         LocalDownloadServer().use { server ->
-            downloadUrls += server.downloadUrl
+            trackedFileNames += server.fileName
             lateinit var previewWebView: WebView
             activityRule.scenario.onActivity { activity ->
                 activity.getSharedPreferences(
@@ -181,48 +192,52 @@ class BrowserControllerApkDownloadInstrumentedTest {
             tapDownloadLink(previewWebView)
             saveHeldApk()
 
-            val rows = awaitDownloadRows(server.downloadUrl)
+            val rows = awaitMediaStoreRows(server.fileName)
             assertEquals(1, rows.size)
-            assertEquals(server.fileName, rows.single().title)
+            assertEquals(server.fileName, rows.single().displayName)
             assertEquals(ANDROID_PACKAGE_MIME_TYPE, rows.single().mimeType)
+            assertRepositoryContainsCompletedDownload(server.fileName)
             awaitPreviewDismissed()
         }
     }
 
     @Test
     fun staleRegularWebViewCannotRouteApkDownload() {
-        val apkUrl = "https://downloads.example.invalid/Stale-${System.nanoTime()}.apk"
-        downloadUrls += apkUrl
+        LocalDownloadServer().use { server ->
+            trackedFileNames += server.fileName
 
-        activityRule.scenario.onActivity { activity ->
-            activity.getSharedPreferences(
-                BrowserSessionStore.PREFERENCES_NAME,
-                Context.MODE_PRIVATE,
-            ).edit().clear().commit()
-            SystemWebViewLegacyTestAccess.selectEngine(activity)
-            val browserController = BrowserController(activity).also { controller = it }
-            val staleTabId = browserController.selectedTabId
-            val staleWebView = browserController.selectedWebViewForTesting()
-            val staleClient = staleWebView.webViewClient
-            browserController.createTab()
-            browserController.closeTab(staleTabId)
+            activityRule.scenario.onActivity { activity ->
+                activity.getSharedPreferences(
+                    BrowserSessionStore.PREFERENCES_NAME,
+                    Context.MODE_PRIVATE,
+                ).edit().clear().commit()
+                SystemWebViewLegacyTestAccess.selectEngine(activity)
+                val browserController = BrowserController(activity).also { controller = it }
+                val staleTabId = browserController.selectedTabId
+                val staleWebView = browserController.selectedWebViewForTesting()
+                val staleClient = staleWebView.webViewClient
+                browserController.createTab()
+                browserController.closeTab(staleTabId)
 
-            assertTrue(
-                staleClient.shouldOverrideUrlLoading(
-                    staleWebView,
-                    TestWebResourceRequest(
-                        url = apkUrl,
-                        hasGesture = true,
+                assertTrue(
+                    staleClient.shouldOverrideUrlLoading(
+                        staleWebView,
+                        TestWebResourceRequest(
+                            url = server.directApkUrl,
+                            hasGesture = true,
+                        ),
                     ),
-                ),
-            )
-        }
-        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                )
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
 
-        assertTrue(downloadRows(apkUrl).isEmpty())
+            assertTrue(mediaStoreRows(server.fileName).isEmpty())
+            assertTrue(DownloadRuntimeRegistry.snapshot().none { it.name == server.fileName })
+            assertEquals(0, server.requestPaths.count { it == "/${server.fileName}" })
+        }
     }
 
-    /** An APK waits for the safety sheet (DownloadSafetyGate) before any manager gets it. */
+    /** An APK waits for the safety sheet (DownloadSafetyGate) before any transfer starts. */
     private fun saveHeldApk() {
         val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
         while (SystemClock.uptimeMillis() < deadline) {
@@ -291,13 +306,25 @@ class BrowserControllerApkDownloadInstrumentedTest {
         instrumentation.waitForIdleSync()
     }
 
-    private fun awaitDownloadRows(url: String): List<DownloadRow> {
+    private fun awaitMediaStoreRows(fileName: String): List<MediaStoreRow> {
         val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
         while (SystemClock.uptimeMillis() < deadline) {
-            downloadRows(url).takeIf(List<DownloadRow>::isNotEmpty)?.let { return it }
+            val rows = mediaStoreRows(fileName)
+            if (rows.isNotEmpty() && DownloadRuntimeRegistry.snapshot().none { it.name == fileName }) {
+                return rows
+            }
             SystemClock.sleep(POLL_INTERVAL_MILLIS)
         }
-        throw AssertionError("DownloadManager did not receive $url")
+        throw AssertionError("MediaStore.Downloads did not receive committed $fileName")
+    }
+
+    private fun assertRepositoryContainsCompletedDownload(fileName: String) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val entry = DownloadRepository(context).snapshot().firstOrNull { it.name == fileName }
+        assertTrue("DownloadRepository missing $fileName", entry != null)
+        assertTrue("Expected negative 64-bit encoded MediaStore ID, got ${entry!!.id}", entry.id < 0L)
+        assertEquals(DownloadStatus.Successful, entry.status)
+        assertEquals(ANDROID_PACKAGE_MIME_TYPE, entry.mime)
     }
 
     private fun awaitPreviewDismissed() {
@@ -313,34 +340,40 @@ class BrowserControllerApkDownloadInstrumentedTest {
         throw AssertionError("External preview was not dismissed")
     }
 
-    private fun downloadRows(url: String): List<DownloadRow> {
+    private fun mediaStoreRows(fileName: String): List<MediaStoreRow> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val manager = context.getSystemService(DownloadManager::class.java)
-        return manager.query(DownloadManager.Query()).use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
-            val mediaTypeColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)
-            val titleColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
-            val uriColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)
+        return context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.MIME_TYPE,
+                MediaStore.Downloads.DISPLAY_NAME,
+            ),
+            "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+            arrayOf(fileName),
+            null,
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+            val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
+            val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
             buildList {
                 while (cursor.moveToNext()) {
-                    if (cursor.getString(uriColumn) == url) {
-                        add(
-                            DownloadRow(
-                                id = cursor.getLong(idColumn),
-                                mimeType = cursor.getString(mediaTypeColumn),
-                                title = cursor.getString(titleColumn),
-                            ),
-                        )
-                    }
+                    add(
+                        MediaStoreRow(
+                            id = cursor.getLong(idColumn),
+                            mimeType = cursor.getString(mimeColumn).orEmpty(),
+                            displayName = cursor.getString(nameColumn).orEmpty(),
+                        ),
+                    )
                 }
             }
-        }
+        }.orEmpty()
     }
 
-    private data class DownloadRow(
+    private data class MediaStoreRow(
         val id: Long,
         val mimeType: String,
-        val title: String,
+        val displayName: String,
     )
 
     private class TestWebResourceRequest(
@@ -364,7 +397,6 @@ class BrowserControllerApkDownloadInstrumentedTest {
     }
 
     private companion object {
-        const val SOURCE_URL = "https://example.invalid/source"
         const val TIMEOUT_MILLIS = 10_000L
         const val POLL_INTERVAL_MILLIS = 50L
         /** The fixture link is a 200 dp block after the body's 8 dp margin. */
@@ -384,90 +416,101 @@ class BrowserControllerApkDownloadInstrumentedTest {
         }
 
         private val baseUrl = "http://127.0.0.1:${serverSocket.localPort}"
+        val fileName = "Candy-${serverSocket.localPort}-${System.nanoTime()}.apk"
         val startUrl = "$baseUrl/start.html"
+        val redirectUrl = "$baseUrl/redirect"
         val downloadUrl = "$baseUrl/artifact"
-        val fileName = "Candy-${serverSocket.localPort}.apk"
+        val directApkUrl = "$baseUrl/$fileName"
+        val requestPaths: MutableList<String> = CopyOnWriteArrayList()
 
         private fun serve() {
             while (!serverSocket.isClosed) {
                 val socket = runCatching { serverSocket.accept() }.getOrNull() ?: return
-                socket.use { connection ->
-                    connection.soTimeout = 2_000
-                    runCatching {
-                        val input = connection.getInputStream()
-                        val requestBytes = ByteArrayOutputStream()
-                        var matchedHeaderBytes = 0
-                        while (matchedHeaderBytes < HTTP_HEADER_END.size) {
-                            val next = input.read()
-                            if (next < 0) break
-                            requestBytes.write(next)
-                            matchedHeaderBytes = if (
-                                next == HTTP_HEADER_END[matchedHeaderBytes].toInt()
-                            ) {
-                                matchedHeaderBytes + 1
-                            } else {
-                                0
-                            }
+                Thread({ respond(socket) }, "candy-apk-download-connection").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+
+        private fun respond(socket: Socket) {
+            socket.use { connection ->
+                connection.soTimeout = 2_000
+                runCatching {
+                    val input = connection.getInputStream()
+                    val requestBytes = ByteArrayOutputStream()
+                    var matchedHeaderBytes = 0
+                    while (matchedHeaderBytes < HTTP_HEADER_END.size) {
+                        val next = input.read()
+                        if (next < 0) break
+                        requestBytes.write(next)
+                        matchedHeaderBytes = if (
+                            next == HTTP_HEADER_END[matchedHeaderBytes].toInt()
+                        ) {
+                            matchedHeaderBytes + 1
+                        } else {
+                            0
                         }
-                        val requestPath = requestBytes.toString(Charsets.US_ASCII.name())
-                            .lineSequence()
-                            .firstOrNull()
-                            ?.split(' ')
-                            ?.getOrNull(1)
-                        connection.getOutputStream().use { output ->
-                            when (requestPath) {
-                                "/start.html" -> {
-                                    val body = (
-                                        "<!doctype html><html><body>" +
-                                            "<a href=\"$baseUrl/redirect\" " +
-                                            "style=\"display:block;width:200px;height:200px\">" +
-                                            "Download</a></body></html>"
-                                        ).toByteArray(Charsets.UTF_8)
-                                    output.write(
-                                        (
-                                            "HTTP/1.1 200 OK\r\n" +
-                                                "Content-Type: text/html; charset=utf-8\r\n" +
-                                                "Content-Length: ${body.size}\r\n" +
-                                                "Cache-Control: no-store\r\n" +
-                                                "Connection: close\r\n\r\n"
-                                            ).toByteArray(Charsets.US_ASCII),
-                                    )
-                                    output.write(body)
-                                }
-                                "/redirect" -> output.write(
+                    }
+                    val requestPath = requestBytes.toString(Charsets.US_ASCII.name())
+                        .lineSequence()
+                        .firstOrNull()
+                        ?.split(' ')
+                        ?.getOrNull(1)
+                    requestPath?.let(requestPaths::add)
+                    connection.getOutputStream().use { output ->
+                        when (requestPath) {
+                            "/start.html" -> {
+                                val body = (
+                                    "<!doctype html><html><body>" +
+                                        "<a href=\"$redirectUrl\" " +
+                                        "style=\"display:block;width:200px;height:200px\">" +
+                                        "Download</a></body></html>"
+                                    ).toByteArray(Charsets.UTF_8)
+                                output.write(
                                     (
-                                        "HTTP/1.1 302 Found\r\n" +
-                                            "Location: $downloadUrl\r\n" +
-                                            "Content-Length: 0\r\n" +
+                                        "HTTP/1.1 200 OK\r\n" +
+                                            "Content-Type: text/html; charset=utf-8\r\n" +
+                                            "Content-Length: ${body.size}\r\n" +
                                             "Cache-Control: no-store\r\n" +
                                             "Connection: close\r\n\r\n"
                                         ).toByteArray(Charsets.US_ASCII),
                                 )
-                                "/artifact" -> {
-                                    val body = "not-a-real-apk".toByteArray(Charsets.UTF_8)
-                                    output.write(
-                                        (
-                                            "HTTP/1.1 200 OK\r\n" +
-                                                "Content-Type: application/octet-stream\r\n" +
-                                                "Content-Disposition: attachment; " +
-                                                "filename=\"$fileName\"\r\n" +
-                                                "Content-Length: ${body.size}\r\n" +
-                                                "Cache-Control: no-store\r\n" +
-                                                "Connection: close\r\n\r\n"
-                                            ).toByteArray(Charsets.US_ASCII),
-                                    )
-                                    output.write(body)
-                                }
-                                else -> output.write(
+                                output.write(body)
+                            }
+                            "/redirect" -> output.write(
+                                (
+                                    "HTTP/1.1 302 Found\r\n" +
+                                        "Location: $downloadUrl\r\n" +
+                                        "Content-Length: 0\r\n" +
+                                        "Cache-Control: no-store\r\n" +
+                                        "Connection: close\r\n\r\n"
+                                    ).toByteArray(Charsets.US_ASCII),
+                            )
+                            "/artifact", "/$fileName" -> {
+                                val body = "not-a-real-apk".toByteArray(Charsets.UTF_8)
+                                output.write(
                                     (
-                                        "HTTP/1.1 404 Not Found\r\n" +
-                                            "Content-Length: 0\r\n" +
+                                        "HTTP/1.1 200 OK\r\n" +
+                                            "Content-Type: application/octet-stream\r\n" +
+                                            "Content-Disposition: attachment; " +
+                                            "filename=\"$fileName\"\r\n" +
+                                            "Content-Length: ${body.size}\r\n" +
+                                            "Cache-Control: no-store\r\n" +
                                             "Connection: close\r\n\r\n"
                                         ).toByteArray(Charsets.US_ASCII),
                                 )
+                                output.write(body)
                             }
-                            output.flush()
+                            else -> output.write(
+                                (
+                                    "HTTP/1.1 404 Not Found\r\n" +
+                                        "Content-Length: 0\r\n" +
+                                        "Connection: close\r\n\r\n"
+                                    ).toByteArray(Charsets.US_ASCII),
+                            )
                         }
+                        output.flush()
                     }
                 }
             }
@@ -483,4 +526,3 @@ class BrowserControllerApkDownloadInstrumentedTest {
         }
     }
 }
-

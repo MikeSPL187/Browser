@@ -2,15 +2,15 @@ package dev.sk2andy.materialbrowser.browser.systemwebview
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.DownloadManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.net.http.SslError
-import android.os.Environment
-import android.os.Message
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.util.Log
@@ -24,6 +24,7 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -35,7 +36,12 @@ import androidx.annotation.UiThread
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.webkit.JavaScriptExecutionWorld
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
@@ -106,8 +112,8 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoContextDownloadRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
-import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferStart
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExternalDownloadResponse
 import dev.sk2andy.materialbrowser.browser.engine.GeckoFilePromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoFindResult
@@ -134,10 +140,7 @@ import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptMenuCommand
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptRuntime
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequestFactory
-import dev.sk2andy.materialbrowser.data.BrowserSessionStore
-import dev.sk2andy.materialbrowser.data.DownloadDirectoryRules
 import dev.sk2andy.materialbrowser.data.SafeDownloadValues
-import dev.sk2andy.materialbrowser.data.SystemDownloadRetries
 import dev.sk2andy.materialbrowser.data.UserScriptValueStore
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionParser
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionScript
@@ -148,10 +151,13 @@ import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineEventType
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineFailureKind
 import java.io.ByteArrayInputStream
 import java.util.IdentityHashMap
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 /** Android System WebView runtime. No Gecko type is instantiated by this adapter. */
 private data class SystemWebViewRequestPrivacyState(
@@ -177,20 +183,36 @@ internal class SystemWebViewBrowserEngineFactory(
     private var webRtcProtectionMode = WebRtcProtectionMode.Default
     private var fontSizeFactor = 1f
     private var forceDarkWebsites = false
+    private val appContext = context.applicationContext
+    private val shutDown = AtomicBoolean(false)
     private val sessions = mutableSetOf<SystemWebViewBrowserEngineSession>()
+    private val activePrivateProfileCounts = ConcurrentHashMap<String, Int>()
     private val knownCookieManagers = mutableListOf<CookieManager>()
     private var privateGeneration = WebViewProfileRules.newPrivateGeneration()
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "vola-webview-profile-cleanup").apply { isDaemon = true }
+    }
+    private val regularDownloadTransfer = SystemWebViewPrivateDownloadTransfer(
+        appContext,
+        forgetRetriesOnClose = false,
+    )
+    private val lifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) {
+            onAppStopped()
+        }
+    }
     private val toppingRuntime = UserScriptRuntime(
-        valueStore = UserScriptValueStore(context.applicationContext),
+        valueStore = UserScriptValueStore(appContext),
         onMenuCommandsChanged = { tabId, commands ->
             toppingDelegate.onMenuCommandsChanged(tabId, commands)
         },
         onOpenTab = { request -> toppingDelegate.onOpenTab(request) },
     )
-    private val contentBlocker = ContentBlocker(context.applicationContext)
+    private val contentBlocker = ContentBlocker(appContext)
 
     init {
         cleanupStalePrivateProfiles()
+        registerProcessLifecycleObserver()
         contentBlocker.prepareConsentScript()
         contentBlocker.prepareCosmeticRules()
     }
@@ -268,15 +290,20 @@ internal class SystemWebViewBrowserEngineFactory(
 
     override fun clearPrivateData() {
         if (!supportsMultiProfile()) return
-        deletePrivateProfiles()
+        deletePrivateProfiles(excludeActive = true)
         // Whether or not WebView let the old profiles go, the next private session starts in a new
         // generation; a profile left behind is retried on the next clear and on the next start.
         privateGeneration = WebViewProfileRules.newPrivateGeneration()
     }
 
     override fun shutdown() {
-        if (supportsMultiProfile()) deletePrivateProfiles()
+        if (!shutDown.compareAndSet(false, true)) return
+        unregisterProcessLifecycleObserver()
+        activePrivateProfileCounts.clear()
+        if (supportsMultiProfile()) deletePrivateProfiles(excludeActive = false)
+        regularDownloadTransfer.close()
         knownCookieManagers.clear()
+        cleanupExecutor.shutdown()
     }
 
     override fun create(
@@ -289,30 +316,45 @@ internal class SystemWebViewBrowserEngineFactory(
         privacyEventSink: GeckoPrivacyEventSink,
         trailHistoryEventSink: GeckoCandyTrailHistoryEventSink,
         eventSink: BrowserEngineEventSink,
-    ): AndroidBrowserEngineSessionPort = SystemWebViewBrowserEngineSession(
-        context = context,
-        tabId = tabId,
-        profileId = profileId,
-        isolationEnabled = isolationEnabled,
-        isPrivate = isPrivate,
-        allowsToppings = contentKind != BrowserEngineContentKind.LinkPeek,
-        incognitoProfileName = WebViewProfileRules.privateProfileName(privateGeneration, profileId),
-        multiProfileSupported = supportsMultiProfile(),
-        contentBlocker = contentBlocker,
-        toppingRuntime = toppingRuntime,
-        initialScripts = scripts,
-        initialPrivacyPolicy = privacyPolicy,
-        privacyEventSink = privacyEventSink,
-        trailHistoryEventSink = trailHistoryEventSink,
-        eventSink = eventSink,
-        blockThirdPartyCookies = blockThirdPartyCookies,
-        initialWebRtcProtectionMode = webRtcProtectionMode,
-        fontSizeFactor = fontSizeFactor,
-        forceDarkWebsites = forceDarkWebsites,
-        onClosed = sessions::remove,
-    ).also { session ->
-        sessions += session
-        session.cookieManager()?.let(::rememberCookieManager)
+    ): AndroidBrowserEngineSessionPort {
+        val multiProfileSupported = supportsMultiProfile()
+        val incognitoProfileName = WebViewProfileRules.privateProfileName(privateGeneration, profileId)
+        if (isPrivate && multiProfileSupported) {
+            registerActivePrivateProfile(incognitoProfileName)
+        }
+        return runCatching {
+            SystemWebViewBrowserEngineSession(
+                context = context,
+                tabId = tabId,
+                profileId = profileId,
+                isolationEnabled = isolationEnabled,
+                isPrivate = isPrivate,
+                allowsToppings = contentKind != BrowserEngineContentKind.LinkPeek,
+                incognitoProfileName = incognitoProfileName,
+                multiProfileSupported = multiProfileSupported,
+                contentBlocker = contentBlocker,
+                toppingRuntime = toppingRuntime,
+                regularDownloadTransfer = regularDownloadTransfer,
+                initialScripts = scripts,
+                initialPrivacyPolicy = privacyPolicy,
+                privacyEventSink = privacyEventSink,
+                trailHistoryEventSink = trailHistoryEventSink,
+                eventSink = eventSink,
+                blockThirdPartyCookies = blockThirdPartyCookies,
+                initialWebRtcProtectionMode = webRtcProtectionMode,
+                fontSizeFactor = fontSizeFactor,
+                forceDarkWebsites = forceDarkWebsites,
+                onClosed = sessions::remove,
+                onPrivateSessionClosed = ::onPrivateSessionClosed,
+            )
+        }.onFailure {
+            if (isPrivate && multiProfileSupported) {
+                unregisterActivePrivateProfile(incognitoProfileName)
+            }
+        }.getOrThrow().also { session ->
+            sessions += session
+            session.cookieManager()?.let(::rememberCookieManager)
+        }
     }
 
     private fun clearCookies(onComplete: (Boolean) -> Unit) {
@@ -330,6 +372,129 @@ internal class SystemWebViewBrowserEngineFactory(
         }
     }
 
+    private fun registerProcessLifecycleObserver() {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+        val register = Runnable {
+            if (!shutDown.get()) {
+                runCatching {
+                    ProcessLifecycleOwner.get().lifecycle.addObserver(lifecycleObserver)
+                }
+            }
+        }
+        val onMain = runCatching { Looper.myLooper() == mainLooper }.getOrDefault(false)
+        if (onMain) {
+            register.run()
+        } else {
+            runCatching { Handler(mainLooper).post(register) }
+        }
+    }
+
+    private fun unregisterProcessLifecycleObserver() {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+        val unregister = Runnable {
+            runCatching {
+                ProcessLifecycleOwner.get().lifecycle.removeObserver(lifecycleObserver)
+            }
+        }
+        val onMain = runCatching { Looper.myLooper() == mainLooper }.getOrDefault(false)
+        if (onMain) {
+            unregister.run()
+        } else {
+            runCatching { Handler(mainLooper).post(unregister) }
+        }
+    }
+
+    private fun onAppStopped() {
+        if (shutDown.get() || !supportsMultiProfile()) return
+        sessions.toList().forEach { session -> session.clearPrivateProfileStorageAndCache() }
+        deletePrivateProfiles(excludeActive = true)
+    }
+
+    private fun onPrivateSessionClosed(
+        profileName: String?,
+        profile: Profile?,
+        cookieManager: CookieManager?,
+    ) {
+        if (profileName == null || !supportsMultiProfile()) return
+        if (!unregisterActivePrivateProfile(profileName)) return
+        if (profile != null) {
+            WebViewProfileCookies.clearProfileData(profile)
+        } else {
+            cookieManager?.let { manager ->
+                runCatching {
+                    manager.removeAllCookies { runCatching { manager.flush() } }
+                    runCatching { manager.flush() }
+                }
+            }
+        }
+        val deleted = deleteProfileIfPresent(profileName)
+        val stillPresent = runCatching {
+            profileName in ProfileStore.getInstance().allProfileNames
+        }.getOrDefault(false)
+        if (!deleted || stillPresent) {
+            privateGeneration = WebViewProfileRules.newPrivateGeneration()
+        }
+        if (!shutDown.get()) {
+            scheduleOrphanedProfileDirectoryCleanup()
+        }
+    }
+
+    private fun registerActivePrivateProfile(profileName: String) {
+        synchronized(activePrivateProfileCounts) {
+            activePrivateProfileCounts[profileName] = (activePrivateProfileCounts[profileName] ?: 0) + 1
+        }
+    }
+
+    private fun unregisterActivePrivateProfile(profileName: String): Boolean =
+        synchronized(activePrivateProfileCounts) {
+            val remaining = (activePrivateProfileCounts[profileName] ?: 0) - 1
+            if (remaining <= 0) {
+                activePrivateProfileCounts.remove(profileName)
+                true
+            } else {
+                activePrivateProfileCounts[profileName] = remaining
+                false
+            }
+        }
+
+    private fun activePrivateProfileNamesSnapshot(): Set<String> =
+        synchronized(activePrivateProfileCounts) {
+            activePrivateProfileCounts.keys.toSet()
+        }
+
+    private fun cleanupStalePrivateProfiles() {
+        if (!supportsMultiProfile()) return
+        deletePrivateProfiles(excludeActive = false)
+    }
+
+    private fun deletePrivateProfiles(excludeActive: Boolean) {
+        val active = if (excludeActive) activePrivateProfileNamesSnapshot() else emptySet()
+        runCatching {
+            val store = ProfileStore.getInstance()
+            store.allProfileNames
+                .filter { name -> WebViewProfileRules.isPrivateProfileName(name) && name !in active }
+                .forEach { name ->
+                    runCatching { store.getProfile(name) }
+                        .getOrNull()
+                        ?.let(WebViewProfileCookies::clearProfileData)
+                    deleteProfileIfPresent(name)
+                }
+        }.onFailure { error -> Log.w(LOG_TAG, "Listing private WebView profiles failed", error) }
+        scheduleOrphanedProfileDirectoryCleanup()
+    }
+
+    private fun scheduleOrphanedProfileDirectoryCleanup() {
+        if (cleanupExecutor.isShutdown) return
+        runCatching {
+            cleanupExecutor.execute {
+                WebViewProfileRules.cleanupOrphanedPrivateProfileDirectories(
+                    dataDir = appContext.dataDir,
+                    activeProfileNames = activePrivateProfileNamesSnapshot(),
+                )
+            }
+        }
+    }
+
     companion object {
         private const val LOG_TAG = "VolaWebViewProfiles"
 
@@ -339,27 +504,17 @@ internal class SystemWebViewBrowserEngineFactory(
         fun isToppingsSupported(): Boolean =
             WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
 
-        private fun cleanupStalePrivateProfiles() {
-            if (!supportsMultiProfile()) return
-            deletePrivateProfiles()
-        }
-
-        private fun deletePrivateProfiles() {
-            runCatching {
-                ProfileStore.getInstance().allProfileNames
-                    .filter(WebViewProfileRules::isPrivateProfileName)
-                    .forEach(::deleteProfileIfPresent)
-            }.onFailure { error -> Log.w(LOG_TAG, "Listing private WebView profiles failed", error) }
-        }
-
-        private fun deleteProfileIfPresent(profileName: String) {
-            runCatching {
-                val profileStore = ProfileStore.getInstance()
-                profileName !in profileStore.allProfileNames || profileStore.deleteProfile(profileName)
-            }.onSuccess { deleted ->
-                if (!deleted) Log.w(LOG_TAG, "A private WebView profile was not deleted")
-            }.onFailure { error -> Log.w(LOG_TAG, "Deleting a private WebView profile failed", error) }
-        }
+        private fun deleteProfileIfPresent(profileName: String): Boolean = runCatching {
+            val profileStore = ProfileStore.getInstance()
+            val deleted = profileName !in profileStore.allProfileNames || profileStore.deleteProfile(profileName)
+            val stillPresent = profileName in profileStore.allProfileNames
+            if (!deleted || stillPresent) {
+                Log.w(LOG_TAG, "A private WebView profile was not deleted")
+            }
+            deleted && !stillPresent
+        }.onFailure { error ->
+            Log.w(LOG_TAG, "Deleting a private WebView profile failed", error)
+        }.getOrDefault(false)
     }
 
     private fun rememberCookieManager(manager: CookieManager) {
@@ -367,7 +522,7 @@ internal class SystemWebViewBrowserEngineFactory(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+@SuppressLint("SetJavaScriptEnabled")
 private class SystemWebViewBrowserEngineSession(
     context: Context,
     override val tabId: String,
@@ -376,9 +531,10 @@ private class SystemWebViewBrowserEngineSession(
     private val isPrivate: Boolean,
     private val allowsToppings: Boolean,
     incognitoProfileName: String,
-    multiProfileSupported: Boolean,
+    private val multiProfileSupported: Boolean,
     private val contentBlocker: ContentBlocker,
     private val toppingRuntime: UserScriptRuntime,
+    private val regularDownloadTransfer: SystemWebViewPrivateDownloadTransfer,
     initialScripts: List<UserScript>,
     initialPrivacyPolicy: GeckoPrivacyPolicy,
     private val privacyEventSink: GeckoPrivacyEventSink,
@@ -389,6 +545,7 @@ private class SystemWebViewBrowserEngineSession(
     fontSizeFactor: Float,
     forceDarkWebsites: Boolean,
     private val onClosed: (SystemWebViewBrowserEngineSession) -> Unit,
+    private val onPrivateSessionClosed: (String?, Profile?, CookieManager?) -> Unit,
 ) : AndroidBrowserEngineSessionPort {
     private val appContext = context.applicationContext
     private val profileId = profileId
@@ -435,7 +592,6 @@ private class SystemWebViewBrowserEngineSession(
     private var autoplayScriptHandler: ScriptHandler? = null
     private var webRtcScriptHandler: ScriptHandler? = null
     private var proceduralCosmeticScriptHandler: ScriptHandler? = null
-    private var topInsetScriptHandler: ScriptHandler? = null
     private var mediaScriptHandler: ScriptHandler? = null
     private var desktopViewportScriptHandler: ScriptHandler? = null
     private val antiFingerprintingSeed = UUID.randomUUID().toString().replace("-", "")
@@ -449,6 +605,8 @@ private class SystemWebViewBrowserEngineSession(
     private var lastFindQuery: String? = null
     private var lastLoadFailed = false
     private var lastLoadFailureKind: BrowserEngineFailureKind? = null
+    private var lastSafeBrowsingBlockedUrl: String? = null
+    private var suppressSafeBrowsingRollbackNavigation = false
     /**
      * The main frame's HTTP error, kept from its response to the page's end. WebView reports it
      * when the response arrives, before onPageStarted; a new main-frame request clears it.
@@ -457,6 +615,9 @@ private class SystemWebViewBrowserEngineSession(
     private var lastMainFrameHttpResponse: Pair<String, Int>? = null
     @Volatile
     private var currentPageUrl: String? = initialPrivacyPolicy.pageHost
+    private val mainFrameUrlSnapshot = AtomicReference(
+        SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(initialPrivacyPolicy.pageHost),
+    )
     private val paymentRequestSupported =
         WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)
     private val defaultUserAgent: String
@@ -483,9 +644,6 @@ private class SystemWebViewBrowserEngineSession(
             assignedProfileName = null
         }
         defaultUserAgent = AntiFingerprintingRules.reduceUserAgent(webView.settings.userAgentString)
-            .let { userAgent ->
-                if (paymentRequestSupported) "$userAgent GOOGLE_PAY_SUPPORTED" else userAgent
-            }
         configureWebView(
             fontSizeFactor = fontSizeFactor,
             forceDarkWebsites = forceDarkWebsites,
@@ -494,7 +652,7 @@ private class SystemWebViewBrowserEngineSession(
         installAnimationPolicy()
         installPrivacySignalPolicy()
         installWebRtcPolicy()
-        installTopInsetScript()
+        host.installTopInsetBridge()
         installToppings(initialScripts)
         setGlobalThirdPartyCookieBlocking(blockThirdPartyCookies)
         applyPrivacyPolicy()
@@ -504,11 +662,15 @@ private class SystemWebViewBrowserEngineSession(
     override fun execute(command: BrowserEngineCommand) {
         if (closed) return
         when (command.type) {
-            BrowserEngineCommandType.Load -> loadDirectUrl(requireNotNull(command.address))
+            BrowserEngineCommandType.Load -> {
+                clearSafeBrowsingRollbackState()
+                loadDirectUrl(requireNotNull(command.address))
+            }
             BrowserEngineCommandType.ReplaceHistory -> {
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
                 ) ?: return
+                clearSafeBrowsingRollbackState()
                 webView.evaluateJavascript(
                     "window.location.replace(${org.json.JSONObject.quote(safeUrl)});",
                     null,
@@ -518,15 +680,25 @@ private class SystemWebViewBrowserEngineSession(
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
                 ) ?: return
+                clearSafeBrowsingRollbackState()
                 if (BrowserUriPolicy.normalizeHttpUrl(historyUrlAtOffset(0)) == safeUrl) {
                     reloadWithPrivacySignals()
                 } else {
                     loadDirectUrl(safeUrl)
                 }
             }
-            BrowserEngineCommandType.Back -> if (webView.canGoBack()) webView.goBack()
-            BrowserEngineCommandType.Forward -> if (webView.canGoForward()) webView.goForward()
-            BrowserEngineCommandType.Reload -> reloadWithPrivacySignals()
+            BrowserEngineCommandType.Back -> {
+                clearSafeBrowsingRollbackState()
+                if (webView.canGoBack()) webView.goBack()
+            }
+            BrowserEngineCommandType.Forward -> {
+                clearSafeBrowsingRollbackState()
+                if (webView.canGoForward()) webView.goForward()
+            }
+            BrowserEngineCommandType.Reload -> {
+                clearSafeBrowsingRollbackState()
+                reloadWithPrivacySignals()
+            }
             BrowserEngineCommandType.Stop -> webView.stopLoading()
             BrowserEngineCommandType.Close -> close()
         }
@@ -596,9 +768,12 @@ private class SystemWebViewBrowserEngineSession(
         listener: GeckoDownloadTransferListener,
     ): GeckoDownloadCancellation? = startDownload(
         url = request.url,
-        contentDisposition = request.suggestedFileName?.let { "attachment; filename=\"$it\"" },
+        contentDisposition = GeckoDownloadResponseRules.syntheticContentDisposition(
+            request.suggestedFileName,
+        ),
         mimeType = null,
         listener = listener,
+        referrer = request.referrer ?: currentPageUrl,
     )
 
     override fun setFilePromptListener(listener: GeckoFilePromptListener?) {
@@ -695,6 +870,7 @@ private class SystemWebViewBrowserEngineSession(
         val history = webView.copyBackForwardList()
         val offset = index - history.currentIndex
         if (!closed && offset != 0 && webView.canGoBackOrForward(offset)) {
+            clearSafeBrowsingRollbackState()
             webView.goBackOrForward(offset)
         }
     }
@@ -850,6 +1026,7 @@ private class SystemWebViewBrowserEngineSession(
         val restoredUrl = history.currentItem?.url ?: return false
         if (history.size == 0 || restoredUrl != expectedUrl) return false
         currentPageUrl = restoredUrl
+        mainFrameUrlSnapshot.set(SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(restoredUrl))
         return true
     }
 
@@ -971,6 +1148,23 @@ private class SystemWebViewBrowserEngineSession(
         webView.clearHistory()
     }
 
+    fun clearPrivateProfileStorageAndCache() {
+        if (closed || !isPrivate || !multiProfileSupported || assignedProfileName == null) return
+        webView.clearCache(true)
+        webView.clearFormData()
+        val profile = runCatching { WebViewCompat.getProfile(webView) }.getOrNull()
+        if (profile != null) {
+            WebViewProfileCookies.clearProfileData(profile)
+        } else {
+            cookieManager()?.let { manager ->
+                runCatching {
+                    manager.removeAllCookies { runCatching { manager.flush() } }
+                    runCatching { manager.flush() }
+                }
+            }
+        }
+    }
+
     private fun close(publishClosedEvent: Boolean = true) {
         if (closed) return
         val closedEvent = if (publishClosedEvent) {
@@ -987,6 +1181,23 @@ private class SystemWebViewBrowserEngineSession(
         } else {
             null
         }
+        val profileToClear = if (isPrivate && multiProfileSupported && assignedProfileName != null) {
+            runCatching { WebViewCompat.getProfile(webView) }.getOrNull()
+        } else {
+            null
+        }
+        val cookieManagerToClear = if (isPrivate && multiProfileSupported && assignedProfileName != null) {
+            cookieManager()
+        } else {
+            null
+        }
+        if (isPrivate) {
+            runCatching {
+                webView.clearCache(true)
+                webView.clearFormData()
+                webView.clearHistory()
+            }
+        }
         closed = true
         toppingRuntime.remove(webView)
         antiFingerprintingScriptHandler?.remove()
@@ -995,8 +1206,8 @@ private class SystemWebViewBrowserEngineSession(
         autoplayScriptHandler?.remove()
         webRtcScriptHandler?.remove()
         proceduralCosmeticScriptHandler?.remove()
-        topInsetScriptHandler?.remove()
         desktopViewportScriptHandler?.remove()
+        host.removeTopInsetBridge()
         removeMediaBridge()
         blobDownloadTransfer.close()
         privateDownloadTransfer.close()
@@ -1005,8 +1216,11 @@ private class SystemWebViewBrowserEngineSession(
         webView.webChromeClient = null
         webView.webViewClient = WebViewClient()
         (host.parent as? ViewGroup)?.removeView(host)
-        webView.destroy()
         onClosed(this)
+        webView.destroy()
+        if (isPrivate) {
+            onPrivateSessionClosed(assignedProfileName, profileToClear, cookieManagerToClear)
+        }
         closedEvent?.let(eventSink::onEngineEvent)
     }
 
@@ -1040,6 +1254,7 @@ private class SystemWebViewBrowserEngineSession(
         webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         if (isPrivate) {
             webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             @Suppress("DEPRECATION")
             webView.settings.saveFormData = false
         } else {
@@ -1094,7 +1309,13 @@ private class SystemWebViewBrowserEngineSession(
                             listener = listener,
                         )
                     } else {
-                        startDownload(url, contentDisposition, mimeType, listener)
+                        startDownload(
+                            url = url,
+                            contentDisposition = contentDisposition,
+                            mimeType = mimeType,
+                            listener = listener,
+                            referrer = pageUrl,
+                        )
                     }
                 },
                 discard = {},
@@ -1114,6 +1335,13 @@ private class SystemWebViewBrowserEngineSession(
             if (closed) return true
             if (!request.isForMainFrame) return false
             val url = request.url.toString()
+            if (
+                suppressSafeBrowsingRollbackNavigation &&
+                !url.equals("about:blank", ignoreCase = true) &&
+                (request.hasGesture() || (url != currentPageUrl && url != view.url && url != lastSafeBrowsingBlockedUrl))
+            ) {
+                clearSafeBrowsingRollbackState()
+            }
             val decision = navigationRequestListener?.onNavigationRequest(
                 GeckoMainFrameNavigationRequest(
                     url = url,
@@ -1135,14 +1363,22 @@ private class SystemWebViewBrowserEngineSession(
             val policy = requestState.policy
             val url = request.url.toString()
             if (request.isForMainFrame) {
+                mainFrameUrlSnapshot.set(
+                    SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+                )
                 lastMainFrameHttpResponse = null
                 return null
             }
-            val sitePaused = policy.isPausedFor(currentPageUrl ?: policy.pageHost)
+            val pageContextUrl = SystemWebViewRequestContextRules.resolvePageUrl(
+                snapshotPageUrl = mainFrameUrlSnapshot.get(),
+                requestHeaders = request.requestHeaders,
+                policyPageHost = policy.pageHost,
+            )
+            val sitePaused = policy.isPausedFor(pageContextUrl)
             val candyDecision = if (policy.blockAdsAndTrackers && !sitePaused) {
                 requestState.candyMatcher.decide(
                     requestUrl = url,
-                    pageUrl = currentPageUrl,
+                    pageUrl = pageContextUrl,
                     profileId = profileId,
                     isForMainFrame = false,
                 )
@@ -1160,7 +1396,7 @@ private class SystemWebViewBrowserEngineSession(
                     requestHost = request.url.host,
                 ) || contentBlocker.shouldBlock(
                     requestUrl = url,
-                    pageUrl = currentPageUrl,
+                    pageUrl = pageContextUrl,
                     sitePaused = sitePaused,
                     blockerEnabled = policy.blockAdsAndTrackers,
                     strictBlocking = policy.strictBlocking,
@@ -1170,7 +1406,7 @@ private class SystemWebViewBrowserEngineSession(
             privacyEventSink.onEvent(
                 GeckoPrivacyEvent(
                     requestUrl = url,
-                    pageUrl = currentPageUrl,
+                    pageUrl = pageContextUrl,
                     ruleId = candyDecision?.ruleId,
                     wasBlocked = true,
                     isBuiltIn = true,
@@ -1188,10 +1424,23 @@ private class SystemWebViewBrowserEngineSession(
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            if (suppressSafeBrowsingRollbackNavigation) {
+                if (url != lastSafeBrowsingBlockedUrl) {
+                    currentPageUrl = url
+                    mainFrameUrlSnapshot.set(
+                        SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+                    )
+                }
+                return
+            }
             blobDownloadTransfer.cancelAll()
             lastLoadFailed = false
             lastLoadFailureKind = null
+            lastSafeBrowsingBlockedUrl = null
             currentPageUrl = url
+            mainFrameUrlSnapshot.set(
+                SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+            )
             toppingRuntime.clearMenuCommands(webView)
             latestMediaState = GeckoMediaSessionState()
             mediaStateListener?.onStateChanged(latestMediaState)
@@ -1200,6 +1449,15 @@ private class SystemWebViewBrowserEngineSession(
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
+            if (suppressSafeBrowsingRollbackNavigation) {
+                if (url != lastSafeBrowsingBlockedUrl) {
+                    currentPageUrl = url
+                    mainFrameUrlSnapshot.set(
+                        SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+                    )
+                }
+                return
+            }
             if (privacySignalScriptHandler == null) {
                 view.evaluateJavascript(
                     PrivacySignalDocumentScript.installScript(privacySignalSettings()),
@@ -1212,19 +1470,45 @@ private class SystemWebViewBrowserEngineSession(
                     null,
                 )
             }
-            if (topInsetScriptHandler == null) {
-                view.evaluateJavascript(WebContentTopInsetScript.installScript, null)
+            if (
+                webRtcScriptHandler == null &&
+                WebRtcProtectionRules.blocksSystemWebViewPeerConnections(webRtcProtectionMode)
+            ) {
+                view.evaluateJavascript(WebRtcBlockerScript.installScript, null)
             }
+            host.onPageCommitVisibleTopInset()
             applyDocumentCosmetics(url)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
+            if (suppressSafeBrowsingRollbackNavigation) {
+                if (url != lastSafeBrowsingBlockedUrl) {
+                    currentPageUrl = url
+                    mainFrameUrlSnapshot.set(
+                        SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+                    )
+                    suppressSafeBrowsingRollbackNavigation = false
+                }
+                return
+            }
             currentPageUrl = url
+            SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url)
+                ?.let(mainFrameUrlSnapshot::set)
             applyDocumentCosmetics(url)
             publishHistoryState(view)
             val httpStatusCode = lastMainFrameHttpResponse
                 ?.takeIf { (responseUrl) -> responseUrl == url }
                 ?.second
+            val failureKind = lastLoadFailureKind.takeIf { lastLoadFailed }
+            val failureDescription = if (lastLoadFailed) {
+                SystemWebViewNavigationFailureRules.failureDescription(
+                    kind = failureKind ?: BrowserEngineFailureKind.Other,
+                    safeBrowsingBlockedUrl = lastSafeBrowsingBlockedUrl,
+                    pageUrl = url,
+                )
+            } else {
+                null
+            }
             publish(
                 if (lastLoadFailed) {
                     BrowserEngineEventType.NavigationFailed
@@ -1233,9 +1517,9 @@ private class SystemWebViewBrowserEngineSession(
                 },
                 address = url,
                 isLoading = false,
-                failureDescription = "System WebView navigation failed".takeIf { lastLoadFailed },
+                failureDescription = failureDescription,
                 httpStatusCode = httpStatusCode,
-                failureKind = lastLoadFailureKind.takeIf { lastLoadFailed },
+                failureKind = failureKind,
             )
         }
 
@@ -1246,10 +1530,33 @@ private class SystemWebViewBrowserEngineSession(
         ) {
             if (!request.isForMainFrame) return
             lastLoadFailed = true
-            lastLoadFailureKind = when (error.errorCode) {
-                WebViewClient.ERROR_HOST_LOOKUP -> BrowserEngineFailureKind.UnknownHost
-                WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> BrowserEngineFailureKind.InsecureConnection
-                else -> BrowserEngineFailureKind.Other
+            val kind = SystemWebViewNavigationFailureRules.kindForErrorCode(error.errorCode)
+            lastLoadFailureKind = kind
+            if (kind == BrowserEngineFailureKind.DangerousSite && lastSafeBrowsingBlockedUrl == null) {
+                lastSafeBrowsingBlockedUrl = request.url.toString()
+            }
+        }
+
+        override fun onSafeBrowsingHit(
+            view: WebView,
+            request: WebResourceRequest,
+            threatType: Int,
+            callback: SafeBrowsingResponse,
+        ) {
+            callback.backToSafety(false)
+            if (request.isForMainFrame) {
+                val blockedUrl = request.url.toString()
+                lastLoadFailed = true
+                lastLoadFailureKind = BrowserEngineFailureKind.DangerousSite
+                lastSafeBrowsingBlockedUrl = blockedUrl
+                suppressSafeBrowsingRollbackNavigation = true
+                publish(
+                    BrowserEngineEventType.NavigationFailed,
+                    address = view.url ?: currentPageUrl,
+                    isLoading = false,
+                    failureDescription = blockedUrl,
+                    failureKind = BrowserEngineFailureKind.DangerousSite,
+                )
             }
         }
 
@@ -1367,6 +1674,7 @@ private class SystemWebViewBrowserEngineSession(
             assignedProfileName?.let { profileName -> WebViewCompat.setProfile(popup, profileName) }
             if (isPrivate) {
                 popup.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                popup.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             }
             val popupHandled = AtomicBoolean(false)
             val popupDestroyed = AtomicBoolean(false)
@@ -1484,13 +1792,10 @@ private class SystemWebViewBrowserEngineSession(
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
-            val requested = buildSet {
-                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) {
-                    add(SitePermission.Camera)
-                }
-                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) {
-                    add(SitePermission.Microphone)
-                }
+            val requested = SystemWebViewPermissionRules.mediaPermissionsFor(request.resources)
+            if (requested.isEmpty()) {
+                request.deny()
+                return
             }
             val listener = mediaPermissionListener ?: return request.deny()
             val cancellation = BrowserEnginePermissionCancellation()
@@ -1502,16 +1807,9 @@ private class SystemWebViewBrowserEngineSession(
                     cancellation = cancellation,
                     response = BrowserEnginePermissionSetResponse { allowed ->
                         mediaPermissionCancellations.remove(request)
-                        val resources = buildList {
-                            if (SitePermission.Camera in allowed) {
-                                add(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-                            }
-                            if (SitePermission.Microphone in allowed) {
-                                add(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                            }
-                        }
+                        val resources = SystemWebViewPermissionRules.androidResourcesFor(allowed)
                         if (resources.isEmpty()) request.deny()
-                        else request.grant(resources.toTypedArray())
+                        else request.grant(resources)
                     },
                 ),
             )
@@ -1733,8 +2031,9 @@ private class SystemWebViewBrowserEngineSession(
             "(document.head||document.documentElement).appendChild(s);})()"
     }
 
-    private fun installTopInsetScript() {
-        topInsetScriptHandler = addDocumentStartScript(WebContentTopInsetScript.installScript)
+    private fun clearSafeBrowsingRollbackState() {
+        suppressSafeBrowsingRollbackNavigation = false
+        lastSafeBrowsingBlockedUrl = null
     }
 
     private fun installAntiFingerprintingPolicy() {
@@ -1780,10 +2079,14 @@ private class SystemWebViewBrowserEngineSession(
 
     private fun loadUrlWithPrivacySignals(url: String) {
         privacySignalHeaderRefreshPending = false
+        mainFrameUrlSnapshot.set(
+            SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
+        )
         webView.loadUrl(url, privacySignalSettings().requestHeaders())
     }
 
     private fun reloadWithPrivacySignals() {
+        clearSafeBrowsingRollbackState()
         if (!privacySignalHeaderRefreshPending) {
             webView.reload()
             return
@@ -1810,12 +2113,17 @@ private class SystemWebViewBrowserEngineSession(
     private fun installWebRtcPolicy() {
         webRtcScriptHandler?.remove()
         webRtcScriptHandler = null
+        webView.settings.javaScriptEnabled = true
         if (!WebRtcProtectionRules.blocksSystemWebViewPeerConnections(webRtcProtectionMode)) {
-            webView.settings.javaScriptEnabled = true
             return
         }
         webRtcScriptHandler = addDocumentStartScript(WebRtcBlockerScript.installScript)
-        webView.settings.javaScriptEnabled = webRtcScriptHandler != null
+        if (webRtcScriptHandler == null) {
+            Log.w(
+                "VolaSystemWebView",
+                "WebRTC document-start blocker failed; falling back to onPageCommitVisible",
+            )
+        }
     }
 
     private fun installDesktopViewportPolicy() {
@@ -1968,76 +2276,38 @@ private class SystemWebViewBrowserEngineSession(
         contentDisposition: String?,
         mimeType: String?,
         listener: GeckoDownloadTransferListener,
+        referrer: String? = currentPageUrl,
     ): GeckoDownloadCancellation? {
-        val safeUri = runCatching { Uri.parse(url) }.getOrNull()
-            ?.takeIf { it.scheme == "http" || it.scheme == "https" }
+        val safeUrl = SystemWebViewPrivateDownloadRules.normalizeInitialUrl(url)
             ?: run {
                 listener.onFailed(GeckoDownloadFailure.InvalidRequest)
                 return null
             }
         val downloadRequest = BrowserDownloadRequestFactory.create(
-            url = url,
+            url = safeUrl,
             contentDisposition = contentDisposition,
             mimeType = mimeType,
         )
         val fileName = downloadRequest?.fileName ?: "download"
         val effectiveMimeType = downloadRequest?.mimeType
             ?: mimeType?.let { type -> SafeDownloadValues.finalMimeType(fileName, type) }
-        if (isPrivate) {
-            val cookies = WebViewProfileCookies.managerFor(webView)
-            return privateDownloadTransfer.start(
-                SystemWebViewPrivateDownloadRequest(
-                    url = safeUri.toString(),
-                    fileName = fileName,
-                    mimeType = effectiveMimeType ?: "application/octet-stream",
-                    pageUrl = webView.url,
-                    userAgent = webView.settings.userAgentString,
-                    cookiesFor = { hop -> runCatching { cookies?.getCookie(hop) }.getOrNull() },
-                ),
-                listener,
-            )
-        }
-        val manager = appContext.getSystemService(DownloadManager::class.java) ?: return null
-        val cookies = WebViewProfileCookies.managerFor(webView)
+        val pageUrl = currentPageUrl ?: webView.url
         val userAgent = webView.settings.userAgentString
-        // Reads this tab's profile's cookies at every call, so a retry sends the current ones.
-        val enqueue = {
-            val request = DownloadManager.Request(safeUri)
-                .setMimeType(effectiveMimeType)
-                .setTitle(fileName)
-                .setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                )
-                .setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS,
-                    DownloadDirectoryRules.downloadManagerFilePath(
-                        BrowserSessionStore(appContext).loadDownloadSettings().downloadSubdirectory,
-                        fileName,
-                    ),
-                )
-            runCatching { cookies?.getCookie(url) }.getOrNull()
-                ?.let { request.addRequestHeader("Cookie", it) }
-            request.addRequestHeader("User-Agent", userAgent)
-            manager.enqueue(request)
-        }
-        val id = runCatching(enqueue).getOrElse {
-            listener.onFailed(GeckoDownloadFailure.Storage)
-            return null
-        }
-        // A failed row may start again while the app runs (V22).
-        SystemDownloadRetries.remember(id, enqueue)
-        listener.onStarted(
-            GeckoDownloadTransferStart(
-                id = id.toInt(),
+        val cookies = WebViewProfileCookies.managerFor(webView)
+        val transfer = if (isPrivate) privateDownloadTransfer else regularDownloadTransfer
+        return transfer.start(
+            SystemWebViewPrivateDownloadRequest(
+                url = safeUrl,
                 fileName = fileName,
                 mimeType = effectiveMimeType ?: "application/octet-stream",
-                sourceUrl = url,
-                referrer = webView.url,
-                startedAtMillis = System.currentTimeMillis(),
-                totalBytes = -1,
+                pageUrl = pageUrl,
+                userAgent = userAgent,
+                cookiesFor = { hop -> runCatching { cookies?.getCookie(hop) }.getOrNull() },
+                referrer = referrer ?: pageUrl,
+                isPrivate = isPrivate,
             ),
+            listener,
         )
-        return GeckoDownloadCancellation { manager.remove(id) }
     }
 
     private fun dispatchDirectPackageDownload(url: String): Boolean {
@@ -2060,6 +2330,7 @@ private class SystemWebViewBrowserEngineSession(
                         contentDisposition = "attachment; filename=\"$fileName\"",
                         mimeType = mimeType,
                         listener = transferListener,
+                        referrer = currentPageUrl ?: webView.url,
                     )
                 },
                 discard = {},
@@ -2115,41 +2386,221 @@ private class SystemWebViewHost(
         rendererSafeAreaOverride = null,
         scrollableTopInsetPx = 0,
     )
+    private val topInsetBridgeToken = UUID.randomUUID().toString().replace("-", "")
+    private var topInsetWorld: JavaScriptExecutionWorld? = null
+    private var topInsetBridgeScriptHandler: ScriptHandler? = null
+    private var topInsetScriptHandler: ScriptHandler? = null
+    private var topInsetBridgeListenerInstalled = false
+    private var topInsetBridgePageWorldFallback = false
+    private var topInsetBridgeEnabled = false
+    private var activeTopInsetReplyProxy: JavaScriptReplyProxy? = null
 
-    init {
-        addJavascriptInterface(
-            object {
-                @android.webkit.JavascriptInterface
-                fun topInsetPx(): Int = topInsetPx
+    fun installTopInsetBridge() {
+        removeTopInsetBridge()
+        val hasWebMessageListener =
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        if (!hasWebMessageListener) {
+            topInsetBridgeEnabled = false
+            applyCurrentLayout()
+            return
+        }
+        val hasWorldInjection =
+            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
+        val hasDocumentStartScript =
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        if (hasWorldInjection) {
+            val world = runCatching {
+                WebViewCompat.getExecutionWorld(this, SystemWebViewTopInsetBridge.WORLD_NAME)
+            }.getOrNull()
+            if (world == null) {
+                topInsetBridgeEnabled = false
+                applyCurrentLayout()
+                return
+            }
+            val added = runCatching {
+                WebViewCompat.addWebMessageListener(
+                    this,
+                    SystemWebViewTopInsetBridge.NAME,
+                    setOf("*"),
+                    world,
+                ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
+                    handleTopInsetMessage(message.data, sourceOrigin, isMainFrame, replyProxy)
+                }
+            }.isSuccess
+            if (!added) {
+                topInsetBridgeEnabled = false
+                applyCurrentLayout()
+                return
+            }
+            topInsetWorld = world
+            topInsetBridgeListenerInstalled = true
+            topInsetBridgeScriptHandler = runCatching {
+                WebViewCompat.addJavaScriptOnEvent(
+                    this,
+                    SystemWebViewTopInsetBridge.script(topInsetBridgeToken, currentTopInsetState()),
+                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                    setOf("*"),
+                    world,
+                )
+            }.getOrNull()
+            topInsetScriptHandler = runCatching {
+                WebViewCompat.addJavaScriptOnEvent(
+                    this,
+                    WebContentTopInsetScript.installScript,
+                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                    setOf("*"),
+                    world,
+                )
+            }.getOrNull()
+            if (topInsetBridgeScriptHandler == null || topInsetScriptHandler == null) {
+                removeTopInsetBridge()
+            } else {
+                topInsetBridgeEnabled = true
+            }
+        } else if (hasDocumentStartScript) {
+            val added = runCatching {
+                WebViewCompat.addWebMessageListener(
+                    this,
+                    SystemWebViewTopInsetBridge.NAME,
+                    setOf("*"),
+                ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
+                    handleTopInsetMessage(message.data, sourceOrigin, isMainFrame, replyProxy)
+                }
+            }.isSuccess
+            if (!added) {
+                topInsetBridgeEnabled = false
+                applyCurrentLayout()
+                return
+            }
+            topInsetBridgePageWorldFallback = true
+            topInsetBridgeListenerInstalled = true
+            topInsetBridgeScriptHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    SystemWebViewTopInsetBridge.script(topInsetBridgeToken, currentTopInsetState()),
+                    setOf("*"),
+                )
+            }.getOrNull()
+            topInsetScriptHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    WebContentTopInsetScript.installScript,
+                    setOf("*"),
+                )
+            }.getOrNull()
+            if (topInsetBridgeScriptHandler == null || topInsetScriptHandler == null) {
+                removeTopInsetBridge()
+            } else {
+                topInsetBridgeEnabled = true
+            }
+        } else {
+            topInsetBridgeEnabled = false
+        }
+        applyCurrentLayout()
+    }
 
-                @android.webkit.JavascriptInterface
-                fun viewportCoverAllowed(): Boolean = viewportCoverAllowed
+    fun removeTopInsetBridge() {
+        topInsetScriptHandler?.remove()
+        topInsetScriptHandler = null
+        topInsetBridgeScriptHandler?.remove()
+        topInsetBridgeScriptHandler = null
+        activeTopInsetReplyProxy = null
+        if (
+            topInsetBridgeListenerInstalled &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            val world = topInsetWorld
+            runCatching {
+                if (world != null) {
+                    WebViewCompat.removeWebMessageListener(
+                        this,
+                        world,
+                        SystemWebViewTopInsetBridge.NAME,
+                    )
+                } else {
+                    WebViewCompat.removeWebMessageListener(this, SystemWebViewTopInsetBridge.NAME)
+                }
+            }
+        }
+        topInsetBridgeListenerInstalled = false
+        topInsetBridgePageWorldFallback = false
+        topInsetWorld = null
+        topInsetBridgeEnabled = false
+    }
 
-                @android.webkit.JavascriptInterface
-                fun navigationGeneration(): Int = navigationGeneration
+    fun onPageCommitVisibleTopInset() {
+        if (topInsetWorld == null && topInsetBridgeEnabled && topInsetScriptHandler == null) {
+            evaluateJavascript(
+                "if (!globalThis.__candyReconcileContentTopInset) { ${WebContentTopInsetScript.installScript} }",
+                null,
+            )
+        }
+    }
 
-                @android.webkit.JavascriptInterface
-                fun policyRevision(): Long = policyRevision
+    private fun handleTopInsetMessage(
+        raw: String?,
+        sourceOrigin: Uri,
+        isMainFrame: Boolean,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (!isMainFrame) return
+        if (sourceOrigin.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https")) return
+        when (val parsed = SystemWebViewTopInsetBridge.parseClientMessage(raw, topInsetBridgeToken)) {
+            null -> return
+            SystemWebViewTopInsetBridge.ClientMessage.Ready -> {
+                activeTopInsetReplyProxy = replyProxy
+                runCatching {
+                    replyProxy.postMessage(
+                        SystemWebViewTopInsetBridge.stateMessageJson(
+                            currentTopInsetState(),
+                            reconfigure = false,
+                        ),
+                    )
+                }
+            }
+            is SystemWebViewTopInsetBridge.ClientMessage.Fallback -> {
+                post {
+                    onFallback(
+                        parsed.navigationGeneration,
+                        parsed.policyRevision,
+                        parsed.themeColor,
+                        parsed.isTopHeader,
+                    )
+                }
+            }
+        }
+    }
 
-                @android.webkit.JavascriptInterface
-                fun safeAreaLayoutQuietPeriodMillis(): Int = safeAreaLayoutQuietPeriodMillis
+    private fun currentTopInsetState() = SystemWebViewTopInsetBridge.State(
+        topInsetPx = topInsetPx,
+        viewportCoverAllowed = viewportCoverAllowed,
+        navigationGeneration = navigationGeneration,
+        policyRevision = policyRevision,
+        safeAreaLayoutQuietPeriodMillis = safeAreaLayoutQuietPeriodMillis,
+        safeAreaRequiredFailureCount = safeAreaRequiredFailureCount,
+        nativeTopHeaderEnabled = true,
+    )
 
-                @android.webkit.JavascriptInterface
-                fun safeAreaRequiredFailureCount(): Int = safeAreaRequiredFailureCount
-
-                @android.webkit.JavascriptInterface
-                fun nativeTopHeaderEnabled(): Boolean = true
-
-                @android.webkit.JavascriptInterface
-                fun fallbackToNative(
-                    generation: Int,
-                    revision: Long,
-                    themeColor: String?,
-                    isTopHeader: Boolean,
-                ) = post { onFallback(generation, revision, themeColor, isTopHeader) }
-            },
-            WebContentTopInsetScript.bridgeName,
-        )
+    private fun notifyTopInsetStateChanged(reconfigure: Boolean) {
+        if (!topInsetBridgeEnabled) return
+        val proxy = activeTopInsetReplyProxy
+        if (proxy != null) {
+            runCatching {
+                proxy.postMessage(
+                    SystemWebViewTopInsetBridge.stateMessageJson(
+                        currentTopInsetState(),
+                        reconfigure = reconfigure,
+                    ),
+                )
+            }
+        } else if (topInsetWorld == null && topInsetBridgePageWorldFallback) {
+            val call = if (reconfigure) {
+                "globalThis.__candyReconfigureContentTopInset?.();"
+            } else {
+                "globalThis.__candyReconcileContentTopInset?.();"
+            }
+            evaluateJavascript(call, null)
+        }
     }
 
     fun contentScrollRangePx(): Int = computeVerticalScrollRange()
@@ -2163,6 +2614,8 @@ private class SystemWebViewHost(
         safeAreaRequiredFailureCount: Int,
     ) {
         val wasEnabled = this.topInsetEnabled
+        val previousNavigationGeneration = this.navigationGeneration
+        val previousPolicyRevision = this.policyRevision
         val settingsChanged =
             this.safeAreaLayoutQuietPeriodMillis != safeAreaLayoutQuietPeriodMillis ||
                 this.safeAreaRequiredFailureCount != safeAreaRequiredFailureCount
@@ -2174,10 +2627,16 @@ private class SystemWebViewHost(
         this.policyRevision = policyRevision
         val previousTopInset = topInsetPx
         applyCurrentLayout()
-        if (wasEnabled != topInsetEnabled || previousTopInset != topInsetPx) {
-            evaluateJavascript(WebContentTopInsetScript.installScript, null)
-        } else if (settingsChanged) {
-            evaluateJavascript("globalThis.__candyReconfigureContentTopInset?.();", null)
+        val stateChanged =
+            wasEnabled != topInsetEnabled ||
+                previousTopInset != topInsetPx ||
+                settingsChanged ||
+                previousNavigationGeneration != navigationGeneration ||
+                previousPolicyRevision != policyRevision
+        if (stateChanged) {
+            notifyTopInsetStateChanged(
+                reconfigure = settingsChanged || previousPolicyRevision != policyRevision,
+            )
         }
     }
 
@@ -2200,7 +2659,7 @@ private class SystemWebViewHost(
             ?: windowInsets
         ViewCompat.dispatchApplyWindowInsets(this, rendererInsets)
         if (previousTopInset != topInsetPx || previousBottomPadding != paddingBottom) {
-            evaluateJavascript(WebContentTopInsetScript.installScript, null)
+            notifyTopInsetStateChanged(reconfigure = false)
         }
     }
 
@@ -2209,7 +2668,7 @@ private class SystemWebViewHost(
         val mode = WebContentTopInsetRules.resolve(
             drawsEdgeToEdge = layout.margins.top == 0 && layout.scrollableTopInsetPx == 0,
             forceSafeArea = layout.margins.top > 0,
-            scrollableDocumentEnabled = topInsetEnabled && layout.scrollableTopInsetPx > 0,
+            scrollableDocumentEnabled = topInsetBridgeEnabled && topInsetEnabled && layout.scrollableTopInsetPx > 0,
         )
         val nativeTopInset = when (mode) {
             WebContentTopInsetMode.NativeSafeArea ->
