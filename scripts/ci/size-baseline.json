@@ -1,6 +1,6 @@
 {
   "app/src/main/java/dev/sk2andy/materialbrowser/MainActivity.kt": 1810,
   "app/src/main/java/dev/sk2andy/materialbrowser/browser/BrowserController.kt": 9676,
-  "app/src/main/java/dev/sk2andy/materialbrowser/ui/BrowserScreen.kt": 1642,
+  "app/src/main/java/dev/sk2andy/materialbrowser/ui/BrowserScreen.kt": 1592,
   "app/src/main/java/dev/sk2andy/materialbrowser/ui/TabOverview.kt": 19
 }

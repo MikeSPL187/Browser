@@ -472,14 +472,14 @@ internal fun BrowserTabletWorkspace(
                     content()
                 }
             }
-            val scrimMoves = V5Motion.animationsEnabled
+            val scrimMoves = V5Motion.rememberAnimationsEnabled()
             val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
             androidx.compose.animation.AnimatedVisibility(
                 visible = chromeLayout.tabletChromeVisible &&
                     !chromeLayout.dockSidebarBesideContent &&
                     tabletState.sidebarOpen,
-                enter = fadeIn(if (scrimMoves) V5Motion.effects.spec() else V5Motion.reducedFade()),
-                exit = fadeOut(if (scrimMoves) V5Motion.effects.spec() else V5Motion.reducedFade()),
+                enter = fadeIn(if (scrimMoves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()),
+                exit = fadeOut(if (scrimMoves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()),
             ) {
                 VolaV5Theme(dark = darkShell, accent = controller.v5Accent, privateBrowsing = selectedTab.isIncognito) {
                     Box(

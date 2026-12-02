@@ -7,7 +7,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.V5SheetTestTags
 import dev.sk2andy.materialbrowser.update.AvailableAppUpdate
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,7 +29,7 @@ class AppUpdateDialogInstrumentedTest {
         val downloads = AtomicInteger()
         val dismissals = AtomicInteger()
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 AppUpdateDialog(
                     update = AvailableAppUpdate(
                         versionName = "0.99",

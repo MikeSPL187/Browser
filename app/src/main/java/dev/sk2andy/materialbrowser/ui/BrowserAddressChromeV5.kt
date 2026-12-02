@@ -31,6 +31,7 @@ import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTintSetting
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
@@ -41,6 +42,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
+import dev.sk2andy.materialbrowser.ui.v5.LocalV5BarColors
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressCompletionRules
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressEditor
 import dev.sk2andy.materialbrowser.ui.v5.V5BarGestures
@@ -94,6 +96,12 @@ internal fun BrowserV5Bar(
     commandFeedback: AddressCommandFeedback? = null,
     /** When true, docks the compact bar at the top of the screen. */
     dockAtTop: Boolean = false,
+    /** Neighbour tab during horizontal swipe for live OKLab bar tint blending. */
+    adjacentTab: BrowserTab? = null,
+    /** Cached site theme-color of [adjacentTab], hoisted by the caller across bar mounts. */
+    adjacentSiteColor: Int? = null,
+    /** Current horizontal swipe fraction in `0f..1f`. */
+    tabSwipeFraction: () -> Float = { 0f },
 ) {
     val tab = selectedTab
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
@@ -130,6 +138,24 @@ internal fun BrowserV5Bar(
         val accentArgb = V5Theme.colors.accent.toArgb()
         val view = LocalView.current
         val tint = remember(siteColor, chrome, label) { V5SiteTints.of(siteColor, chrome, label) }
+        val adjacentColor = adjacentTab
+            ?.takeIf { siteTint }
+            ?.takeUnless { it.isIncognito || it.url == BLANK_URL || it.error != null || it.failureKind != null }
+            ?.let { adjacentSiteColor }
+        val adjacentTint = remember(adjacentTab?.id, adjacentColor, darkShell, chrome, label) {
+            adjacentTab?.let { adj ->
+                if (adj.isIncognito == tab.isIncognito) {
+                    V5SiteTints.of(adjacentColor, chrome, label)
+                } else {
+                    val adjColors = when {
+                        adj.isIncognito -> V5Colors.privateBrowsing()
+                        darkShell -> V5Colors.dark(controller.v5Accent)
+                        else -> V5Colors.light(controller.v5Accent)
+                    }
+                    V5SiteTints.of(adjacentColor, adjColors.chrome, adjColors.label)
+                }
+            }
+        }
         Box(modifier) {
             V5BottomBar(
                 state = state,
@@ -148,6 +174,8 @@ internal fun BrowserV5Bar(
                 onTabs = onTabs,
                 onBarPositioned = onBarPositioned,
                 dockAtTop = dockAtTop,
+                adjacentTint = adjacentTint,
+                tabSwipeFraction = tabSwipeFraction,
                 accessory = {
                     Column {
                         V5CommandNoticeAccessory(
@@ -168,10 +196,12 @@ internal fun BrowserV5Bar(
                     }
                 },
                 menuButton = {
-                    // On the site's color the accent may not show; the bar's own ink does.
+                    // On the site's color the accent may not show; the bar's own ink does,
+                    // tracking OKLab swipe blending via LocalV5BarColors.
+                    val bar = LocalV5BarColors.current
                     DownloadsMenuButton(
                         downloads = downloadRing,
-                        ink = if (!tint.neutral) tint.onTint else V5Theme.colors.accent,
+                        ink = if (!bar.isNeutral) bar.onTint else V5Theme.colors.accent,
                         onClick = { menuExpanded = true },
                     )
                 },
@@ -262,6 +292,7 @@ internal fun BrowserV5AddressEditor(
     backdrop: Bitmap? = null,
     /** When true, anchors the editor field at the top with suggestions below. */
     dockAtTop: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val highlighted = suggestionItems.getOrNull(highlightedIndex)
@@ -302,6 +333,7 @@ internal fun BrowserV5AddressEditor(
             onHighlight = { item -> onHighlightChange(suggestionItems.indexOf(item)) },
             onFindOnPage = onFindOnPage,
             dockAtTop = dockAtTop,
+            modifier = modifier,
             notice = commandFeedback?.let { feedback ->
                 V5CommandNotice(
                     text = feedback.localizedText(),

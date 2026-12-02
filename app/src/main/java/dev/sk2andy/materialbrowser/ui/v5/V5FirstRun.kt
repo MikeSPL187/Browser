@@ -41,12 +41,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 
 object V5FirstRunTestTags {
     const val Welcome = "v5_first_run_welcome"
@@ -103,18 +105,13 @@ fun V5FirstRunWelcome(
             }
             Text(
                 stringResource(R.string.v5_first_run_title),
-                style = V5Theme.type.largeTitle,
+                style = V5Type.cappedLargeTitle(),
                 color = colors.label,
                 modifier = Modifier.semantics { heading() },
             )
             Text(stringResource(R.string.v5_first_run_subtitle), style = V5Theme.type.callout, color = colors.labelSecondary)
             Spacer(Modifier.height(V5Spacing.space4))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(V5Theme.shapes.s)
-                    .background(colors.surface),
-            ) {
+            V5ListGroup(horizontalPadding = 0.dp) {
                 promises.forEach { promise ->
                     V5ListRow(
                         title = promise.title,

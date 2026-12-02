@@ -5,6 +5,7 @@ import dev.sk2andy.materialbrowser.browser.PageTranslationProvider
 import dev.sk2andy.materialbrowser.ui.v5.ProvideV5SettingsSkin
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 /** Browser settings on cards; video autoplay blocking is out of reach of this engine. */
 @VolaPreviews
@@ -35,7 +36,7 @@ private fun BrowserSettingsPreview() {
 /** V15d-4 under ui.v5: the main layer (with «More») and the More page, drawn by the v5 skin. */
 @Composable
 private fun BrowserSettingsV5Preview(layer: SettingsLayer) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ProvideV5SettingsSkin() {
             BrowserSettingsPage(
                 layer = layer,

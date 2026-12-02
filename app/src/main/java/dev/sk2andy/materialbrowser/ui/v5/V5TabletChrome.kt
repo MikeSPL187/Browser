@@ -48,20 +48,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -75,6 +76,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.AddressBarControlRules
@@ -233,22 +235,29 @@ internal fun V5TabletTopChrome(
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
-    val container by animateColorAsState(
-        tint.container,
-        if (V5Motion.animationsEnabled) V5Motion.effects.spec() else V5Motion.reducedFade(),
+    val animatedContainer = animateColorAsState(
+        targetValue = tint.container,
+        animationSpec = if (V5Motion.rememberAnimationsEnabled()) V5Motion.effects.spec() else V5Motion.reducedFade(),
         label = "v5 tablet bar tint",
     )
-    val barColors = V5BarColors(
-        container = container,
-        onTint = tint.onTint,
-        onTintSecondary = tint.onTintSecondary,
-        field = tint.onTint.copy(alpha = TABLET_FIELD_ALPHA).compositeOver(container),
-    )
+    val tintState = rememberUpdatedState(tint)
+    val adjacentTintState = rememberUpdatedState<V5SiteTint?>(null)
+    val swipeFractionState = rememberUpdatedState<() -> Float>({ 0f })
+    val themeColorsState = rememberUpdatedState(colors)
+    val barColors = remember(animatedContainer) {
+        V5BarColorState(
+            animatedContainer = animatedContainer,
+            tintState = tintState,
+            adjacentTintState = adjacentTintState,
+            swipeFractionState = swipeFractionState,
+            themeColorsState = themeColorsState,
+        )
+    }
     Column(
         modifier
             .fillMaxWidth()
             .onGloballyPositioned { coordinates -> onTopChromeBounds(coordinates.boundsInRoot()) }
-            .background(barColors.container)
+            .drawBehind { drawRect(barColors.container) }
             .testTag(V5TabletTestTags.TopChrome),
     ) {
         CompositionLocalProvider(
@@ -299,7 +308,7 @@ internal fun V5TabletTopChrome(
 private fun TabletAddressRow(
     state: V5TabletBarState,
     tint: V5SiteTint,
-    barColors: V5BarColors,
+    barColors: V5BarColorState,
     onToggleSidebar: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -329,7 +338,7 @@ private fun TabletAddressRow(
             },
             modifier = Modifier
                 .clip(V5Theme.shapes.full)
-                .then(if (state.sidebarOpen) Modifier.background(barColors.field) else Modifier)
+                .then(if (state.sidebarOpen) Modifier.drawBehind { drawRect(barColors.field) } else Modifier)
                 .testTag(V5TabletTestTags.SidebarToggle),
         ) {
             Icon(
@@ -401,7 +410,7 @@ private fun TabletAddressRow(
 @Composable
 private fun TabletAddressCapsule(
     state: V5BarState,
-    barColors: V5BarColors,
+    barColors: V5BarColorState,
     onAddress: () -> Unit,
     onShield: () -> Unit,
     onReloadOrStop: () -> Unit,
@@ -414,7 +423,7 @@ private fun TabletAddressCapsule(
         modifier
             .heightIn(min = V5Sizes.barCapsule)
             .clip(V5Theme.shapes.full)
-            .background(barColors.field)
+            .drawBehind { drawRect(barColors.field) }
             .testTag(AddressBarTestTags.PrimaryField)
             .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onAddress),
         verticalAlignment = Alignment.CenterVertically,
@@ -476,7 +485,7 @@ private fun TabletAddressCapsule(
 }
 
 @Composable
-private fun TabletTabsButton(tabCount: Int, barColors: V5BarColors, onClick: () -> Unit) {
+private fun TabletTabsButton(tabCount: Int, barColors: V5BarColorState, onClick: () -> Unit) {
     val density = LocalDensity.current
     val large = density.fontScale >= V5Type.LARGE_FONT_SCALE
     val description = pluralStringResource(R.plurals.cd_open_tab_overview_count, tabCount, tabCount)
@@ -514,7 +523,7 @@ private fun TabletTabsButton(tabCount: Int, barColors: V5BarColors, onClick: () 
 @Composable
 private fun TabletTabStrip(
     tabs: List<V5TabletTabItem>,
-    barColors: V5BarColors,
+    barColors: V5BarColorState,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onTabLongPress: (String) -> Unit,
@@ -547,7 +556,6 @@ private fun TabletTabStrip(
     ) {
         items(tabs, key = { it.id }) { tab ->
             val pillShape = V5Theme.shapes.s
-            val pillFill = if (tab.selected) colors.surface else barColors.field
             val pillTextColor = if (tab.selected) colors.label else barColors.onTint
             val borderColor = when {
                 tab.groupTile != null && tab.selected -> tab.groupTile.color
@@ -565,7 +573,7 @@ private fun TabletTabStrip(
                     .heightIn(min = V5Sizes.touchTarget)
                     .widthIn(min = V5Sizes.touchTarget)
                     .clip(pillShape)
-                    .background(pillFill)
+                    .drawBehind { drawRect(if (tab.selected) colors.surface else barColors.field) }
                     .then(
                         if (borderColor != null) {
                             Modifier.border(V5Sizes.groupBorder, borderColor, pillShape)
@@ -657,7 +665,7 @@ private fun TabletTabStrip(
                     Modifier
                         .size(V5Sizes.tabletTabStrip - V5Spacing.space2)
                         .clip(V5Theme.shapes.full)
-                        .background(barColors.field),
+                        .drawBehind { drawRect(barColors.field) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -674,6 +682,8 @@ private fun TabletTabStrip(
 
 @Composable
 private fun TabletLoadingLine(visible: Boolean, progress: Float) {
+    val bar = LocalV5BarColors.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val width = remember { Animatable(0f) }
     val shown = remember { Animatable(0f) }
     val target = progress.coerceIn(0f, 1f)
@@ -696,11 +706,11 @@ private fun TabletLoadingLine(visible: Boolean, progress: Float) {
                 .fillMaxWidth()
                 .height(V5Sizes.barProgress)
                 .graphicsLayer {
-                    scaleX = width.value
-                    transformOrigin = TransformOrigin(0f, 0.5f)
-                    alpha = shown.value
+                    scaleX = width.value.coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                    alpha = shown.value.coerceIn(0f, 1f)
                 }
-                .background(LocalV5BarColors.current.onTint),
+                .drawBehind { drawRect(bar.onTint) },
         )
     }
 }
@@ -1128,5 +1138,4 @@ private fun SidebarActionRow(
     }
 }
 
-private const val TABLET_FIELD_ALPHA = 0.12f
 private const val GROUP_BORDER_ALPHA = 0.55f

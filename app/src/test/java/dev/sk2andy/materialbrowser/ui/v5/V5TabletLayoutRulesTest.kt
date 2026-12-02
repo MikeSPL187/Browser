@@ -59,6 +59,8 @@ class V5TabletLayoutRulesTest {
         assertEquals(5, V5TabletLayoutRules.newTabPinnedColumns(839f))
         assertEquals(6, V5TabletLayoutRules.newTabPinnedColumns(840f))
         assertEquals(6, V5NewTabRules.columnsForWindow(1024f))
+        assertEquals(3, V5NewTabRules.columnsForWindow(320f, fontScale = 1.8f))
+        assertEquals(5, V5NewTabRules.columnsForWindow(600f, fontScale = 2.0f))
     }
 
     @Test
@@ -67,6 +69,8 @@ class V5TabletLayoutRulesTest {
         val gap = V5Sizes.tabGridGap.value
 
         assertEquals(2, V5TabOverviewRules.columnsForWindow(360f, 390f, minCard, gap))
+        assertEquals(1, V5TabOverviewRules.columnsForWindow(320f, 320f, minCard, gap, fontScale = 1.8f))
+        assertEquals(3, V5TabOverviewRules.columnsForWindow(552f, 600f, minCard, gap, fontScale = 2.0f))
         assertEquals(3, V5TabOverviewRules.columnsForWindow(552f, 600f, minCard, gap))
         assertEquals(4, V5TabOverviewRules.columnsForWindow(792f, 840f, minCard, gap))
         assertEquals(6, V5TabOverviewRules.columnsForWindow(1200f, 1280f, minCard, gap))

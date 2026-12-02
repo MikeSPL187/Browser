@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.runtime.staticCompositionLocalOf
 
 /*
  * v5 haptics (system-v5.md, section 7.1). Compose's HapticFeedbackType has no threshold or drag
@@ -61,3 +62,11 @@ internal fun v5HapticConstant(haptic: V5Haptic, sdk: Int = Build.VERSION.SDK_INT
 fun View.performV5Haptic(haptic: V5Haptic) {
     v5HapticConstant(haptic)?.let { performHapticFeedback(it) }
 }
+
+/** Injectable haptic performer for Compose UI and tests; falls back to [View.performV5Haptic]. */
+fun interface V5HapticPerformer {
+    fun perform(haptic: V5Haptic)
+}
+
+/** Provides a [V5HapticPerformer]; null falls back to `LocalView.current.performV5Haptic`. */
+val LocalV5Haptics = staticCompositionLocalOf<V5HapticPerformer?> { null }

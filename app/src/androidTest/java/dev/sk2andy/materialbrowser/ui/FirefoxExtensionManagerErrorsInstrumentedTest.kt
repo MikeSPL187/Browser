@@ -8,7 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionManagerMessage
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionManagerState
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,7 +40,7 @@ class FirefoxExtensionManagerErrorsInstrumentedTest {
 
     private fun render(message: GeckoExtensionManagerMessage) {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 FirefoxExtensionManagerOverlay(
                     state = GeckoExtensionManagerState(message = message),
                     onInstall = {},

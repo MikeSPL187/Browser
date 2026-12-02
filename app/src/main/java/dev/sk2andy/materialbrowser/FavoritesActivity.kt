@@ -32,8 +32,8 @@ import dev.sk2andy.materialbrowser.data.FavoriteUndoRules
 import dev.sk2andy.materialbrowser.ui.FavoritesLibraryV5
 import dev.sk2andy.materialbrowser.ui.FavoritesSort
 import dev.sk2andy.materialbrowser.ui.LibrarySwitch
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySegment
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +145,7 @@ class FavoritesActivity : ComponentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(
+            V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
             ) {

@@ -116,8 +116,8 @@ import dev.sk2andy.materialbrowser.ui.ReleaseNotesScreen
 import dev.sk2andy.materialbrowser.ui.rememberFullscreenVideoGestureState
 import dev.sk2andy.materialbrowser.ui.performBrowserGestureHaptic
 import dev.sk2andy.materialbrowser.ui.stopRubberbandHaptic
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -443,7 +443,7 @@ class MainActivity : AppCompatActivity() {
             applyAppearanceSystemBars(appearanceDark)
             setRecentsPreviewEnabled(!dev.sk2andy.materialbrowser.browser.PrivateTabsLockRules.hidesRecentsPreview(activeProfile?.protection != null, privateMode, browserController.privateTabsLock.isPrivateOverviewVisible))
         }
-        CandyTheme(
+        V5ActivityRoot(
             settings = appearanceSettings,
             workspaceAccent = activeProfile?.accent ?: WorkspaceAccent.Default,
             privateMode = privateMode,

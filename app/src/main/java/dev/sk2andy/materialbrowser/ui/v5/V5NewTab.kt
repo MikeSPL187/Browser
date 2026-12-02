@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -158,7 +159,10 @@ fun V5NewTab(
     val colors = V5Theme.colors
     val windowSizeClass = currentV5WindowSizeClass()
     val horizontalMargin = windowSizeClass.horizontalMargin
-    val pinnedColumns = V5NewTabRules.columnsForWindow(windowSizeClass.widthDp)
+    val pinnedColumns = V5NewTabRules.columnsForWindow(
+        widthDp = windowSizeClass.widthDp,
+        fontScale = LocalDensity.current.fontScale,
+    )
     var editing by rememberSaveable { mutableStateOf(false) }
     val nothingPinned = state.pinned.isEmpty()
     LaunchedEffect(nothingPinned) { if (nothingPinned) editing = false }

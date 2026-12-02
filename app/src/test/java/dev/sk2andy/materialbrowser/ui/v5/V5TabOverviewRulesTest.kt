@@ -211,4 +211,14 @@ class V5TabOverviewRulesTest {
         assertEquals(4, V5TabOverviewRules.columns(availableWidthPx = 768, minCardPx = 180, gapPx = 12))
         assertEquals(6, V5TabOverviewRules.columns(availableWidthPx = 1248, minCardPx = 180, gapPx = 12))
     }
+
+    @Test
+    fun `narrow screens at 180 percent font scale drop to a single column`() {
+        assertEquals(1, V5TabOverviewRules.columns(widthDp = 320f, fontScale = 1.8f))
+        assertEquals(1, V5TabOverviewRules.columns(widthDp = 359f, fontScale = 2.0f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 360f, fontScale = 1.8f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 320f, fontScale = 1.5f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 320f))
+        assertEquals(4, V5TabOverviewRules.columns(widthDp = 768f, fontScale = 2.0f))
+    }
 }

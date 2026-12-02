@@ -722,7 +722,7 @@ private fun ProtectionSettingsPageSystemWebViewPreview() {
 /** V15d-3 under ui.v5: the main layer (with «More») and the More page, drawn by the v5 skin. */
 @Composable
 private fun ProtectionSettingsV5Preview(layer: SettingsLayer) {
-    MaterialBrowserTheme {
+    dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot {
         ProvideV5SettingsSkin() {
             ProtectionAndDataSettingsPage(
                 blockerSettings = BlockerSettings(),

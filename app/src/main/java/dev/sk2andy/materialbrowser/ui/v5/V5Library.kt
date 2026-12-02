@@ -53,6 +53,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 
 /*
  * The v5 library (V28, B2; canvas screens «History» and «Downloads»): history, favorites and
@@ -195,7 +196,7 @@ fun V5Library(
         V5PageBar(title = "", onBack = onClose, modifier = Modifier.testTag(V5LibraryTestTags.Close))
         Text(
             stringResource(state.segment.label),
-            style = V5Theme.type.largeTitle,
+            style = V5Type.cappedLargeTitle(),
             color = colors.label,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

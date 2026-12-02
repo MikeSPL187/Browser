@@ -16,7 +16,7 @@ import dev.sk2andy.materialbrowser.browser.HttpsOnlyMode
 import dev.sk2andy.materialbrowser.browser.SearchEngine
 import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.data.BrowserChromeStyle
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -49,7 +49,7 @@ class SettingsHomePageInstrumentedTest {
         var isDefault by mutableStateOf(false)
         var requests = 0
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 SettingsHomePage(
                     state = state(isDefaultBrowser = isDefault),
                     isDefaultBrowser = isDefault,
@@ -74,7 +74,7 @@ class SettingsHomePageInstrumentedTest {
     @Test
     fun rowsSummarizeTheCurrentSettings() {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 SettingsHomePage(
                     state = state(
                         appearance = AppearanceSettings(chromeStyle = BrowserChromeStyle.Air),

@@ -8,7 +8,7 @@ import dev.sk2andy.materialbrowser.data.DownloadEntry
 import dev.sk2andy.materialbrowser.data.DownloadRetry
 import dev.sk2andy.materialbrowser.data.DownloadRetryUnavailable
 import dev.sk2andy.materialbrowser.data.DownloadStatus
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 /* The v5 downloads (canvas screen «р3»): one under way, one paused, and each kind of failure (DL-03). Not localized. */
 
@@ -17,7 +17,7 @@ private const val PREVIEW_HOUR = 3_600_000L
 @Composable
 private fun DownloadsPreview(mode: BrowserAppearanceMode) {
     val now = System.currentTimeMillis()
-    MaterialBrowserTheme(settings = AppearanceSettings(appearanceMode = mode)) {
+    V5ActivityRoot(settings = AppearanceSettings(appearanceMode = mode)) {
         DownloadsLibraryV5(
             downloads = listOf(
                 DownloadEntry(1, "Карта Байкала.pdf", "https://north-guide.ru/map", DownloadStatus.Running, 18_600_000, 30_000_000, now, "application/pdf", supportsPause = true),
