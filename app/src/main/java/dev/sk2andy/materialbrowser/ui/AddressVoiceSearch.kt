@@ -1,9 +1,23 @@
 package dev.sk2andy.materialbrowser.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import dev.sk2andy.materialbrowser.voice.LocalVoiceInputFactory
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.Animatable
@@ -340,6 +354,73 @@ internal fun voiceErrorMessage(error: VoiceInputError): Int = when (error) {
     VoiceInputError.PermissionDenied -> R.string.voice_search_permission_needed
     VoiceInputError.Busy -> R.string.voice_search_error_busy
     VoiceInputError.Failed -> R.string.voice_search_error_failed
+}
+
+@Composable
+internal fun rememberAddressVoiceSearch(
+    editValue: TextFieldValue,
+    onEditValueChange: (TextFieldValue) -> Unit,
+    onSubmit: (String) -> Unit,
+): AddressVoiceSearch {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val factory = LocalVoiceInputFactory.current
+    val voiceInput = remember(context, factory) { factory(context) }
+    val languageTag = remember(configuration) {
+        configuration.locales[0]?.toLanguageTag().orEmpty().ifBlank { "en-US" }
+    }
+    var controllerRef by remember { mutableStateOf<AddressVoiceSearch?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val activity = context.findActivity()
+        val refusedForGood = !granted && activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+        controllerRef?.onPermissionResult(granted = granted, refusedForGood = refusedForGood)
+    }
+    val hostState = rememberUpdatedState(
+        AddressVoiceHost(
+            editValue = editValue,
+            onEditValueChange = onEditValueChange,
+            onSubmit = onSubmit,
+            languageTag = languageTag,
+            hasPermission = {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            },
+            requestPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            onListening = { keyboard?.hide() },
+            showMessage = { messageRes -> V5Feedback.show(context, messageRes) },
+        ),
+    )
+    val controller = remember(voiceInput) { AddressVoiceSearch(voiceInput, hostState) }
+    controllerRef = controller
+    LaunchedEffect(controller.error) {
+        controller.error?.let(controller::onFailed)
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.cancel() }
+    }
+    controller.dialog?.let { dialog ->
+        AddressVoicePermissionDialog(
+            dialog = dialog,
+            onConfirm = {
+                controller.onDialogConfirmed {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
+            },
+            onDismiss = controller::onDialogDismissed,
+        )
+    }
+    return controller
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

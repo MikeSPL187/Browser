@@ -62,6 +62,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 object V5PageMenuTestTags {
     const val Forward = "v5_menu_forward"
     const val Favorite = "v5_menu_favorite"
+    const val FavoriteFolder = "v5_menu_favorite_folder"
     const val Share = "v5_menu_share"
     const val Print = "v5_menu_print"
     const val SavePdf = "v5_menu_save_pdf"
@@ -128,6 +129,8 @@ data class V5PageMenuState(
      * «Print» moves to «More» (canvas «MenuV2»). Without it «Print» keeps its place.
      */
     val canSaveAsPdf: Boolean = false,
+    /** Folder name holding this page's bookmark when starred; null means top-level Favorites. */
+    val favoriteFolderName: String? = null,
 )
 
 /** The menu's actions. Each one but the toggles closes the menu first. */
@@ -157,6 +160,8 @@ class V5PageMenuActions(
     val onPasswords: (() -> Unit)? = null,
     /** «Download»: the page as a PDF in the phone's Downloads ([V5PageMenuState.canSaveAsPdf]). */
     val onSaveAsPdf: () -> Unit = {},
+    /** Opens the folder picker for the starred page's bookmark; null hides the folder row. */
+    val onChooseFavoriteFolder: (() -> Unit)? = null,
 )
 
 @Composable
@@ -232,6 +237,18 @@ fun V5PageMenu(
                     verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
                 ) {
                     RoundActions(state, actions, ::closing)
+                    if (state.isFavorite && actions.onChooseFavoriteFolder != null) {
+                        V5ListGroup {
+                            V5ListRow(
+                                title = stringResource(R.string.v5_favorites_save_to_folder),
+                                value = state.favoriteFolderName ?: stringResource(R.string.v5_favorites_root_folder),
+                                icon = V5RowIcon(VolaIcons.Folder),
+                                trailing = V5RowTrailing.Chevron,
+                                onClick = actions.onChooseFavoriteFolder,
+                                modifier = Modifier.testTag(V5PageMenuTestTags.FavoriteFolder),
+                            )
+                        }
+                    }
                     if (state.canRead) {
                         ReadListenTiles(onRead = closing(actions.onRead), onListen = closing(actions.onListen))
                     }

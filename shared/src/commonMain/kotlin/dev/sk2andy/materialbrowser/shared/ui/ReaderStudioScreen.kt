@@ -66,10 +66,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -85,6 +92,7 @@ import dev.sk2andy.materialbrowser.reader.ReaderLibraryRules
 import dev.sk2andy.materialbrowser.reader.ReaderLibraryState
 import dev.sk2andy.materialbrowser.reader.ReaderSettings
 import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
+import dev.sk2andy.materialbrowser.reader.ReaderSpanStyle
 import dev.sk2andy.materialbrowser.reader.ReaderSpeech
 import dev.sk2andy.materialbrowser.reader.ReaderSpeechRules
 import dev.sk2andy.materialbrowser.reader.ReaderSpeechState
@@ -754,6 +762,15 @@ private fun ReaderArticle(
                     fontFamily = fontFamily,
                     fontWeight = FontWeight.SemiBold,
                 )
+                document.byline?.takeIf(String::isNotBlank)?.let { author ->
+                    Spacer(Modifier.height(style.headerGap))
+                    Text(
+                        text = author,
+                        color = colors.muted,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = fontFamily,
+                    )
+                }
                 Spacer(Modifier.height(style.articleGap))
                 document.blocks.forEach { block ->
                     ReaderBlockContent(
@@ -761,6 +778,7 @@ private fun ReaderArticle(
                         fontScale = settings.fontScale,
                         textAlignment = settings.textAlignment,
                         fontFamily = fontFamily,
+                        studioStyle = style,
                         colors = colors,
                         onOpenLink = onOpenLink,
                     )
@@ -1375,9 +1393,21 @@ private fun ReaderBlockContent(
     fontScale: Float,
     textAlignment: ReaderTextAlignment,
     fontFamily: FontFamily,
+    studioStyle: ReaderStudioStyle,
     colors: ReaderPalette,
     onOpenLink: (String) -> Unit,
 ) {
+    if (block.kind == ReaderBlockKind.Figure) {
+        ReaderFigureBlock(
+            block = block,
+            fontScale = fontScale,
+            fontFamily = fontFamily,
+            style = studioStyle,
+            colors = colors,
+            onOpenLink = onOpenLink,
+        )
+        return
+    }
     val justify = ReaderLibraryRules.shouldJustify(block.kind, textAlignment)
     val style = when (block.kind) {
         ReaderBlockKind.Heading -> MaterialTheme.typography.headlineSmall.copy(
@@ -1401,25 +1431,35 @@ private fun ReaderBlockContent(
             fontSize = MaterialTheme.typography.bodyMedium.fontSize * fontScale,
             lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * fontScale,
         )
+        ReaderBlockKind.Figure -> MaterialTheme.typography.bodyMedium
     }
     val code = block.kind == ReaderBlockKind.Code
     val boxed = block.kind == ReaderBlockKind.Quote || code
     val prefix = if (block.kind == ReaderBlockKind.ListItem) "•  " else ""
+    val renderedText = remember(block.text, block.spans, prefix, colors.accent, colors.card) {
+        buildReaderBlockAnnotatedString(
+            prefix = prefix,
+            text = block.text,
+            spans = block.spans,
+            colors = colors,
+            onOpenLink = onOpenLink,
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = if (boxed) colors.card else Color.Transparent,
-        shape = RoundedCornerShape(20.dp),
+        shape = studioStyle.cardShape,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (boxed) 16.dp else 0.dp, // token-exempt: Reader Studio keeps its v4 values until it moves to v5
-                    vertical = 10.dp,
+                    horizontal = if (boxed) studioStyle.articlePadding else 0.dp,
+                    vertical = studioStyle.headerGap,
                 ),
         ) {
             Text(
-                prefix + block.text,
+                text = renderedText,
                 modifier = when {
                     block.kind == ReaderBlockKind.Heading -> Modifier.semantics { heading() }
                     code -> Modifier.horizontalScroll(rememberScrollState())
@@ -1435,20 +1475,115 @@ private fun ReaderBlockContent(
             block.links.forEach { link ->
                 Surface(
                     onClick = { onOpenLink(link.url) },
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = studioStyle.headerGap),
                     color = colors.accent.copy(alpha = 0.12f),
                     contentColor = colors.accent,
                     shape = CircleShape,
                 ) {
                     Text(
                         "↗ ${link.label}",
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(studioStyle.cardPadding),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderFigureBlock(
+    block: ReaderBlock,
+    fontScale: Float,
+    fontFamily: FontFamily,
+    style: ReaderStudioStyle,
+    colors: ReaderPalette,
+    onOpenLink: (String) -> Unit,
+) {
+    val caption = block.imageCaption ?: block.text
+    val imageUrl = block.imageUrl
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = style.headerGap),
+        color = colors.card,
+        shape = style.cardShape,
+        onClick = { if (imageUrl != null) onOpenLink(imageUrl) },
+        enabled = imageUrl != null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(style.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(style.headerGap),
+        ) {
+            if (caption.isNotBlank()) {
+                Text(
+                    text = caption,
+                    color = colors.content,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = MaterialTheme.typography.bodyMedium.fontSize * fontScale,
+                        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * fontScale,
+                        fontStyle = FontStyle.Italic,
+                    ),
+                    fontFamily = fontFamily,
+                )
+            }
+            if (imageUrl != null) {
+                Text(
+                    text = "↗ ${imageUrl.substringAfter("://").substringBefore('/')}",
+                    color = colors.accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun buildReaderBlockAnnotatedString(
+    prefix: String,
+    text: String,
+    spans: List<dev.sk2andy.materialbrowser.reader.ReaderInlineSpan>,
+    colors: ReaderPalette,
+    onOpenLink: (String) -> Unit,
+): AnnotatedString = buildAnnotatedString {
+    append(prefix)
+    val offset = prefix.length
+    append(text)
+    spans.forEach { span ->
+        val start = offset + span.start.coerceIn(0, text.length)
+        val end = offset + span.end.coerceIn(0, text.length)
+        if (start >= end) return@forEach
+        when (span.style) {
+            ReaderSpanStyle.Bold -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
+            ReaderSpanStyle.Italic -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, end)
+            ReaderSpanStyle.Code -> addStyle(
+                SpanStyle(fontFamily = FontFamily.Monospace, background = colors.card),
+                start,
+                end,
+            )
+            ReaderSpanStyle.Link -> {
+                val url = span.url ?: return@forEach
+                addLink(
+                    LinkAnnotation.Clickable(
+                        tag = "reader_link",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = colors.accent,
+                                textDecoration = TextDecoration.Underline,
+                            ),
+                        ),
+                        linkInteractionListener = { onOpenLink(url) },
+                    ),
+                    start = start,
+                    end = end,
+                )
             }
         }
     }

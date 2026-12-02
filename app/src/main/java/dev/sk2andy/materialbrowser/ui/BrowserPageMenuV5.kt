@@ -59,6 +59,7 @@ internal fun BrowserPageMenuV5(
     // On GeckoView the page translates on the phone, through the sheet (V23); elsewhere through the provider.
     val onDeviceTranslate = BrowserTranslateRules.usesOnDevice(controller.browserEngineCapabilities.onDeviceTranslation, tab.url)
     var translateSheet by remember { mutableStateOf(false) }
+    var favoriteFolderSheet by remember { mutableStateOf(false) }
     val translateOffer by rememberV5Preference(V5TranslateOfferSetting)
     // «Never translate» (Settings → Translation) takes the item away for pages in those languages.
     var languageSettings by remember { mutableStateOf<Map<String, TranslationLanguageSetting>?>(null) }
@@ -98,6 +99,7 @@ internal fun BrowserPageMenuV5(
         downloads = downloads,
         extras = pageMenuExtras(controller, offHere = stringResource(R.string.v5_menu_extension_off_here)),
         canSaveAsPdf = controller.browserEngineCapabilities.savePageAsPdf,
+        favoriteFolderName = if (controller.isSelectedTabFavorite) controller.profileFavorites.folderNameForUrl(tab.url) else null,
     )
     V5PageMenu(
         visible = visible,
@@ -105,7 +107,13 @@ internal fun BrowserPageMenuV5(
         backdrop = rememberPageBackdrop(controller, tab, visible),
         actions = V5PageMenuActions(
             onForward = controller::goForward,
-            onToggleFavorite = actions.onToggleFavorite,
+            onToggleFavorite = {
+                val adding = !controller.isSelectedTabFavorite
+                actions.onToggleFavorite()
+                if (adding && controller.isSelectedTabFavorite && controller.favoriteLibrary.folders.isNotEmpty()) {
+                    favoriteFolderSheet = true
+                }
+            },
             onShare = controller::shareSelectedPage,
             onPrint = controller::printSelectedPage,
             onRead = actions.onReaderStudio,
@@ -128,8 +136,23 @@ internal fun BrowserPageMenuV5(
             onListen = { listenToSelectedPage(controller, listenSession, title = state.title) },
             onPasswords = { context.startActivity(PasswordsActivityContract.launchIntent(context)) },
             onSaveAsPdf = { savePageAsPdf(context, controller, tab.id, title = state.title) },
+            onChooseFavoriteFolder = if (controller.favoriteLibrary.folders.isNotEmpty()) {
+                { favoriteFolderSheet = true }
+            } else {
+                null
+            },
         ),
         onDismiss = onDismiss,
+    )
+    FavoriteFolderPickerSheet(
+        visible = favoriteFolderSheet && controller.isSelectedTabFavorite,
+        title = stringResource(R.string.v5_favorites_save_to_folder),
+        currentFolderId = controller.profileFavorites.folderIdForUrl(tab.url),
+        folders = controller.favoriteLibrary.folders,
+        onDismiss = { favoriteFolderSheet = false },
+        onSelectFolder = { folderId ->
+            controller.profileFavorites.moveToFolder(tab.url, folderId)
+        },
     )
     BrowserTranslateSheetV5(
         controller = controller,

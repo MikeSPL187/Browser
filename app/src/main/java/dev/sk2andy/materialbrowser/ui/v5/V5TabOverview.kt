@@ -116,6 +116,7 @@ object V5OverviewTestTags {
     const val Done = "v5_tab_overview_done"
     const val Profile = "v5_tab_overview_profile"
     const val CloseAll = "v5_tab_overview_close_all"
+    const val RecentlyClosed = "v5_tab_overview_recently_closed"
     const val Empty = "v5_tab_overview_empty"
     const val EmptyNewTab = "v5_tab_overview_empty_new_tab"
     fun card(id: String) = "v5_tab_card:$id"
@@ -136,6 +137,8 @@ data class V5TabCard(
     val favicon: ImageBitmap?,
     /** False for pinned tabs: they have no close button and spring back when swiped. */
     val closable: Boolean = true,
+    /** Shown on cross-profile search matches belonging to another unlocked profile. */
+    val profileBadge: String? = null,
 )
 
 @Immutable
@@ -189,6 +192,8 @@ fun V5TabOverview(
     onCloseAllPrivate: () -> Unit = {},
     /** A swipe on the bar or a TalkBack action steps to the next (+1) or previous (−1) profile. */
     onProfileStep: ((Int) -> Unit)? = null,
+    /** Opens the recently closed tabs sheet (from «•••» menu and long-pressing «+»). */
+    onRecentlyClosed: (() -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
     val windowSizeClass = currentV5WindowSizeClass()
@@ -211,7 +216,14 @@ fun V5TabOverview(
             val lock = state.privateLock?.takeIf { state.privateSegment }
             // Behind the lock a new private tab would open out of sight: «+» waits for the unlock.
             val canAddTab = lock == null && V5TabOverviewRules.canAddTab(state.privateSegment, state.canOpenPrivate)
-            Header(state.query, onQueryChange, onCloseAll, canCloseAll = state.cards.any(V5TabCard::closable), margin = margin)
+            Header(
+                query = state.query,
+                onQueryChange = onQueryChange,
+                onCloseAll = onCloseAll,
+                canCloseAll = state.cards.any(V5TabCard::closable),
+                onRecentlyClosed = onRecentlyClosed.takeUnless { state.privateSegment },
+                margin = margin,
+            )
             Segments(state.privateSegment, state.counts, onSegmentChange, margin = margin)
             // Another profile's tabs come in from the side they were paged from.
             Box(Modifier.weight(1f).fillMaxWidth().v5ProfileSlide(state.profileDots?.active)) {
@@ -324,6 +336,7 @@ fun V5TabOverview(
                 onProfiles,
                 dots = state.profileDots,
                 onProfileStep = onProfileStep,
+                onRecentlyClosed = onRecentlyClosed.takeUnless { state.privateSegment },
             )
         }
     }
@@ -389,6 +402,7 @@ private fun Header(
     onQueryChange: (String) -> Unit,
     onCloseAll: () -> Unit,
     canCloseAll: Boolean,
+    onRecentlyClosed: (() -> Unit)? = null,
     margin: Dp = V5Spacing.marginPhone,
 ) {
     val colors = V5Theme.colors
@@ -416,24 +430,38 @@ private fun Header(
                     modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
                 )
             }
-            // «More» offers closing every tab here, in red as an action that removes.
+            // «More» offers recently closed tabs and closing every tab here.
             V5PromptSheet(
                 visible = menu,
                 title = stringResource(R.string.cd_more_options),
                 message = null,
-                actions = listOf(
-                    V5PromptAction(
-                        label = stringResource(R.string.action_close_all_tabs),
-                        role = V5PromptRole.Destructive,
-                        testTag = V5OverviewTestTags.CloseAll,
-                        // Nothing in front to close (an empty segment, only pinned tabs): the row says so by fading.
-                        enabled = canCloseAll,
-                        onClick = {
-                            menu = false
-                            onCloseAll()
-                        },
-                    ),
-                ),
+                actions = buildList {
+                    if (onRecentlyClosed != null) {
+                        add(
+                            V5PromptAction(
+                                label = stringResource(R.string.v5_recently_closed_title),
+                                testTag = V5OverviewTestTags.RecentlyClosed,
+                                onClick = {
+                                    menu = false
+                                    onRecentlyClosed()
+                                },
+                            ),
+                        )
+                    }
+                    add(
+                        V5PromptAction(
+                            label = stringResource(R.string.action_close_all_tabs),
+                            role = V5PromptRole.Destructive,
+                            testTag = V5OverviewTestTags.CloseAll,
+                            // Nothing in front to close (an empty segment, only pinned tabs): the row says so by fading.
+                            enabled = canCloseAll,
+                            onClick = {
+                                menu = false
+                                onCloseAll()
+                            },
+                        ),
+                    )
+                },
                 onDismiss = { menu = false },
             )
         }
@@ -681,6 +709,20 @@ private fun TabCard(
                 )
             }
         }
+        card.profileBadge?.takeIf(String::isNotBlank)?.let { badge ->
+            Text(
+                text = badge,
+                style = V5Theme.type.caption,
+                color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(top = V5Spacing.space1, start = V5Spacing.space1)
+                    .clip(V5Theme.shapes.full)
+                    .background(colors.accentSoft)
+                    .padding(horizontal = V5Spacing.space2, vertical = V5Spacing.hairline),
+            )
+        }
     }
 }
 
@@ -689,6 +731,7 @@ private fun Favicon(card: V5TabCard, size: Dp) {
     V5SiteTile(card.favicon, site = card.title, size = size)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Toolbar(
     profileLabel: String,
@@ -699,8 +742,10 @@ private fun Toolbar(
     onProfiles: (() -> Unit)?,
     dots: V5ProfileDots? = null,
     onProfileStep: ((Int) -> Unit)? = null,
+    onRecentlyClosed: (() -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
+    val view = LocalView.current
     val opaque = rememberV5OpaqueMaterials()
     Row(
         Modifier
@@ -714,13 +759,27 @@ private fun Toolbar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onNewTab != null) {
-            // «+» on a round plate, as the bar's round buttons (canvas «Overview»).
+            // «+» on a round plate, as the bar's round buttons (canvas «Overview»); long-press opens recently closed.
+            val recentlyClosedLabel = stringResource(R.string.v5_recently_closed_title)
+            val newTabClickModifier = if (onRecentlyClosed != null) {
+                Modifier.combinedClickable(
+                    role = Role.Button,
+                    onClick = onNewTab,
+                    onLongClickLabel = recentlyClosedLabel,
+                    onLongClick = {
+                        view.performV5Haptic(V5Haptic.LongPress)
+                        onRecentlyClosed()
+                    },
+                )
+            } else {
+                Modifier.clickable(role = Role.Button, onClick = onNewTab)
+            }
             Box(
                 Modifier
                     .size(V5Sizes.barCapsule)
                     .clip(V5Theme.shapes.full)
                     .background(colors.fill)
-                    .clickable(role = Role.Button, onClick = onNewTab)
+                    .then(newTabClickModifier)
                     .testTag(V5OverviewTestTags.NewTab),
                 contentAlignment = Alignment.Center,
             ) {

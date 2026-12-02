@@ -48,6 +48,7 @@ internal fun BrowserNewTabV5(
     protection: NewTabProtection?,
     contentPadding: PaddingValues,
     fresh: NewTabFreshStart? = null,
+    onProfiles: (() -> Unit)? = null,
 ) {
     var reportVisible by rememberSaveable { mutableStateOf(false) }
     var addVisible by rememberSaveable { mutableStateOf(false) }
@@ -81,44 +82,45 @@ internal fun BrowserNewTabV5(
         },
     )
     V5NewTab(
-            state = state,
-            onOpenPinned = { id -> essentials.firstOrNull { it.id == id }?.let { onOpenEssential(it.url) } },
-            onRemovePinned = { id -> essentials.firstOrNull { it.id == id }?.let { editor?.remove(it) } },
-            onMovePinned = { id, toIndex -> essentials.firstOrNull { it.id == id }?.let { editor?.move(it, toIndex) } },
-            onAddPinned = { addVisible = true },
-            onOpenReport = { reportVisible = true },
-            onHideReport = { protection?.onHideCard?.invoke() },
-            onOpenRecent = onRecentTab,
-            contentPadding = contentPadding,
-            onCopyFavorites = { fresh?.onCopyFavorites?.invoke() },
-            onMoveTabs = { moveVisible = true },
+        state = state,
+        onOpenPinned = { id -> essentials.firstOrNull { it.id == id }?.let { onOpenEssential(it.url) } },
+        onRemovePinned = { id -> essentials.firstOrNull { it.id == id }?.let { editor?.remove(it) } },
+        onMovePinned = { id, toIndex -> essentials.firstOrNull { it.id == id }?.let { editor?.move(it, toIndex) } },
+        onAddPinned = { addVisible = true },
+        onOpenReport = { reportVisible = true },
+        onHideReport = { protection?.onHideCard?.invoke() },
+        onOpenRecent = onRecentTab,
+        contentPadding = contentPadding,
+        onCopyFavorites = { fresh?.onCopyFavorites?.invoke() },
+        onMoveTabs = { moveVisible = true },
+        onProfiles = onProfiles,
+    )
+    if (fresh != null) {
+        val movableIcons = rememberImageBitmaps(fresh.favicons)
+        V5MoveTabsSheet(
+            visible = moveVisible,
+            groups = fresh.movableTabs.map { (profileName, tabs) ->
+                V5MovableTabs(profileName, tabs.map { tab -> tab.v5Recent(movableIcons[tab.id]) })
+            },
+            onMove = fresh.onMoveTab,
+            onDismiss = { moveVisible = false },
         )
-        if (fresh != null) {
-            val movableIcons = rememberImageBitmaps(fresh.favicons)
-            V5MoveTabsSheet(
-                visible = moveVisible,
-                groups = fresh.movableTabs.map { (profileName, tabs) ->
-                    V5MovableTabs(profileName, tabs.map { tab -> tab.v5Recent(movableIcons[tab.id]) })
-                },
-                onMove = fresh.onMoveTab,
-                onDismiss = { moveVisible = false },
-            )
-        }
-        if (editor != null) {
-            val candidates = editor.candidates
-            val suggested = if (addVisible) editor.suggestions else emptyList<EssentialCandidate>() to emptyList()
-            val candidateIcons = rememberImageBitmaps(editor.candidateIcons)
-            V5PinnedAddSheet(
-                visible = addVisible,
-                candidates = candidates.map { candidate -> candidate.v5Row(candidateIcons[candidate.tabId]) },
-                onAdd = { id ->
-                    (candidates + suggested.first + suggested.second).firstOrNull { it.tabId == id }?.let(editor::add)
-                },
-                onDismiss = { addVisible = false },
-                favorites = suggested.first.map { it.v5Row(null) },
-                history = suggested.second.map { it.v5Row(null) },
-            )
-        }
+    }
+    if (editor != null) {
+        val candidates = editor.candidates
+        val suggested = if (addVisible) editor.suggestions else emptyList<EssentialCandidate>() to emptyList()
+        val candidateIcons = rememberImageBitmaps(editor.candidateIcons)
+        V5PinnedAddSheet(
+            visible = addVisible,
+            candidates = candidates.map { candidate -> candidate.v5Row(candidateIcons[candidate.tabId]) },
+            onAdd = { id ->
+                (candidates + suggested.first + suggested.second).firstOrNull { it.tabId == id }?.let(editor::add)
+            },
+            onDismiss = { addVisible = false },
+            favorites = suggested.first.map { it.v5Row(null) },
+            history = suggested.second.map { it.v5Row(null) },
+        )
+    }
     if (protection != null) {
         BrowserPrivacyReportV5(
             protection = protection,

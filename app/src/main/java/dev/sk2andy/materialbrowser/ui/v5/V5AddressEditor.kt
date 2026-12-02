@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -83,6 +84,9 @@ import dev.sk2andy.materialbrowser.browser.AddressResolver
 import dev.sk2andy.materialbrowser.browser.ClipboardOffer
 import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
+import dev.sk2andy.materialbrowser.shared.voice.VoiceInputStatus
+import dev.sk2andy.materialbrowser.ui.AddressVoiceListeningControls
+import dev.sk2andy.materialbrowser.ui.AddressVoiceMicrophoneButton
 import dev.sk2andy.materialbrowser.ui.PrivateKeyboard
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Materials
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
@@ -140,6 +144,14 @@ data class V5EditorState(
     val searchEngine: String? = null,
     /** A snapshot of the page under the editor, for its glass; null keeps the material solid. */
     val backdrop: Bitmap? = null,
+    /** Cached site icons keyed by suggestion URL or display host, shown in [V5SiteTile]. */
+    val favicons: Map<String, ImageBitmap> = emptyMap(),
+    /** True when an on-device speech recognizer is available; shows mic only while query is empty. */
+    val voiceInputAvailable: Boolean = false,
+    /** Live status of on-device voice search while active in the editor. */
+    val voiceStatus: VoiceInputStatus = VoiceInputStatus.Idle,
+    /** Placeholder shown while listening/recognizing voice input. */
+    val voicePlaceholder: String? = null,
 )
 
 @Composable
@@ -157,6 +169,10 @@ internal fun V5AddressEditor(
     notice: V5CommandNotice? = null,
     /** «Find on page» was tapped: search the open page for the given text. */
     onFindOnPage: (String) -> Unit = {},
+    onVoiceClick: () -> Unit = {},
+    onVoiceStop: () -> Unit = {},
+    onVoiceCancel: () -> Unit = {},
+    voiceLevel: () -> Float = { 0f },
     /** When true, places the editor field at the top with suggestions flowing downward. */
     dockAtTop: Boolean = false,
 ) {
@@ -204,6 +220,10 @@ internal fun V5AddressEditor(
                     onArrow = { step ->
                         onHighlight(V5SuggestionLayoutRules.step(state.layout, state.highlightedId, step))
                     },
+                    onVoiceClick = onVoiceClick,
+                    onVoiceStop = onVoiceStop,
+                    onVoiceCancel = onVoiceCancel,
+                    voiceLevel = voiceLevel,
                     dockAtTop = dockAtTop,
                     morph = { if (moves) appear.value else 1f },
                 )
@@ -246,6 +266,10 @@ private fun EditorField(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
     onArrow: (Int) -> Unit,
+    onVoiceClick: () -> Unit = {},
+    onVoiceStop: () -> Unit = {},
+    onVoiceCancel: () -> Unit = {},
+    voiceLevel: () -> Float = { 0f },
     dockAtTop: Boolean = false,
     /** How far the field has stretched out of the bar's capsule: 0 at the bar, 1 open; read while laid out. */
     morph: () -> Float = { 1f },
@@ -291,7 +315,7 @@ private fun EditorField(
                 tint = colors.labelSecondary,
                 modifier = Modifier.size(V5Sizes.iconSmall),
             )
-            val hint = stringResource(R.string.address_empty_hint)
+            val hint = state.voicePlaceholder ?: stringResource(R.string.address_empty_hint)
             val completion = state.completion
             val completed = V5AddressCompletionRules.submitted(state.value.text, completion)
             val completionStyle = SpanStyle(color = colors.label, background = colors.accentSoft)
@@ -348,23 +372,38 @@ private fun EditorField(
                     )
                 }
             }
-            if (state.value.text.isNotEmpty()) {
-                IconButton(onClick = { onValueChange(TextFieldValue()) }) {
-                    // A small gray circle with the cross cut out of it (canvas «Address»).
-                    Box(
-                        Modifier
-                            .size(V5Sizes.editorClear)
-                            .clip(V5Theme.shapes.full)
-                            .background(colors.labelTertiary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            VolaIcons.Close,
-                            contentDescription = stringResource(R.string.v5_editor_clear),
-                            tint = colors.surface,
-                            modifier = Modifier.size(V5Sizes.overviewFavicon),
-                        )
+            when {
+                state.voiceStatus != VoiceInputStatus.Idle -> {
+                    AddressVoiceListeningControls(
+                        status = state.voiceStatus,
+                        level = voiceLevel,
+                        accentColor = colors.accent,
+                        onAccentColor = colors.onAccentFill,
+                        onStop = onVoiceStop,
+                        onCancel = onVoiceCancel,
+                    )
+                }
+                state.value.text.isNotEmpty() -> {
+                    IconButton(onClick = { onValueChange(TextFieldValue()) }) {
+                        // A small gray circle with the cross cut out of it (canvas «Address»).
+                        Box(
+                            Modifier
+                                .size(V5Sizes.editorClear)
+                                .clip(V5Theme.shapes.full)
+                                .background(colors.labelTertiary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                VolaIcons.Close,
+                                contentDescription = stringResource(R.string.v5_editor_clear),
+                                tint = colors.surface,
+                                modifier = Modifier.size(V5Sizes.overviewFavicon),
+                            )
+                        }
                     }
+                }
+                state.voiceInputAvailable -> {
+                    AddressVoiceMicrophoneButton(onClick = onVoiceClick)
                 }
             }
         }
@@ -415,12 +454,13 @@ private fun SuggestionList(
             }
             layout.best?.let { best ->
                 item(key = "best:${best.stableId}") {
-                    SuggestionRow(best, query, best = true, state.highlightedId, onSelect, onFill)
+                    SuggestionRow(best, query, best = true, state.highlightedId, state.favicons, onSelect, onFill)
                 }
                 header(key = "best", R.string.v5_suggestion_best)
             }
             layout.sections.forEach { section ->
-                // Rows keep their order from the top down, so they go in reversed.
+                // Rows keep their order from the top down, so they go in reversed. Each group is one
+                // card (canvas «Address»): the top row rounds the card's top, the last its bottom.
                 val count = section.items.size
                 itemsIndexed(section.items.asReversed(), key = { _, item -> item.stableId }) { reversedIndex, item ->
                     val index = count - 1 - reversedIndex
@@ -429,6 +469,7 @@ private fun SuggestionList(
                         query,
                         best = false,
                         state.highlightedId,
+                        state.favicons,
                         onSelect,
                         onFill,
                         first = index == 0,
@@ -449,7 +490,7 @@ private fun SuggestionList(
             layout.best?.let { best ->
                 header(key = "best", R.string.v5_suggestion_best)
                 item(key = "best:${best.stableId}") {
-                    SuggestionRow(best, query, best = true, state.highlightedId, onSelect, onFill)
+                    SuggestionRow(best, query, best = true, state.highlightedId, state.favicons, onSelect, onFill)
                 }
             }
             layout.sections.forEach { section ->
@@ -461,6 +502,7 @@ private fun SuggestionList(
                         query,
                         best = false,
                         state.highlightedId,
+                        state.favicons,
                         onSelect,
                         onFill,
                         first = index == 0,
@@ -589,6 +631,7 @@ private fun SuggestionRow(
     query: String,
     best: Boolean,
     highlightedId: String?,
+    favicons: Map<String, ImageBitmap>,
     onSelect: (AddressSuggestionItem) -> Unit,
     onFill: (AddressSuggestionItem) -> Unit,
     first: Boolean = true,
@@ -648,7 +691,10 @@ private fun SuggestionRow(
     ) {
         val tileSize = if (best) V5Sizes.suggestionBestTile else V5Sizes.suggestionTile
         if (content.site != null) {
-            V5SiteTile(favicon = null, site = content.site, size = tileSize)
+            val favicon = (item as? AddressSuggestionItem.Navigation)?.let { nav ->
+                favicons[nav.suggestion.url] ?: favicons[content.site]
+            }
+            V5SiteTile(favicon = favicon, site = content.site, size = tileSize)
         } else {
             Box(
                 Modifier

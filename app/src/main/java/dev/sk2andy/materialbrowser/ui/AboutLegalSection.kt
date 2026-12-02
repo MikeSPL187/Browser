@@ -126,6 +126,7 @@ internal fun AboutLegalSection(
                 modifier = Modifier.testTag(AboutLegalTestTags.Uassets),
             )
         }
+        V5DiagnosticsSection(onOpenUrl = onOpenUrl)
     }
 
     when (dialog) {

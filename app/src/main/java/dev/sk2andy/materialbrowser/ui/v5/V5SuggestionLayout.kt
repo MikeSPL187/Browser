@@ -5,6 +5,7 @@ import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.browser.commands.CommandMatcher
 import dev.sk2andy.materialbrowser.data.AddressSuggestionSource
 import dev.sk2andy.materialbrowser.recall.RecallRules
+import java.util.Locale
 
 /*
  * How the v5 address editor lays out suggestions (system-v5.md, section 9): the list grows up from
@@ -59,15 +60,36 @@ object V5SuggestionLayoutRules {
     }
 
     /**
+     * Match-strength score for local navigation suggestions:
+     * host prefix (4) > host substring (3) > title prefix (2) > title substring (1) > fallback (0).
+     */
+    fun matchStrength(item: AddressSuggestionItem, query: String): Int {
+        val needle = query.trim().lowercase(Locale.ROOT)
+        if (needle.isEmpty() || item !is AddressSuggestionItem.Navigation) return 0
+        val display = AddressResolver.displayText(item.suggestion.url).lowercase(Locale.ROOT)
+        val host = display.substringBefore('/')
+        val bareHost = host.removePrefix("www.")
+        val title = item.suggestion.title.trim().lowercase(Locale.ROOT)
+        return when {
+            host.startsWith(needle) || bareHost.startsWith(needle) -> MATCH_HOST_PREFIX
+            host.contains(needle) -> MATCH_HOST_SUBSTRING
+            title.startsWith(needle) -> MATCH_TITLE_PREFIX
+            title.contains(needle) -> MATCH_TITLE_SUBSTRING
+            else -> 0
+        }
+    }
+
+    /**
      * The best match is a page, never a search or a command: an open tab first (Safari's «Switch
-     * to tab»), else the first page from the library, else page memory. Nothing is typed, nothing
-     * is best: the list then only shows what is there.
+     * to tab»), else the strongest local page from the library, else page memory. Nothing is typed,
+     * nothing is best: the list then only shows what is there.
      */
     fun best(items: List<AddressSuggestionItem>, query: String): AddressSuggestionItem? {
         if (query.isBlank()) return null
-        return items.firstOrNull { group(it) == V5SuggestionGroup.OpenTabs }
-            ?: items.firstOrNull { it is AddressSuggestionItem.Navigation }
-            ?: items.firstOrNull { it is AddressSuggestionItem.Recall }
+        val ranked = rankByMatchStrength(items, query)
+        return ranked.firstOrNull { group(it) == V5SuggestionGroup.OpenTabs }
+            ?: ranked.firstOrNull { it is AddressSuggestionItem.Navigation }
+            ?: ranked.firstOrNull { it is AddressSuggestionItem.Recall }
     }
 
     /**
@@ -85,8 +107,9 @@ object V5SuggestionLayoutRules {
     fun layout(items: List<AddressSuggestionItem>, query: String, pageUrl: String? = null): V5SuggestionLayout {
         // The list keys rows by stableId and fails on a repeat: the first of each stays (А-6).
         val unique = items.distinctBy { it.stableId }
-        val best = best(unique, query)
-        val rest = unique.filterNot { it.stableId == best?.stableId }
+        val ranked = if (query.isBlank()) unique else rankByMatchStrength(unique, query)
+        val best = best(ranked, query)
+        val rest = ranked.filterNot { it.stableId == best?.stableId }
         val sections = V5SuggestionGroup.entries.mapNotNull { group ->
             rest.filter { group(it) == group }
                 .takeIf { it.isNotEmpty() }
@@ -94,6 +117,16 @@ object V5SuggestionLayoutRules {
         }
         return V5SuggestionLayout(best, sections, findOnPage(query, pageUrl))
     }
+
+    private fun rankByMatchStrength(
+        items: List<AddressSuggestionItem>,
+        query: String,
+    ): List<AddressSuggestionItem> = items.sortedByDescending { item -> matchStrength(item, query) }
+
+    private const val MATCH_HOST_PREFIX = 4
+    private const val MATCH_HOST_SUBSTRING = 3
+    private const val MATCH_TITLE_PREFIX = 2
+    private const val MATCH_TITLE_SUBSTRING = 1
 
     /**
      * The suggestion an arrow key moves to from [currentId]: [step] 1 goes up, away from the field,

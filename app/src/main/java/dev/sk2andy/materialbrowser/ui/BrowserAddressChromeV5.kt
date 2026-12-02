@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,11 +16,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.TextFieldValue
+import dev.sk2andy.materialbrowser.data.FavoriteFaviconRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.sk2andy.materialbrowser.browser.AddressResolver
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
@@ -290,10 +298,13 @@ internal fun BrowserV5AddressEditor(
     searchEngine: String? = null,
     /** A snapshot of the page under the editor, for its glass. */
     backdrop: Bitmap? = null,
+    /** Cached live tab favicons keyed by page URL. */
+    tabFaviconsByUrl: Map<String, Bitmap> = emptyMap(),
     /** When true, anchors the editor field at the top with suggestions below. */
     dockAtTop: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val highlighted = suggestionItems.getOrNull(highlightedIndex)
     // Only a page can be searched: not a new tab, whose start shows through the editor.
@@ -301,6 +312,47 @@ internal fun BrowserV5AddressEditor(
     val layout = remember(suggestionItems, value.text, pageUrl) {
         V5SuggestionLayoutRules.layout(suggestionItems, value.text, pageUrl)
     }
+    val navUrls = remember(suggestionItems) {
+        suggestionItems.filterIsInstance<AddressSuggestionItem.Navigation>()
+            .map { it.suggestion.url }
+            .distinct()
+    }
+    var diskFavicons by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    LaunchedEffect(navUrls) {
+        val missingUrls = navUrls.filterNot { it in tabFaviconsByUrl || it in diskFavicons }
+        if (missingUrls.isEmpty()) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            FavoriteFaviconRepository.get(context).loadAll(missingUrls)
+        }
+        if (loaded.isNotEmpty()) {
+            diskFavicons = diskFavicons + loaded
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            diskFavicons.values.distinct().forEach { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
+    val suggestionFavicons = remember(tabFaviconsByUrl, diskFavicons) {
+        buildMap<String, ImageBitmap> {
+            fun putIcon(url: String, bitmap: Bitmap) {
+                if (bitmap.isRecycled) return
+                val image = bitmap.asImageBitmap()
+                put(url, image)
+                val host = AddressResolver.displayText(url)
+                if (host.isNotBlank() && host !in this) put(host, image)
+            }
+            diskFavicons.forEach { (url, bitmap) -> putIcon(url, bitmap) }
+            tabFaviconsByUrl.forEach { (url, bitmap) -> putIcon(url, bitmap) }
+        }
+    }
+    val voice = rememberAddressVoiceSearch(
+        editValue = value,
+        onEditValueChange = onValueChange,
+        onSubmit = onSubmit,
+    )
     // Delete takes the completion away until the next letter; a letter typed over the selected
     // address is typing, not deleting.
     var deleting by remember { mutableStateOf(false) }
@@ -319,19 +371,36 @@ internal fun BrowserV5AddressEditor(
                 completion = completion,
                 searchEngine = searchEngine,
                 backdrop = backdrop,
+                favicons = suggestionFavicons,
+                voiceInputAvailable = voice.available,
+                voiceStatus = voice.status,
+                voicePlaceholder = voice.placeholder(),
             ),
             onValueChange = { next ->
                 deleting = next.text.length < value.text.length && value.text.startsWith(next.text)
                 onValueChange(next)
             },
             // Enter opens what the arrow keys picked, else the typed text, like the current editor.
-            onSubmit = { text -> if (highlighted != null) onSelect(highlighted) else onSubmit(text) },
-            onSelect = onSelect,
+            onSubmit = { text ->
+                voice.cancel()
+                if (highlighted != null) onSelect(highlighted) else onSubmit(text)
+            },
+            onSelect = { item ->
+                voice.cancel()
+                onSelect(item)
+            },
             onFill = onFill,
             onClipboard = onClipboard,
-            onCancel = onCancel,
+            onCancel = {
+                voice.cancel()
+                onCancel()
+            },
             onHighlight = { item -> onHighlightChange(suggestionItems.indexOf(item)) },
             onFindOnPage = onFindOnPage,
+            onVoiceClick = voice::onMicrophone,
+            onVoiceStop = voice::stop,
+            onVoiceCancel = voice::cancel,
+            voiceLevel = voice::level,
             dockAtTop = dockAtTop,
             modifier = modifier,
             notice = commandFeedback?.let { feedback ->

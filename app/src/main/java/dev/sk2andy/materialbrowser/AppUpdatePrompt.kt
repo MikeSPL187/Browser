@@ -16,7 +16,9 @@ import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.browser.actions.BrowserDownloadManager
 import dev.sk2andy.materialbrowser.browser.actions.DownloadActionResult
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequest
+import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.update.AppReleaseChannel
+import dev.sk2andy.materialbrowser.update.AppUpdateRules
 import dev.sk2andy.materialbrowser.update.AvailableAppUpdate
 import dev.sk2andy.materialbrowser.update.GitHubAppUpdateChecker
 
@@ -41,7 +43,13 @@ internal fun AppUpdatePrompt(
 
     LaunchedEffect(updateCheckCompleted) {
         if (updateCheckCompleted) return@LaunchedEffect
-        if (BuildConfig.ENABLE_GITHUB_UPDATES) {
+        val autoUpdatesEnabled = BrowserSessionStore.getInstance(context).loadAutoUpdateChecksEnabled()
+        if (
+            AppUpdateRules.shouldCheckAutomatically(
+                buildUpdatesEnabled = BuildConfig.ENABLE_GITHUB_UPDATES,
+                autoUpdateChecksEnabled = autoUpdatesEnabled,
+            )
+        ) {
             val releaseChannel = AppReleaseChannel.forBuild(
                 systemWebViewOnly = BuildConfig.SYSTEM_WEBVIEW_ONLY,
                 trustsUserCertificates = BuildConfig.TRUST_USER_CERTIFICATES,

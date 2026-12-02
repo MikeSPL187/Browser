@@ -1,9 +1,11 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -125,6 +127,8 @@ data class V5LibraryRow(
     val deleteLabel: String? = null,
     /** The swipe asks first (a file, a download under way): the row springs back under the question. */
     val deleteAsks: Boolean = false,
+    /** Long-press / options action label for TalkBack when [V5Library] supplies `onLongPress`. */
+    val longPressLabel: String? = null,
 )
 
 /** A group of rows under an optional header, such as a day of history. */
@@ -181,6 +185,8 @@ fun V5Library(
     snackbarHostState: SnackbarHostState? = null,
     /** Filters under the search field, such as the kinds of downloads ([V5FilterChips]). */
     filters: (@Composable () -> Unit)? = null,
+    /** Optional long-press action on a row (e.g., rename/edit/move/delete in Favorites). */
+    onLongPress: ((String) -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
     BackHandler(enabled = state.folder != null, onBack = onUp)
@@ -288,7 +294,7 @@ fun V5Library(
                             }
                         }
                         items(section.rows, key = { row -> row.key }) { row ->
-                            LibraryRow(row, onOpen, onDelete, onRetry)
+                            LibraryRow(row, onOpen, onDelete, onRetry, onLongPress)
                         }
                     }
                     if (state.note != null) {
@@ -408,15 +414,29 @@ private fun Note(text: String) {
 /** How far the accent plate behind an empty list's glyph is turned. */
 private const val EMPTY_ART_TILT_DEGREES = -8f
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryRow(
     row: V5LibraryRow,
     onOpen: (String) -> Unit,
     onDelete: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onLongPress: ((String) -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
     val deleteLabel = row.deleteLabel ?: stringResource(R.string.v5_library_delete)
+    val optionsLabel = row.longPressLabel ?: stringResource(R.string.v5_favorites_row_options)
+    val clickModifier = if (onLongPress != null) {
+        Modifier.combinedClickable(
+            role = Role.Button,
+            onClickLabel = row.openLabel,
+            onLongClickLabel = optionsLabel,
+            onClick = { onOpen(row.key) },
+            onLongClick = { onLongPress(row.key) },
+        )
+    } else {
+        Modifier.clickable(role = Role.Button, onClickLabel = row.openLabel) { onOpen(row.key) }
+    }
     val content: @Composable () -> Unit = {
         Row(
             Modifier
@@ -426,12 +446,18 @@ private fun LibraryRow(
                 .clip(V5Theme.shapes.s)
                 .background(colors.surface)
                 .heightIn(min = V5Sizes.rowTwoLine)
-                .clickable(role = Role.Button, onClickLabel = row.openLabel) { onOpen(row.key) }
-                // A swipe is not the only way: TalkBack offers «Delete» as an action of the row.
+                .then(clickModifier)
+                // A swipe is not the only way: TalkBack offers «Delete» and row options as custom actions.
                 .semantics(mergeDescendants = true) {
-                    if (row.deletable) {
-                        customActions = listOf(CustomAccessibilityAction(deleteLabel) { onDelete(row.key); true })
+                    val actions = buildList {
+                        if (onLongPress != null) {
+                            add(CustomAccessibilityAction(optionsLabel) { onLongPress(row.key); true })
+                        }
+                        if (row.deletable) {
+                            add(CustomAccessibilityAction(deleteLabel) { onDelete(row.key); true })
+                        }
                     }
+                    if (actions.isNotEmpty()) customActions = actions
                 }
                 .padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space2)
                 .testTag(V5LibraryTestTags.row(row.key)),

@@ -147,5 +147,65 @@ class ReaderExtractionContractTest {
         assertFalse(script.contains("\\\\s+"))
         assertFalse(script.contains("innerHTML"))
         assertFalse(script.contains("document.write"))
+        assertTrue(script.contains("scoreNode"))
+        assertTrue(script.contains("extractInline"))
+        assertTrue(script.contains("imageCaption"))
+        assertTrue(script.contains("byline"))
+    }
+
+    @Test
+    fun `sanitization preserves structured inline spans, figures, byline and lang while dropping unsafe urls`() {
+        val text = "Read bold, italic, code, and safe link or unsafe link in a sufficiently long article paragraph for reader extraction."
+        val result = ReaderExtractionContract.sanitize(
+            ReaderExtractionPayload(
+                title = "Rich Article",
+                sourceUrl = "https://news.example/rich",
+                siteName = "News",
+                byline = "  Ada Lovelace  ",
+                lang = "en_US",
+                blocks = listOf(
+                    ReaderExtractionBlock(
+                        kind = "paragraph",
+                        text = text,
+                        spans = listOf(
+                            ReaderExtractionSpan(5, 9, "bold"),
+                            ReaderExtractionSpan(11, 17, "italic"),
+                            ReaderExtractionSpan(19, 23, "code"),
+                            ReaderExtractionSpan(29, 38, "link", "https://docs.example/safe"),
+                            ReaderExtractionSpan(42, 53, "link", "javascript:alert(1)"),
+                        ),
+                    ),
+                    ReaderExtractionBlock(
+                        kind = "figure",
+                        text = "Morning fog",
+                        imageUrl = "https://cdn.example/fog.jpg",
+                        imageCaption = "Morning fog over the valley",
+                    ),
+                    ReaderExtractionBlock(
+                        kind = "figure",
+                        text = "",
+                        imageUrl = "javascript:alert(2)",
+                        imageCaption = null,
+                    ),
+                ),
+            ),
+        ) as ReaderExtractionResult.Success
+
+        assertEquals("Ada Lovelace", result.document.byline)
+        assertEquals("en-US", result.document.lang)
+        assertEquals(2, result.document.blocks.size)
+        assertEquals(
+            listOf(
+                ReaderInlineSpan(5, 9, ReaderSpanStyle.Bold),
+                ReaderInlineSpan(11, 17, ReaderSpanStyle.Italic),
+                ReaderInlineSpan(19, 23, ReaderSpanStyle.Code),
+                ReaderInlineSpan(29, 38, ReaderSpanStyle.Link, "https://docs.example/safe"),
+            ),
+            result.document.blocks[0].spans,
+        )
+        val figure = result.document.blocks[1]
+        assertEquals(ReaderBlockKind.Figure, figure.kind)
+        assertEquals("https://cdn.example/fog.jpg", figure.imageUrl)
+        assertEquals("Morning fog over the valley", figure.imageCaption)
     }
 }
