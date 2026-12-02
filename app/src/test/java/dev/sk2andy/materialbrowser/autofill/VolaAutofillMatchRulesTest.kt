@@ -54,12 +54,15 @@ class VolaAutofillMatchRulesTest {
     }
 
     @Test
-    fun `rejects insecure http and non-https schemes so HTTPS credentials never leak`() {
+    fun `rejects insecure http, missing scheme, and non-https schemes so HTTPS credentials never leak`() {
+        assertNull(AutofillMatchRules.resolveWebTarget("example.com", null))
+        assertNull(AutofillMatchRules.resolveWebTarget("example.com", ""))
         assertNull(AutofillMatchRules.resolveWebTarget("example.com", "http"))
         assertNull(AutofillMatchRules.resolveWebTarget("http://example.com", null))
         assertNull(AutofillMatchRules.resolveWebTarget("example.com", "file"))
         assertNull(AutofillMatchRules.resolveWebTarget("example.com", "javascript"))
         assertNull(AutofillMatchRules.resolveWebTarget("example.com", "about"))
+        assertNotNull(AutofillMatchRules.resolveWebTarget("https://example.com", null))
 
         val httpsTarget = AutofillMatchRules.resolveWebTarget("example.com", "https")!!
         val httpLogin = login("http", "http://example.com", "user@example.com")

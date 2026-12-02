@@ -556,6 +556,8 @@ class PasswordsActivity : FragmentActivity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
 

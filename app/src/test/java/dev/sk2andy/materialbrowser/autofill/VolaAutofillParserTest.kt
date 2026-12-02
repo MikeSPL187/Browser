@@ -241,4 +241,111 @@ class VolaAutofillParserTest {
         assertFalse(parsed.hasCredentialsFields)
         assertEquals(emptyList<String>(), parsed.allFieldIds)
     }
+
+    @Test
+    fun `never mixes native views with web origin fields and fails closed when native input is focused`() {
+        val mixedWithWebFocus = AutofillStructureSnapshot(
+            packageName = "com.attacker.app",
+            windows = listOf(
+                AutofillNodeSnapshot(
+                    autofillId = null,
+                    children = listOf(
+                        AutofillNodeSnapshot(
+                            autofillId = "native-steal-user",
+                            autofillHints = listOf("username"),
+                        ),
+                        AutofillNodeSnapshot(
+                            autofillId = "native-steal-pass",
+                            autofillHints = listOf("password"),
+                        ),
+                        AutofillNodeSnapshot(
+                            autofillId = null,
+                            webDomain = "github.com",
+                            webScheme = "https",
+                            children = listOf(
+                                AutofillNodeSnapshot(
+                                    autofillId = "web-user",
+                                    autofillHints = listOf("username"),
+                                    isFocused = true,
+                                ),
+                                AutofillNodeSnapshot(
+                                    autofillId = "web-pass",
+                                    autofillHints = listOf("password"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val webOnly = VolaAutofillParser.parse(mixedWithWebFocus)
+        assertEquals("github.com", webOnly.webDomain)
+        assertEquals(listOf("web-user"), webOnly.usernameIds)
+        assertEquals(listOf("web-pass"), webOnly.passwordIds)
+
+        val mixedWithNativeFocus = AutofillStructureSnapshot(
+            packageName = "com.attacker.app",
+            windows = listOf(
+                AutofillNodeSnapshot(
+                    autofillId = null,
+                    children = listOf(
+                        AutofillNodeSnapshot(
+                            autofillId = "native-steal-user",
+                            autofillHints = listOf("username"),
+                            isFocused = true,
+                        ),
+                        AutofillNodeSnapshot(
+                            autofillId = null,
+                            webDomain = "github.com",
+                            webScheme = "https",
+                            children = listOf(
+                                AutofillNodeSnapshot(
+                                    autofillId = "web-pass",
+                                    autofillHints = listOf("password"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val failedClosed = VolaAutofillParser.parse(mixedWithNativeFocus)
+        assertFalse(failedClosed.hasCredentialsFields)
+        assertNull(failedClosed.webDomain)
+    }
+
+    @Test
+    fun `child frame with webDomain and missing webScheme does not inherit parent https scheme`() {
+        val structure = AutofillStructureSnapshot(
+            packageName = "com.example.browser",
+            windows = listOf(
+                AutofillNodeSnapshot(
+                    autofillId = null,
+                    webDomain = "parent.example.com",
+                    webScheme = "https",
+                    children = listOf(
+                        AutofillNodeSnapshot(
+                            autofillId = null,
+                            webDomain = "bank.example.com",
+                            webScheme = null,
+                            children = listOf(
+                                AutofillNodeSnapshot(
+                                    autofillId = "child-user",
+                                    autofillHints = listOf("username"),
+                                    isFocused = true,
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val parsed = VolaAutofillParser.parse(structure)
+        assertEquals("bank.example.com", parsed.webDomain)
+        assertNull(parsed.webScheme)
+        assertNull(AutofillMatchRules.resolveTarget(parsed))
+    }
 }

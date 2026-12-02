@@ -117,8 +117,14 @@ class VolaAutofillUnlockActivity : FragmentActivity() {
     ) {
         lifecycleScope.launch {
             val result = withContext(NonCancellable + Dispatchers.IO) {
+                if (AppDataTransferLock.isActive(this@VolaAutofillUnlockActivity)) {
+                    return@withContext null
+                }
                 vault.unlock(wrapper).also { outcome ->
-                    if (outcome == VaultOpenResult.Opened && (isDestroyed || isFinishing)) {
+                    if (
+                        outcome == VaultOpenResult.Opened &&
+                        (isDestroyed || isFinishing || AppDataTransferLock.isActive(this@VolaAutofillUnlockActivity))
+                    ) {
                         vault.lock()
                     }
                 }
@@ -133,6 +139,10 @@ class VolaAutofillUnlockActivity : FragmentActivity() {
                 CredentialVaultSession.touch(vault)
                 deliverUnlockedResponse(vault, parsed, target)
             } else {
+                if (result == VaultOpenResult.Opened) {
+                    withContext(NonCancellable + Dispatchers.IO) { vault.lock() }
+                    CredentialVaultSession.lockNow()
+                }
                 finishCanceled()
             }
         }
@@ -150,7 +160,10 @@ class VolaAutofillUnlockActivity : FragmentActivity() {
             logins = vault.allLogins(),
         )
         if (response == null) {
-            finishCanceled()
+            // Auth succeeded, but no saved logins matched this target: returning RESULT_OK without
+            // EXTRA_AUTHENTICATION_RESULT dismisses the unlock suggestion instead of looping.
+            setResult(RESULT_OK, Intent())
+            finish()
             return
         }
         val reply = Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response)

@@ -223,6 +223,7 @@ internal object VolaAutofillResponseBuilder {
         return if (added > 0) responseBuilder.build() else null
     }
 
+    @Suppress("DEPRECATION")
     private fun buildDataset(
         context: Context,
         form: ParsedAutofillForm<AutofillId>,
@@ -230,12 +231,13 @@ internal object VolaAutofillResponseBuilder {
         login: VaultLogin,
     ): Dataset? {
         val title = login.username.ifBlank { context.getString(R.string.autofill_no_username) }
-        val subtitle = login.origin
-            .removePrefix("https://")
-            .removePrefix("androidapp://")
-            .ifBlank { target.displaySite }
+        val rawOrigin = login.origin.trim()
+        val subtitle = when {
+            rawOrigin.startsWith("https://", ignoreCase = true) -> rawOrigin.substring("https://".length)
+            rawOrigin.startsWith("androidapp://", ignoreCase = true) -> rawOrigin.substring("androidapp://".length)
+            else -> rawOrigin
+        }.ifBlank { target.displaySite }
         val presentation = itemPresentation(context, title, subtitle)
-        @Suppress("DEPRECATION")
         val builder = Dataset.Builder(presentation)
         var hasAnyValue = false
         if (login.username.isNotEmpty()) {

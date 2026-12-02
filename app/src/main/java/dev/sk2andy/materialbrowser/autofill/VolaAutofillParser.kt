@@ -282,19 +282,38 @@ internal object VolaAutofillParser {
             .distinct()
 
         val selected = when {
-            distinctWebOrigins.size <= 1 -> candidates
-            else -> {
-                val focused = candidates.firstOrNull { it.isFocused && it.webDomain != null }
-                val focusedDomain = focused?.webDomain
-                    ?: return ParsedAutofillForm(
+            distinctWebOrigins.isEmpty() -> candidates
+            distinctWebOrigins.size == 1 -> {
+                val anyNativeFocused = candidates.any { it.isFocused && it.webDomain == null }
+                val anyWebFocused = candidates.any { it.isFocused && it.webDomain != null }
+                if (anyNativeFocused && !anyWebFocused) {
+                    return ParsedAutofillForm(
                         usernameIds = emptyList(),
                         passwordIds = emptyList(),
                         webDomain = null,
                         webScheme = null,
                         packageName = packageName,
                     )
-                val targetDomain = focusedDomain.lowercase(Locale.ROOT)
-                val targetScheme = focused.webScheme?.lowercase(Locale.ROOT)
+                }
+                candidates.filter { it.webDomain != null }
+            }
+            else -> {
+                val focusedWebOrigins = candidates
+                    .filter { it.isFocused && it.webDomain != null }
+                    .map { candidate ->
+                        candidate.webDomain!!.lowercase(Locale.ROOT) to candidate.webScheme?.lowercase(Locale.ROOT)
+                    }
+                    .distinct()
+                if (focusedWebOrigins.size != 1) {
+                    return ParsedAutofillForm(
+                        usernameIds = emptyList(),
+                        passwordIds = emptyList(),
+                        webDomain = null,
+                        webScheme = null,
+                        packageName = packageName,
+                    )
+                }
+                val (targetDomain, targetScheme) = focusedWebOrigins.first()
                 candidates.filter { candidate ->
                     candidate.webDomain?.lowercase(Locale.ROOT) == targetDomain &&
                         candidate.webScheme?.lowercase(Locale.ROOT) == targetScheme
@@ -502,15 +521,17 @@ internal object AutofillMatchRules {
         val trimmed = rawDomain.trim()
         if (trimmed.isEmpty() || '*' in trimmed) return null
 
-        // Reject explicit non-HTTPS scheme prefixes embedded in webDomain.
+        // Require explicit HTTPS from either webScheme or an embedded https:// prefix so frames
+        // omitting webScheme (e.g. insecure http:// or cross-frame isolation) fail closed.
         val schemeSeparator = trimmed.indexOf("://")
-        val authority = if (schemeSeparator >= 0) {
-            val embeddedScheme = trimmed.substring(0, schemeSeparator).lowercase(Locale.ROOT)
-            if (embeddedScheme != "https") return null
-            trimmed.substring(schemeSeparator + 3)
+        val embeddedScheme = if (schemeSeparator >= 0) {
+            trimmed.substring(0, schemeSeparator).lowercase(Locale.ROOT)
         } else {
-            trimmed
+            null
         }
+        if (embeddedScheme != null && embeddedScheme != "https") return null
+        if ((scheme ?: embeddedScheme) != "https") return null
+        val authority = if (schemeSeparator >= 0) trimmed.substring(schemeSeparator + 3) else trimmed
 
         // Reject paths, queries, fragments, userinfo, or whitespace.
         if (authority.any { it <= ' ' || it == '/' || it == '?' || it == '#' || it == '@' || it == '\\' }) {
