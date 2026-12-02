@@ -476,6 +476,11 @@ class VolaRemoteSyncThreadTest {
 
         override fun argon2id(phrase: ByteArray, salt: ByteArray): ByteArray =
             hmacSha256(salt, "argon2id".encodeToByteArray() + phrase)
+
+        override fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
+            val prk = hmacSha256(if (salt.isEmpty()) ByteArray(32) else salt, ikm)
+            return hmacSha256(prk, info + byteArrayOf(0x01))
+        }
     }
 
     private companion object {
