@@ -33,6 +33,9 @@ import java.util.concurrent.Executors
 internal object VolaRemoteSync {
     @Volatile
     private var instance: WebDavRemoteSync? = null
+
+    @Volatile
+    private var attachedLibrary: ControllerLibrary? = null
     private var observing = false
 
     /** The sync, created on first use; call on the main thread. */
@@ -45,8 +48,11 @@ internal object VolaRemoteSync {
      * lifecycle. A newer controller (the activity was recreated) replaces the older one.
      */
     fun attach(context: Context, controller: BrowserController) {
-        val port = port(context)
-        port.attach(ControllerLibrary(controller, context.applicationContext))
+        val appContext = context.applicationContext
+        val port = port(appContext)
+        val library = attachedLibrary?.takeIf { it.matches(controller) }
+            ?: ControllerLibrary(controller, appContext).also { attachedLibrary = it }
+        port.attach(library)
         if (observing) return
         observing = true
         ProcessLifecycleOwner.get().lifecycle.addObserver(
@@ -56,6 +62,14 @@ internal object VolaRemoteSync {
                 override fun onStop(owner: LifecycleOwner) = port.onAppLeft()
             },
         )
+    }
+
+    /** Detaches [controller] if it is still the active controller, without clobbering a newer one. */
+    fun detach(controller: BrowserController) {
+        val current = attachedLibrary ?: return
+        if (!current.matches(controller)) return
+        attachedLibrary = null
+        instance?.detach(current)
     }
 
     private fun create(context: Context): WebDavRemoteSync {
@@ -89,10 +103,13 @@ internal object VolaRemoteSync {
         /** The bookmarks the last [local] handed out, to notice an edit made while the sync ran. */
         private var snapshot: List<LocalTransferBookmark>? = null
 
-        override fun currentScope(): String = controllerReference.get()?.activeProfileId.orEmpty()
+        fun matches(controller: BrowserController): Boolean = controllerReference.get() === controller
+
+        override fun currentScope(): String =
+            controllerReference.get()?.takeUnless(BrowserController::isDestroyed)?.activeProfileId.orEmpty()
 
         override fun local(scope: String): WebDavLocalState? {
-            val controller = controllerReference.get() ?: return null
+            val controller = controllerReference.get()?.takeUnless(BrowserController::isDestroyed) ?: return null
             if (scope != controller.activeProfileId) return null
             val bookmarks = LocalTransferLibraryRules.bookmarks(controller.store.loadFavoriteLibrary(scope))
             snapshot = bookmarks
@@ -105,7 +122,7 @@ internal object VolaRemoteSync {
          * the edit as an edit: a bookmark deleted meanwhile becomes a deletion, an added one an addition.
          */
         override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
-            val controller = controllerReference.get() ?: return snapshot.orEmpty()
+            val controller = controllerReference.get()?.takeUnless(BrowserController::isDestroyed) ?: return snapshot.orEmpty()
             val store = controller.store
             val current = store.loadFavoriteLibrary(scope)
             val before = LocalTransferLibraryRules.bookmarks(current)

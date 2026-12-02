@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.actions
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -77,6 +78,9 @@ class ExternalDownloadManager(private val context: Context) {
         allowSessionData: Boolean,
     ): ExternalDownloadLaunchResult {
         val intent = createIntent(request, app, settings, allowSessionData)
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return try {
             context.startActivity(intent)
             ExternalDownloadLaunchResult.Launched(app.label)

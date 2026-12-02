@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.userscript.ToppingCatalog
 import dev.sk2andy.materialbrowser.browser.userscript.ToppingCatalogEntry
 import dev.sk2andy.materialbrowser.browser.userscript.ToppingCatalogParseResult
@@ -13,8 +14,7 @@ import dev.sk2andy.materialbrowser.browser.userscript.ToppingVerificationResult
 import dev.sk2andy.materialbrowser.browser.userscript.ToppingVerifier
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptRejectionReason
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
 internal sealed interface ToppingCatalogRefreshFailure {
     data class Remote(val reason: ToppingRemoteFailure) : ToppingCatalogRefreshFailure
@@ -54,7 +54,7 @@ internal sealed interface ToppingDownloadResult {
 internal class ToppingCatalogRepository internal constructor(
     private val store: ToppingCatalogStore,
     private val remote: ToppingCatalogRemoteSource,
-    private val executor: ExecutorService,
+    private val executor: Executor,
     private val mainHandler: Handler,
     private val clock: () -> Long,
 ) {
@@ -146,7 +146,7 @@ internal class ToppingCatalogRepository internal constructor(
             instance ?: ToppingCatalogRepository(context.applicationContext).also { instance = it }
         }
 
-        private fun newExecutor(): ExecutorService =
-            Executors.newSingleThreadExecutor { task -> Thread(task, "topping-catalog-io") }
+        private fun newExecutor(): Executor =
+            BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
     }
 }

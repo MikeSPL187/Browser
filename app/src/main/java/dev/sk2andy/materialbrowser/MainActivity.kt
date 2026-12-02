@@ -32,9 +32,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -430,10 +432,17 @@ class MainActivity : AppCompatActivity() {
         onboardingStore: GestureOnboardingStore,
     ) {
         val appearanceSettings = browserController.appearanceSettings
-        val privateMode = browserController.selectedTab.isIncognito
+        val privateMode by remember {
+            derivedStateOf { browserController.selectedTab.isIncognito }
+        }
         val appearanceDark = privateMode || appearanceSettings.usesDarkColors(isSystemInDarkTheme())
-        val activeProfile = browserController.localBrowserProfiles
-            .firstOrNull { profile -> profile.id == browserController.activeProfileId }
+        val activeProfile by remember {
+            derivedStateOf {
+                val activeId = browserController.activeProfileId
+                browserController.localBrowserProfiles
+                    .firstOrNull { profile -> profile.id == activeId }
+            }
+        }
         SideEffect {
             applyAppearanceNightMode(appearanceSettings.appearanceMode)
             applyAppearanceSystemBars(appearanceDark)
@@ -444,16 +453,24 @@ class MainActivity : AppCompatActivity() {
             workspaceAccent = activeProfile?.accent ?: WorkspaceAccent.Default,
             privateMode = privateMode,
         ) {
-            val launcherShortcutState = LauncherShortcutRules.state(
-                profiles = browserController.localBrowserProfiles,
-                tabs = browserController.tabs.toList(),
-                activeProfileId = browserController.activeProfileId,
-                profilesEnabled = browserController.profilesEnabled,
-            )
-            val candySearchWidgetState = CandySearchWidgetRules.state(
-                profiles = browserController.localBrowserProfiles,
-                profilesEnabled = browserController.profilesEnabled,
-            )
+            val launcherShortcutState by remember {
+                derivedStateOf {
+                    LauncherShortcutRules.state(
+                        profiles = browserController.localBrowserProfiles,
+                        tabs = browserController.tabs.toList(),
+                        activeProfileId = browserController.activeProfileId,
+                        profilesEnabled = browserController.profilesEnabled,
+                    )
+                }
+            }
+            val candySearchWidgetState by remember {
+                derivedStateOf {
+                    CandySearchWidgetRules.state(
+                        profiles = browserController.localBrowserProfiles,
+                        profilesEnabled = browserController.profilesEnabled,
+                    )
+                }
+            }
             val fullscreenVideoState = browserController.fullscreenVideoState
             val webContentFullscreen = browserController.isSelectedWebContentFullscreen
             val landscapeWebContentVideo =
@@ -821,6 +838,9 @@ class MainActivity : AppCompatActivity() {
                     incomingBrowserNavigationRequestId++
                 }
             }
+        }
+        savedInstanceState?.getString(STATE_SPLIT_COMPANION_TAB_ID)?.let { companionId ->
+            browserController.restoreSplitView(companionId)
         }
     }
 
@@ -1263,6 +1283,9 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         externalLaunchTabId?.let { outState.putString(STATE_EXTERNAL_LAUNCH_TAB_ID, it) }
+        browserController.splitView.companionTabId?.let {
+            outState.putString(STATE_SPLIT_COMPANION_TAB_ID, it)
+        }
         outState.putBoolean(STATE_ONBOARDING_VISIBLE, onboardingVisible)
         outState.putBoolean(STATE_RELEASE_NOTES_VISIBLE, releaseNotesVisible)
         super.onSaveInstanceState(outState)
@@ -1731,6 +1754,7 @@ class MainActivity : AppCompatActivity() {
         const val STATE_EXTERNAL_LINK_PREVIEW_APP_HANDOFF_EXPIRATION =
             "external_link_preview_app_handoff_expiration"
         const val STATE_EXTERNAL_LAUNCH_TAB_ID = "external_launch_tab_id"
+        const val STATE_SPLIT_COMPANION_TAB_ID = "split_view_companion_tab_id"
         const val STATE_ONBOARDING_VISIBLE = "onboarding_visible"
         const val STATE_RELEASE_NOTES_VISIBLE = "release_notes_visible"
         const val MOUSE_NAVIGATION_DUPLICATE_WINDOW_MILLIS = 16L

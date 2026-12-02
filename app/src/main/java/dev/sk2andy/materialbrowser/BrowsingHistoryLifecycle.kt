@@ -8,12 +8,12 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.CandyTrailRepository
 import dev.sk2andy.materialbrowser.data.RecallRepository
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class BrowsingHistoryExitGate {
@@ -119,9 +119,7 @@ internal fun <I, O> ComponentActivity.registerTransientExternalLauncher(
 
 internal object BrowsingHistoryLifecycle {
     private var installed = false
-    private val cleanupExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "history-exit-cleanup")
-    }
+    private val cleanupExecutor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
     private val exitGate = BrowsingHistoryExitGate()
 
     fun beginTransientExternalFlow(): () -> Unit = exitGate.beginTransientExternalFlow()

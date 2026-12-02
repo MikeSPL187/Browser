@@ -1,0 +1,190 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+package dev.sk2andy.materialbrowser.browser
+
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.coroutines.CoroutineContext
+
+class BrowserDispatchersTest {
+    @After
+    fun tearDown() {
+        BrowserDispatchers.resetForTesting()
+    }
+
+    @Test
+    fun `singleLane preserves strict FIFO ordering and never runs concurrently`() {
+        val executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
+        val count = 100
+        val done = CountDownLatch(count)
+        val order = Collections.synchronizedList(mutableListOf<Int>())
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+
+        for (index in 0 until count) {
+            executor.execute {
+                val active = inFlight.incrementAndGet()
+                maxInFlight.updateAndGet { prev -> maxOf(prev, active) }
+                try {
+                    order.add(index)
+                } finally {
+                    inFlight.decrementAndGet()
+                    done.countDown()
+                }
+            }
+        }
+
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals((0 until count).toList(), order)
+        assertEquals(1, maxInFlight.get())
+    }
+
+    @Test
+    fun `limited rejects non-positive parallelism`() {
+        val invalid = runCatching { BrowserDispatchers.limited(0) }
+        assertTrue(invalid.exceptionOrNull() is IllegalArgumentException)
+
+        val negative = runCatching { BrowserDispatchers.limited(-2) }
+        assertTrue(negative.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `asExecutor dispatches onto provided custom dispatcher`() {
+        val threadPool = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "dispatcher-test-io")
+        }
+        try {
+            val customDispatcher = threadPool.asCoroutineDispatcher()
+            val executor = BrowserDispatchers.asExecutor(customDispatcher)
+            val ranOnThread = AtomicInteger(0)
+            val latch = CountDownLatch(1)
+            var observedThreadName: String? = null
+
+            executor.execute {
+                observedThreadName = Thread.currentThread().name
+                ranOnThread.incrementAndGet()
+                latch.countDown()
+            }
+
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals(1, ranOnThread.get())
+            assertEquals("dispatcher-test-io", observedThreadName)
+        } finally {
+            threadPool.shutdownNow()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `scopedExecutor runs while active and cancels pending or future work on scope cancel`() {
+        val gate = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val singleThread = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "scoped-lane")
+        }
+        try {
+            val testIo = singleThread.asCoroutineDispatcher()
+            BrowserDispatchers.setOverridesForTesting(
+                io = testIo,
+                mainImmediate = Dispatchers.Unconfined,
+            )
+            val controllerScope = BrowserDispatchers.newControllerScope()
+            val scoped = BrowserDispatchers.scopedExecutor(controllerScope, BrowserDispatchers.singleLane())
+
+            // Running coroutine awaits cancellation inside controllerScope.
+            controllerScope.launch(testIo) {
+                started.countDown()
+                try {
+                    awaitCancellation()
+                } catch (cancel: CancellationException) {
+                    cancelled.countDown()
+                    throw cancel
+                }
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+
+            // Synchronous task on singleLane runs while scope is active.
+            val activeRan = CountDownLatch(1)
+            scoped.execute { activeRan.countDown() }
+            assertTrue(activeRan.await(5, TimeUnit.SECONDS))
+
+            // Cancel controllerScope: in-flight coroutine cancels and subsequent submissions reject with RejectedExecutionException.
+            controllerScope.cancel()
+            assertFalse(controllerScope.isActive)
+            assertTrue(cancelled.await(5, TimeUnit.SECONDS))
+
+            val afterCancelRuns = AtomicInteger(0)
+            val rejected = runCatching {
+                scoped.execute { afterCancelRuns.incrementAndGet() }
+            }.exceptionOrNull()
+            assertTrue(rejected is RejectedExecutionException)
+            // Drain singleThread to verify the rejected task never executes.
+            val drain = CountDownLatch(1)
+            singleThread.execute { drain.countDown() }
+            assertTrue(drain.await(5, TimeUnit.SECONDS))
+            assertEquals(0, afterCancelRuns.get())
+            gate.countDown()
+        } finally {
+            singleThread.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `setOverridesForTesting and resetForTesting switch and restore dispatchers`() {
+        val customIo = RecordingDispatcher()
+        val customMain = RecordingDispatcher()
+
+        BrowserDispatchers.setOverridesForTesting(
+            io = customIo,
+            mainImmediate = customMain,
+        )
+
+        assertSame(customIo, BrowserDispatchers.io)
+        assertSame(customMain, BrowserDispatchers.mainImmediate)
+
+        val scope = BrowserDispatchers.newControllerScope()
+        scope.launch { }
+        assertTrue(customMain.dispatchedCount > 0)
+        scope.cancel()
+
+        val ioScope = BrowserDispatchers.newIoScope()
+        ioScope.launch { }
+        assertTrue(customIo.dispatchedCount > 0)
+        ioScope.cancel()
+
+        BrowserDispatchers.resetForTesting()
+        assertSame(Dispatchers.IO, BrowserDispatchers.io)
+    }
+
+    private class RecordingDispatcher : CoroutineDispatcher() {
+        var dispatchedCount = 0
+            private set
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchedCount++
+            block.run()
+        }
+    }
+}

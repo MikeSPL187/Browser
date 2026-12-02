@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferCrypto
 import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferFailure
 import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferHandle
@@ -26,6 +27,9 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * [LocalTransferPort] on plain sockets in the phone's Wi-Fi (V26). An offer binds an ephemeral
@@ -49,30 +53,34 @@ internal class AndroidLocalTransferPort(
     /** How long one connection may take to send its request, in all; tests shorten it. */
     private val requestBudgetMillis: Int = REQUEST_BUDGET_MILLIS,
 ) : LocalTransferPort {
+    private val scope = CoroutineScope(
+        SupervisorJob() + BrowserDispatchers.io + BrowserDispatchers.exceptionHandler("AndroidLocalTransferPort"),
+    )
+
     override fun offer(payload: LocalTransferPayload, onState: (LocalTransferOfferState) -> Unit): LocalTransferHandle {
         val cancelled = AtomicBoolean(false)
         val serverRef = AtomicReference<ServerSocket?>(null)
         val deliver = { state: LocalTransferOfferState -> postToMain { if (!cancelled.get()) onState(state) } }
-        Thread({
+        val job = scope.launch {
             val address = localAddress()?.hostAddress?.takeIf(LocalTransferPairingRules::isLocalHost)
             if (address == null) {
                 deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable))
-                return@Thread
+                return@launch
             }
             if (LocalTransferPayloadCodec.encode(payload).encodeToByteArray().size > LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES) {
                 deliver(LocalTransferOfferState.Failed(LocalTransferFailure.TooLarge))
-                return@Thread
+                return@launch
             }
             val server = try {
                 ServerSocket().apply { bind(InetSocketAddress(socketAddress(address), 0), BACKLOG) }
             } catch (_: IOException) {
                 deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable))
-                return@Thread
+                return@launch
             }
             serverRef.set(server)
             if (cancelled.get()) {
                 runCatching { server.close() }
-                return@Thread
+                return@launch
             }
             val expires = nowEpochSeconds() + LocalTransferPairingRules.LIFETIME_SECONDS
             val pairing = LocalTransferPairing(
@@ -86,11 +94,10 @@ internal class AndroidLocalTransferPort(
             val offer = LocalTransferOffer(pairing, payload, crypto)
             runCatching { serve(server, offer, expires, cancelled, deliver) }
                 .onFailure { deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable)) }
-        }, "vola-transfer-offer")
-            .apply { isDaemon = true }
-            .start()
+        }
         return LocalTransferHandle {
             cancelled.set(true)
+            job.cancel()
             runCatching { serverRef.get()?.close() }
         }
     }
@@ -105,7 +112,7 @@ internal class AndroidLocalTransferPort(
         }
         val cancelled = AtomicBoolean(false)
         val socketInUse = AtomicReference<Socket?>(null)
-        Thread({
+        val job = scope.launch {
             val result = runCatching {
                 val socket = try {
                     clientSocket()
@@ -118,9 +125,10 @@ internal class AndroidLocalTransferPort(
                 fetch(socket, pairing)
             }.getOrElse { LocalTransferReceiveResult.Failed(LocalTransferFailure.Corrupt) }
             postToMain { if (!cancelled.get()) onResult(result) }
-        }, "vola-transfer-receive").apply { isDaemon = true }.start()
+        }
         return LocalTransferHandle {
             cancelled.set(true)
+            job.cancel()
             runCatching { socketInUse.get()?.close() }
         }
     }

@@ -354,6 +354,35 @@ class WebDavRemoteSyncTest {
         assertNull(phone.store.memory)
     }
 
+    @Test
+    fun detachClearsOnlyMatchingLibrary() {
+        val phone = Phone("Pixel 8")
+        phone.connect()
+
+        var otherLocalCalls = 0
+        val otherLibrary = object : WebDavSyncLibrary {
+            override fun currentScope() = "profile-1"
+            override fun local(scope: String): WebDavLocalState {
+                otherLocalCalls++
+                return WebDavLocalState("Other", emptyList(), emptyList())
+            }
+            override fun apply(scope: String, changes: WebDavBookmarkChanges) = emptyList<LocalTransferBookmark>()
+        }
+
+        // Detaching a non-attached library keeps the attached one intact.
+        phone.port.detach(otherLibrary)
+        val putsBefore = server.requests.count { it.method == "PUT" }
+        phone.sync()
+        assertTrue(server.requests.count { it.method == "PUT" } > putsBefore)
+        assertEquals(0, otherLocalCalls)
+
+        // Detaching the matching library clears it so subsequent syncNow() calls no-op.
+        phone.port.detach(phone.library)
+        val putsAfterDetach = server.requests.count { it.method == "PUT" }
+        phone.sync()
+        assertEquals(putsAfterDetach, server.requests.count { it.method == "PUT" })
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

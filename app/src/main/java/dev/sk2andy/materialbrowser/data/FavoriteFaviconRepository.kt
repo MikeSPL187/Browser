@@ -2,26 +2,23 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Site icons saved by page url, for favorites and, in a directory of their own, Essentials. */
 internal class FavoriteFaviconRepository private constructor(
     context: Context,
     directoryName: String = FavoriteFaviconStore.DIRECTORY_NAME,
+    private val diskExecutor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+    private val networkExecutor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.limited(NETWORK_PARALLELISM)),
 ) {
     private val store = FavoriteFaviconStore(context.applicationContext, directoryName)
     private val client = FaviconClient()
-    private val diskExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "favorite-favicon-disk")
-    }
-    private val networkThreadIndex = AtomicInteger(0)
-    private val networkExecutor: ExecutorService = Executors.newFixedThreadPool(NETWORK_THREADS) { task ->
-        Thread(task, "favorite-favicon-net-${networkThreadIndex.incrementAndGet()}")
-    }
     private val inFlightFetches = ConcurrentHashMap.newKeySet<String>()
+    private val networkFlushLock = Any()
+    private val activeNetworkTasks = AtomicInteger(0)
 
     fun capture(url: String, bitmap: Bitmap?) {
         val snapshot = bitmap
@@ -43,19 +40,40 @@ internal class FavoriteFaviconRepository private constructor(
         }
         val cacheId = FaviconFetchRules.cacheId(url) ?: return
         if (!inFlightFetches.add(cacheId)) return
-        networkExecutor.execute {
-            val fetched = try {
-                client.fetch(url)
-            } finally {
-                inFlightFetches.remove(cacheId)
-            } ?: return@execute
-            diskExecutor.execute {
+        activeNetworkTasks.incrementAndGet()
+        try {
+            networkExecutor.execute {
                 try {
-                    store.save(url, fetched)
+                    val fetched = try {
+                        client.fetch(url)
+                    } finally {
+                        inFlightFetches.remove(cacheId)
+                    }
+                    if (fetched != null) {
+                        diskExecutor.execute {
+                            try {
+                                store.save(url, fetched)
+                            } finally {
+                                fetched.recycle()
+                            }
+                        }
+                    }
                 } finally {
-                    fetched.recycle()
+                    synchronized(networkFlushLock) {
+                        if (activeNetworkTasks.decrementAndGet() == 0) {
+                            (networkFlushLock as Object).notifyAll()
+                        }
+                    }
                 }
             }
+        } catch (error: Throwable) {
+            inFlightFetches.remove(cacheId)
+            synchronized(networkFlushLock) {
+                if (activeNetworkTasks.decrementAndGet() == 0) {
+                    (networkFlushLock as Object).notifyAll()
+                }
+            }
+            throw error
         }
     }
 
@@ -87,10 +105,20 @@ internal class FavoriteFaviconRepository private constructor(
         diskExecutor.execute { store.prune(snapshot) }
     }
 
-    fun flush(): Boolean = networkExecutor.awaitIdle() && diskExecutor.awaitIdle()
+    fun flush(): Boolean {
+        val networkFlushed = runCatching {
+            synchronized(networkFlushLock) {
+                while (activeNetworkTasks.get() > 0) {
+                    (networkFlushLock as Object).wait()
+                }
+            }
+            true
+        }.getOrDefault(false)
+        return networkFlushed && diskExecutor.awaitIdle()
+    }
 
     companion object {
-        private const val NETWORK_THREADS = 2
+        private const val NETWORK_PARALLELISM = 4
         private const val ESSENTIALS_DIRECTORY_NAME = "essential_favicons"
 
         @Volatile

@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.browser.actions
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -60,6 +62,28 @@ class ExternalDownloadManagerIntentInstrumentedTest {
         assertFalse(intent.hasExtra("extra_cookies"))
         assertFalse(intent.hasExtra("extra_useragent"))
         assertFalse(intent.hasExtra("extra_referer"))
+    }
+
+    @Test
+    fun launchWithNonActivityContextAddsNewTaskFlag() {
+        var launchedIntent: Intent? = null
+        val nonActivityContext = object : ContextWrapper(context.applicationContext) {
+            override fun startActivity(intent: Intent) {
+                launchedIntent = intent
+            }
+        }
+        val appManager = ExternalDownloadManager(nonActivityContext)
+
+        val result = appManager.launch(
+            request = request,
+            app = naviApp(),
+            settings = BrowserDownloadSettings(),
+            allowSessionData = false,
+        )
+
+        assertEquals(ExternalDownloadLaunchResult.Launched("Download Navi"), result)
+        val captured = requireNotNull(launchedIntent)
+        assertTrue((captured.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
     }
 
     @Test

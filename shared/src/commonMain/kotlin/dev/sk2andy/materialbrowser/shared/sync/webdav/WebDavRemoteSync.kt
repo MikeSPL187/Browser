@@ -88,6 +88,13 @@ class WebDavRemoteSync(
         this.library = library
     }
 
+    /** Clears this phone's library when [library] is still the attached one. */
+    fun detach(library: WebDavSyncLibrary) {
+        if (this.library === library) {
+            this.library = null
+        }
+    }
+
     fun onAppOpened() = syncNow()
 
     fun onAppLeft() = syncNow()

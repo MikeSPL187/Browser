@@ -2,28 +2,18 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 
-class FaviconRepository private constructor(context: Context) {
+class FaviconRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+    private val fetchExecutor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.limited(FETCH_PARALLELISM)),
+) {
     private val store = FaviconStore(context.applicationContext)
     private val client = FaviconClient()
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "tab-favicon-io")
-    }
-    private val fetchExecutor: ExecutorService = ThreadPoolExecutor(
-        2,
-        2,
-        0L,
-        TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(8),
-        { task -> Thread(task, "tab-favicon-fetch") },
-        ThreadPoolExecutor.AbortPolicy(),
-    )
+    private val pendingFetches = AtomicInteger(0)
 
     fun restore(validTabIds: Set<String>, onLoaded: (String, Bitmap) -> Unit) {
         executor.execute {
@@ -54,11 +44,25 @@ class FaviconRepository private constructor(context: Context) {
         pageUrl: String,
         shouldFetch: () -> Boolean,
         onLoaded: (Bitmap?) -> Unit,
-    ): Boolean = try {
-        fetchExecutor.execute { onLoaded(if (shouldFetch()) client.fetch(pageUrl) else null) }
-        true
-    } catch (_: RejectedExecutionException) {
-        false
+    ): Boolean {
+        while (true) {
+            val current = pendingFetches.get()
+            if (current >= MAX_PENDING_FETCHES) return false
+            if (pendingFetches.compareAndSet(current, current + 1)) break
+        }
+        return try {
+            fetchExecutor.execute {
+                try {
+                    onLoaded(if (shouldFetch()) client.fetch(pageUrl) else null)
+                } finally {
+                    pendingFetches.decrementAndGet()
+                }
+            }
+            true
+        } catch (error: Throwable) {
+            pendingFetches.decrementAndGet()
+            false
+        }
     }
 
     fun delete(tabId: String) {
@@ -72,6 +76,9 @@ class FaviconRepository private constructor(context: Context) {
     fun flush(): Boolean = executor.awaitIdle()
 
     companion object {
+        private const val FETCH_PARALLELISM = 2
+        private const val MAX_PENDING_FETCHES = 10
+
         @Volatile
         private var instance: FaviconRepository? = null
 

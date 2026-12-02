@@ -5,14 +5,13 @@ import androidx.annotation.UiThread
 import dev.sk2andy.materialbrowser.AppDataTransferContract
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.gecko.GeckoRuntimeOwner
 import dev.sk2andy.materialbrowser.data.AppDataArchiveRestore
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoResult
@@ -24,7 +23,7 @@ import dev.sk2andy.materialbrowser.browser.engine.EngineWebPush
 
 /** Owns Gecko's process-wide Web Push delegate and FOSS delivery transport. */
 internal object GeckoWebPushCoordinator : EngineWebPush {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = BrowserDispatchers.newIoScope(BrowserDispatchers.exceptionHandler("GeckoWebPush"))
     private val lock = Any()
     private val workerStartingRuntime = AtomicBoolean(false)
 

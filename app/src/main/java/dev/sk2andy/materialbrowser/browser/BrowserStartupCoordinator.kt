@@ -8,7 +8,6 @@ import dev.sk2andy.materialbrowser.data.BrowserAppearanceMode
 import dev.sk2andy.materialbrowser.data.HistoryEntry
 import dev.sk2andy.materialbrowser.data.SnoozedTab
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 
 internal interface StartupSectionTracer {
     fun <T> section(name: String, block: () -> T): T
@@ -308,8 +307,7 @@ internal class BrowserStartupCoordinator(
     }
 
     companion object {
-        fun defaultBackgroundExecutor(): Executor = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "browser-startup-io")
-        }
+        fun defaultBackgroundExecutor(): Executor =
+            BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
     }
 }
