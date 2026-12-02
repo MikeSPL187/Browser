@@ -86,6 +86,15 @@ class PopupListFilterTest {
             PopupFilterDecision.Block,
             withSites.decidePopup("https://landing.example/offer", "https://sextgem.com/video"),
         )
+        // Strict mode disables financial_sites.txt exemptions for both popups and popunders.
+        assertEquals(
+            PopupFilterDecision.Block,
+            withSites.decidePopup("https://3ds.cardinalcommerce.com/acs", "https://sextgem.com/video", strictBlocking = true),
+        )
+        assertEquals(
+            PopupFilterDecision.Block,
+            withSites.decidePopunder("https://www.paypal.com/checkout", "https://cambro.tv/watch", strictBlocking = true),
+        )
     }
 
     @Test

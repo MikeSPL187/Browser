@@ -33,6 +33,8 @@ internal class DownloadRouter(
 
         fun isIncognito(tabId: String): Boolean
 
+        fun isDangerousDownloadUrl(url: String): Boolean = false
+
         /** Asks once for the notification that shows download progress. */
         fun requestNotificationPermission()
 
@@ -40,7 +42,7 @@ internal class DownloadRouter(
     }
 
     val choices = DownloadChoiceQueue()
-    val safety = DownloadSafetyGate()
+    val safety = DownloadSafetyGate(host::isDangerousDownloadUrl)
 
     /** The download managers installed, for the settings page. */
     val managers = mutableStateListOf<ExternalDownloadManagerApp>()

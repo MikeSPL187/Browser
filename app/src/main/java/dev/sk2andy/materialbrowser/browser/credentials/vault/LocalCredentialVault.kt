@@ -188,20 +188,31 @@ internal class LocalCredentialVault(
      * with the phrase, the device gets a fresh key; after showing a new phrase, the old one stops
      * working. Needs the vault open, and [way] may first need the user (device key).
      */
+    @JvmOverloads
     @Synchronized
-    fun replaceSlot(way: VaultKeyWrapper): VaultOpenResult {
+    fun replaceSlot(
+        way: VaultKeyWrapper,
+        removeSlotTypes: Set<Int> = emptySet(),
+    ): VaultOpenResult {
         val current = open ?: return VaultOpenResult.Refused
         val payload = when (val wrapped = way.wrap(current.key)) {
             is VaultKeyOutcome.Done -> wrapped.value
             VaultKeyOutcome.NeedsAuthentication -> return VaultOpenResult.NeedsAuthentication
             VaultKeyOutcome.Refused -> return VaultOpenResult.Failed
         }
-        val newSlots = current.slots.filterNot { it.type == way.slotType } + VaultSlot(way.slotType, payload)
+        val newSlots = current.slots.filterNot {
+            it.type == way.slotType || it.type in removeSlotTypes
+        } + VaultSlot(way.slotType, payload)
         if (!persist(current.key, newSlots, current.logins)) return VaultOpenResult.Failed
         open = Open(current.key, newSlots, current.logins)
         generation++
         return VaultOpenResult.Opened
     }
+
+    /** Returns a copy of the stored slot payload for [slotType], or null when absent or unreadable. */
+    @Synchronized
+    fun slotPayload(slotType: Int): ByteArray? =
+        storage.read()?.let(VaultEnvelope::decode)?.slots?.firstOrNull { it.type == slotType }?.payload?.copyOf()
 
     /** Which ways in the vault file offers, or empty when there is none or it cannot be read. */
     @Synchronized

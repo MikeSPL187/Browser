@@ -34,11 +34,14 @@ import org.mozilla.geckoview.WebResponse
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadMetadataDecision
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadRetryRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamEntry
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferMetadata
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferStart
+import dev.sk2andy.materialbrowser.browser.engine.MediaStoreDownloadStreamSink
+import dev.sk2andy.materialbrowser.browser.engine.ResumableGeckoDownloadStreamEntry
 
 @RunWith(AndroidJUnit4::class)
 class GeckoDownloadTransferInstrumentedTest {
@@ -385,64 +388,697 @@ class GeckoDownloadTransferInstrumentedTest {
     }
 
     @Test
-    fun pausesOriginalResponseBeforeCopyThenResumesWithoutRefetch() {
-        val bodyRead = CountDownLatch(1)
+    fun pausesWithSocketCloseThenResumesWithRangeAndIfRange206() {
+        val body = ByteArray(48 * 1024) { index -> (index % 251).toByte() }
+        val firstChunkSize = 16 * 1024
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, release ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-range-206.bin\"\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "ETag: \"etag-206-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, 0, firstChunkSize)
+                    output.flush()
+                    release.await(20, TimeUnit.SECONDS)
+                },
+                { request, output, _ ->
+                    val offset = request.headers["range"]
+                        ?.removePrefix("bytes=")
+                        ?.removeSuffix("-")
+                        ?.toIntOrNull()
+                        ?: error("Missing Range header: ${request.headers}")
+                    val remaining = body.size - offset
+                    output.write(
+                        (
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Range: bytes $offset-${body.size - 1}/${body.size}\r\n" +
+                                "Content-Length: $remaining\r\n" +
+                                "ETag: \"etag-206-v1\"\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, offset, remaining)
+                    output.flush()
+                },
+            ),
+        )
+        val manager = createManager()
+        val firstChunkWritten = CountDownLatch(1)
         val completed = CountDownLatch(1)
-        val started = AtomicReference<GeckoDownloadTransferStart>()
-        val savedBytes = ByteArrayOutputStream()
-        val body = object : ByteArrayInputStream("paused-body".encodeToByteArray()) {
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                bodyRead.countDown()
-                return super.read(buffer, offset, length)
+        val failure = AtomicReference<GeckoDownloadFailure?>()
+        val transferId = AtomicReference<Int>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("test-profile", isPrivate = false, sessionKey = this),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/range-206")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                        retryable = true,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            transferId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onProgress(bytesReceived: Long, totalBytes: Long) {
+                            if (bytesReceived > 0L) firstChunkWritten.countDown()
+                        }
+
+                        override fun onComplete(bytesReceived: Long) {
+                            completed.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failure.set(reason)
+                            completed.countDown()
+                        }
+                    },
+                )
             }
+            assertTrue("initial chunk did not write", firstChunkWritten.await(20, TimeUnit.SECONDS))
+            val entryId = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(transferId.get())).id
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue(
+                "transfer did not pause",
+                waitFor { DownloadRuntimeRegistry.entryForTransfer(transferId.get())?.status == DownloadStatus.Paused },
+            )
+            server.releaseFirst()
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue("resumed 206 transfer did not complete", completed.await(20, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertArrayEquals(body, storedDownload("candy-range-206.bin"))
+            assertEquals(2, server.requests.size)
+            assertEquals("\"etag-206-v1\"", server.requests[1].headers["if-range"])
+            assertTrue(server.requests[1].headers["range"]?.startsWith("bytes=") == true)
+        } finally {
+            transferId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+            server.close()
         }
-        val entry = object : GeckoDownloadStreamEntry {
-            override val uri = android.net.Uri.parse("content://media/external/downloads/45")
-            override val output = savedBytes
-            override fun commit() = Unit
-            override fun abort() = Unit
-            override fun close() = Unit
+    }
+
+    @Test
+    fun resumesWith200OkFallbackOverwritesTruncatedFile() {
+        val initialBody = ByteArray(24 * 1024) { index -> (index % 251).toByte() }
+        val replacementBody = "fresh-200-ok-replacement-payload".encodeToByteArray()
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, release ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-range-200-fallback.bin\"\r\n" +
+                                "Content-Length: ${initialBody.size}\r\n" +
+                                "ETag: \"fallback-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(initialBody, 0, 16 * 1024)
+                    output.flush()
+                    release.await(20, TimeUnit.SECONDS)
+                },
+                { _, output, _ ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-range-200-fallback.bin\"\r\n" +
+                                "Content-Length: ${replacementBody.size}\r\n" +
+                                "ETag: \"fallback-v2\"\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(replacementBody)
+                    output.flush()
+                },
+            ),
+        )
+        val manager = createManager()
+        val firstChunkWritten = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<GeckoDownloadFailure?>()
+        val transferId = AtomicReference<Int>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("test-profile", isPrivate = false, sessionKey = this),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/range-200")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            transferId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onProgress(bytesReceived: Long, totalBytes: Long) {
+                            if (bytesReceived > 0L) firstChunkWritten.countDown()
+                        }
+
+                        override fun onComplete(bytesReceived: Long) {
+                            completed.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failure.set(reason)
+                            completed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("initial chunk did not write", firstChunkWritten.await(20, TimeUnit.SECONDS))
+            val entryId = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(transferId.get())).id
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue(
+                "transfer did not pause",
+                waitFor { DownloadRuntimeRegistry.entryForTransfer(transferId.get())?.status == DownloadStatus.Paused },
+            )
+            server.releaseFirst()
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue("200 fallback transfer did not complete", completed.await(20, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertArrayEquals(replacementBody, storedDownload("candy-range-200-fallback.bin"))
+        } finally {
+            transferId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun resumesWith416CompleteAlreadyCommitsPartialFile() {
+        val body = ByteArray(4096) { index -> ((index * 7) % 251).toByte() }
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, release ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-range-416-complete.bin\"\r\n" +
+                                "ETag: \"complete-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body)
+                    output.flush()
+                    release.await(20, TimeUnit.SECONDS)
+                },
+                { request, output, _ ->
+                    val offset = request.headers["range"]
+                        ?.removePrefix("bytes=")
+                        ?.removeSuffix("-")
+                        ?.toLongOrNull()
+                        ?: error("Missing Range header: ${request.headers}")
+                    output.write(
+                        (
+                            "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Range: bytes */$offset\r\n" +
+                                "Content-Length: 0\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.flush()
+                },
+            ),
+        )
+        val manager = createManager()
+        val wroteBytes = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val completedBytes = AtomicReference<Long>()
+        val failure = AtomicReference<GeckoDownloadFailure?>()
+        val transferId = AtomicReference<Int>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("test-profile", isPrivate = false, sessionKey = this),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/range-416")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            transferId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onProgress(bytesReceived: Long, totalBytes: Long) {
+                            if (bytesReceived > 0L) wroteBytes.countDown()
+                        }
+
+                        override fun onComplete(bytesReceived: Long) {
+                            completedBytes.set(bytesReceived)
+                            completed.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failure.set(reason)
+                            completed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("initial bytes did not write", wroteBytes.await(20, TimeUnit.SECONDS))
+            Thread.sleep(350)
+            val entryId = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(transferId.get())).id
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue(
+                "transfer did not pause",
+                waitFor { DownloadRuntimeRegistry.entryForTransfer(transferId.get())?.status == DownloadStatus.Paused },
+            )
+            server.releaseFirst()
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue("416 commit did not complete", completed.await(20, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            val expectedCount = requireNotNull(completedBytes.get()).toInt()
+            assertTrue(expectedCount > 0)
+            assertArrayEquals(
+                body.copyOfRange(0, expectedCount),
+                storedDownload("candy-range-416-complete.bin"),
+            )
+        } finally {
+            transferId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun recoverableDisconnectRetainsPartialAndRetriesWithRange() {
+        val body = ByteArray(32 * 1024) { index -> (index % 251).toByte() }
+        val firstChunkSize = 8 * 1024
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, _ ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-disconnect-retry.bin\"\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "ETag: \"disconnect-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, 0, firstChunkSize)
+                    output.flush()
+                    // Close early without sending remaining bytes to trigger premature EOF retention.
+                },
+                { request, output, _ ->
+                    val offset = request.headers["range"]
+                        ?.removePrefix("bytes=")
+                        ?.removeSuffix("-")
+                        ?.toIntOrNull()
+                        ?: error("Missing Range header: ${request.headers}")
+                    val remaining = body.size - offset
+                    output.write(
+                        (
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Range: bytes $offset-${body.size - 1}/${body.size}\r\n" +
+                                "Content-Length: $remaining\r\n" +
+                                "ETag: \"disconnect-v1\"\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, offset, remaining)
+                    output.flush()
+                },
+            ),
+        )
+        val manager = createManager()
+        val failed = CountDownLatch(1)
+        val failure = AtomicReference<GeckoDownloadFailure?>()
+        val firstId = AtomicReference<Int>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("test-profile", isPrivate = false, sessionKey = this),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/disconnect-retry")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                        retryable = true,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            firstId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failure.set(reason)
+                            failed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("disconnect failure missing", failed.await(20, TimeUnit.SECONDS))
+            assertEquals(GeckoDownloadFailure.Network, failure.get())
+            val failedRow = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(firstId.get()))
+            assertEquals(DownloadStatus.Failed, failedRow.status)
+            assertEquals(DownloadRetry.Available, failedRow.retry)
+
+            assertTrue(DownloadRuntimeRegistry.retry(failedRow.id))
+            assertTrue(
+                "resumed retry did not save full file",
+                waitFor { storedDownload("candy-disconnect-retry.bin")?.contentEquals(body) == true },
+            )
+            assertTrue("old row stayed", waitFor { DownloadRuntimeRegistry.entryForTransfer(firstId.get()) == null })
+            assertEquals(2, server.requests.size)
+            assertEquals("bytes=$firstChunkSize-", server.requests[1].headers["range"])
+            assertEquals("\"disconnect-v1\"", server.requests[1].headers["if-range"])
+        } finally {
+            firstId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun cancelOwnerRetainsNonPrivateAndCancelsPrivateTransfers() {
+        val manager = createManager()
+        val publicOwnerKey = Any()
+        val privateOwnerKey = Any()
+        val publicRelease = CountDownLatch(1)
+        val privateRelease = CountDownLatch(1)
+        val publicStarted = CountDownLatch(1)
+        val privateStarted = CountDownLatch(1)
+        val publicCompleted = CountDownLatch(1)
+        val privateFailed = CountDownLatch(1)
+        val publicId = AtomicReference<Int>()
+        val privateId = AtomicReference<Int>()
+        val publicFailure = AtomicReference<GeckoDownloadFailure?>()
+        val privateFailure = AtomicReference<GeckoDownloadFailure?>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.startResponse(
+                    owner = GeckoDownloadOwner("default", isPrivate = false, sessionKey = publicOwnerKey),
+                    response = WebResponse.Builder("https://example.com/public-owner.bin")
+                        .statusCode(200)
+                        .header("Content-Type", "application/octet-stream")
+                        .header("Content-Disposition", "attachment; filename=\"candy-owner-public.bin\"")
+                        .body(BlockingInputStream(publicRelease))
+                        .build(),
+                    referrer = "https://example.com/public",
+                    listener = object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            publicId.set(start.id)
+                            savedNames += start.fileName
+                            publicStarted.countDown()
+                        }
+
+                        override fun onComplete(bytesReceived: Long) {
+                            publicCompleted.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            publicFailure.set(reason)
+                            publicCompleted.countDown()
+                        }
+                    },
+                )
+                manager.startResponse(
+                    owner = GeckoDownloadOwner("default", isPrivate = true, sessionKey = privateOwnerKey),
+                    response = WebResponse.Builder("https://example.com/private-owner.bin")
+                        .statusCode(200)
+                        .header("Content-Type", "application/octet-stream")
+                        .header("Content-Disposition", "attachment; filename=\"candy-owner-private.bin\"")
+                        .body(BlockingInputStream(privateRelease))
+                        .build(),
+                    referrer = "https://example.com/private",
+                    listener = object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            privateId.set(start.id)
+                            savedNames += start.fileName
+                            privateStarted.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            privateFailure.set(reason)
+                            privateFailed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("public transfer did not start", publicStarted.await(10, TimeUnit.SECONDS))
+            assertTrue("private transfer did not start", privateStarted.await(10, TimeUnit.SECONDS))
+
+            manager.cancelOwner(publicOwnerKey)
+            assertEquals(
+                DownloadStatus.Running,
+                DownloadRuntimeRegistry.entryForTransfer(publicId.get())?.status,
+            )
+
+            manager.cancelOwner(privateOwnerKey)
+            privateRelease.countDown()
+            assertTrue("private transfer was not cancelled", privateFailed.await(10, TimeUnit.SECONDS))
+            assertEquals(GeckoDownloadFailure.Cancelled, privateFailure.get())
+            assertNull(storedDownload("candy-owner-private.bin"))
+            val privateEntry = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(privateId.get()))
+            assertEquals(GeckoDownloadRetryRules.privateClosed, privateEntry.retry)
+            assertFalse(DownloadRuntimeRegistry.retry(privateEntry.id))
+
+            publicRelease.countDown()
+            assertTrue("public transfer did not complete", publicCompleted.await(10, TimeUnit.SECONDS))
+            assertNull(publicFailure.get())
+            assertNotNull(storedDownload("candy-owner-public.bin"))
+        } finally {
+            publicRelease.countDown()
+            privateRelease.countDown()
+            publicId.get()?.let(DownloadRuntimeRegistry::completed)
+            privateId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+        }
+    }
+
+    @Test
+    fun cancelOwnerDuringPendingPrivateRetryTransitionsRowToFailedAndAbortsPartial() {
+        val body = ByteArray(32 * 1024) { index -> (index % 251).toByte() }
+        val firstChunkSize = 8 * 1024
+        val secondFetchPending = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, _ ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Disposition: attachment; filename=\"candy-private-pending-retry.bin\"\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "ETag: \"priv-pending-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, 0, firstChunkSize)
+                    output.flush()
+                },
+                { _, _, _ ->
+                    secondFetchPending.countDown()
+                    releaseSecond.await(20, TimeUnit.SECONDS)
+                },
+            ),
+        )
+        val entryAborted = AtomicBoolean(false)
+        val mediaSink = MediaStoreDownloadStreamSink(context)
+        val spyingSink = object : GeckoDownloadStreamSink {
+            override fun open(fileName: String, mimeType: String): GeckoDownloadStreamEntry {
+                val delegate = mediaSink.open(fileName, mimeType) as ResumableGeckoDownloadStreamEntry
+                return object : ResumableGeckoDownloadStreamEntry {
+                    override val uri = delegate.uri
+                    override val output get() = delegate.output
+                    override fun pauseStream() = delegate.pauseStream()
+                    override fun reopenForAppend() = delegate.reopenForAppend()
+                    override fun reopenForOverwrite() = delegate.reopenForOverwrite()
+                    override fun commit() = delegate.commit()
+                    override fun abort() {
+                        entryAborted.set(true)
+                        delegate.abort()
+                    }
+                    override fun close() = abort()
+                }
+            }
         }
         val managerRef = AtomicReference<GeckoDownloadTransferManager>()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            val manager = GeckoDownloadTransferManager(
-                context = context,
-                executor = testExecutor(),
-                sink = object : GeckoDownloadStreamSink {
-                    override fun open(fileName: String, mimeType: String): GeckoDownloadStreamEntry = entry
-                },
-            )
-            managerRef.set(manager)
-            manager.startResponse(
-                owner = GeckoDownloadOwner("test-profile", isPrivate = true, sessionKey = this),
-                response = WebResponse.Builder("https://example.com/paused.bin")
-                    .statusCode(200)
-                    .header("Content-Type", "application/octet-stream")
-                    .body(body)
-                    .build(),
-                referrer = null,
-                listener = object : GeckoDownloadTransferListener {
-                    override fun onStarted(start: GeckoDownloadTransferStart) {
-                        started.set(start)
-                        assertTrue(DownloadRuntimeRegistry.togglePause(-46L))
-                    }
-
-                    override fun onComplete(bytesReceived: Long) {
-                        completed.countDown()
-                    }
-                },
-            )
+            managerRef.set(GeckoDownloadTransferManager(context, testExecutor(), sink = spyingSink))
         }
-        val manager = requireNotNull(managerRef.get())
+        val manager = checkNotNull(managerRef.get())
+        val privateOwnerKey = Any()
+        val failed = CountDownLatch(1)
+        val firstId = AtomicReference<Int>()
         try {
-            assertNotNull(started.get())
-            assertEquals(DownloadStatus.Paused, DownloadRuntimeRegistry.snapshot().single { it.id == -46L }.status)
-            assertFalse("paused response was read", bodyRead.await(100, TimeUnit.MILLISECONDS))
-            assertTrue(DownloadRuntimeRegistry.togglePause(-46L))
-            assertTrue("resumed transfer did not complete", completed.await(10, TimeUnit.SECONDS))
-            assertArrayEquals("paused-body".encodeToByteArray(), savedBytes.toByteArray())
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("default", isPrivate = true, sessionKey = privateOwnerKey),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/private-pending-retry")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                        retryable = true,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            firstId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("initial disconnect did not fail", failed.await(20, TimeUnit.SECONDS))
+            val failedRow = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(firstId.get()))
+            assertEquals(DownloadStatus.Failed, failedRow.status)
+            assertEquals(DownloadRetry.Available, failedRow.retry)
+
+            assertTrue(DownloadRuntimeRegistry.retry(failedRow.id))
+            assertTrue("retry fetch did not reach server", secondFetchPending.await(10, TimeUnit.SECONDS))
+            assertEquals(
+                DownloadStatus.Pending,
+                DownloadRuntimeRegistry.entryForTransfer(firstId.get())?.status,
+            )
+
+            manager.cancelOwner(privateOwnerKey)
+
+            assertTrue("partial entry was not aborted", waitFor { entryAborted.get() })
+            val afterCancel = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(firstId.get()))
+            assertEquals(DownloadStatus.Failed, afterCancel.status)
+            assertEquals(GeckoDownloadRetryRules.privateClosed, afterCancel.retry)
+            assertEquals(0, DownloadRuntimeRegistry.activeRunningTransferCount())
+            assertNull(storedDownload("candy-private-pending-retry.bin"))
         } finally {
+            releaseSecond.countDown()
+            firstId.get()?.let(DownloadRuntimeRegistry::completed)
             manager.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun resumes206CleanlyWhenContentTypeOmittedOnExtensionlessUrl() {
+        val body = ByteArray(48 * 1024) { index -> (index % 251).toByte() }
+        val firstChunkSize = 16 * 1024
+        val server = SequentialFixtureServer(
+            listOf(
+                { _, output, release ->
+                    output.write(
+                        (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/pdf\r\n" +
+                                "Content-Disposition: attachment; filename=\"extensionless-report.pdf\"\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "ETag: \"extless-v1\"\r\n" +
+                                "Accept-Ranges: bytes\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, 0, firstChunkSize)
+                    output.flush()
+                    release.await(20, TimeUnit.SECONDS)
+                },
+                { request, output, _ ->
+                    val offset = request.headers["range"]
+                        ?.removePrefix("bytes=")
+                        ?.removeSuffix("-")
+                        ?.toIntOrNull()
+                        ?: error("Missing Range header: ${request.headers}")
+                    val remaining = body.size - offset
+                    // Deliberately omit Content-Type and Content-Disposition on 206 extensionless response.
+                    output.write(
+                        (
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Range: bytes $offset-${body.size - 1}/${body.size}\r\n" +
+                                "Content-Length: $remaining\r\n" +
+                                "ETag: \"extless-v1\"\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).encodeToByteArray(),
+                    )
+                    output.write(body, offset, remaining)
+                    output.flush()
+                },
+            ),
+        )
+        val manager = createManager()
+        val firstChunkWritten = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<GeckoDownloadFailure?>()
+        val transferId = AtomicReference<Int>()
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                manager.start(
+                    GeckoDownloadTransferRequest(
+                        owner = GeckoDownloadOwner("test-profile", isPrivate = false, sessionKey = this),
+                        request = WebRequest.Builder("http://127.0.0.1:${server.port}/download")
+                            .method("GET")
+                            .build(),
+                        fetchFlags = GeckoWebExecutor.FETCH_FLAGS_NONE,
+                    ),
+                    object : GeckoDownloadTransferListener {
+                        override fun onStarted(start: GeckoDownloadTransferStart) {
+                            transferId.set(start.id)
+                            savedNames += start.fileName
+                        }
+
+                        override fun onProgress(bytesReceived: Long, totalBytes: Long) {
+                            if (bytesReceived > 0L) firstChunkWritten.countDown()
+                        }
+
+                        override fun onComplete(bytesReceived: Long) {
+                            completed.countDown()
+                        }
+
+                        override fun onFailed(reason: GeckoDownloadFailure) {
+                            failure.set(reason)
+                            completed.countDown()
+                        }
+                    },
+                )
+            }
+            assertTrue("initial chunk did not write", firstChunkWritten.await(20, TimeUnit.SECONDS))
+            val entryId = checkNotNull(DownloadRuntimeRegistry.entryForTransfer(transferId.get())).id
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue(
+                "transfer did not pause",
+                waitFor { DownloadRuntimeRegistry.entryForTransfer(transferId.get())?.status == DownloadStatus.Paused },
+            )
+            server.releaseFirst()
+            assertTrue(DownloadRuntimeRegistry.togglePause(entryId))
+            assertTrue("extensionless 206 resume did not complete", completed.await(20, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertArrayEquals(body, storedDownload("extensionless-report.pdf"))
+        } finally {
+            transferId.get()?.let(DownloadRuntimeRegistry::completed)
+            manager.close()
+            server.close()
         }
     }
 
@@ -789,10 +1425,16 @@ class GeckoDownloadTransferInstrumentedTest {
 
     private class FixtureRequest(val requestLine: String, val headers: Map<String, String>)
 
-    /** Answers one connection after another with [responders]; each gets the output and a release latch. */
+    /** Answers one connection after another with [responders]; each gets the request, output, and release latch. */
     private class SequentialFixtureServer(
-        vararg responders: (java.io.OutputStream, CountDownLatch) -> Unit,
+        responders: List<(FixtureRequest, java.io.OutputStream, CountDownLatch) -> Unit>,
     ) : AutoCloseable {
+        constructor(vararg responders: (java.io.OutputStream, CountDownLatch) -> Unit) : this(
+            responders.map { responder ->
+                { _, output, release -> responder(output, release) }
+            },
+        )
+
         private val socket = ServerSocket(0)
         private val firstRelease = CountDownLatch(1)
         val port: Int = socket.localPort
@@ -815,8 +1457,9 @@ class GeckoDownloadTransferInstrumentedTest {
                                         line.substring(separator + 1).trim()
                                 }
                             }
-                            requests += FixtureRequest(requestLine, headers)
-                            respond(client.getOutputStream(), firstRelease)
+                            val request = FixtureRequest(requestLine, headers)
+                            requests += request
+                            respond(request, client.getOutputStream(), firstRelease)
                         }
                     }
                 }

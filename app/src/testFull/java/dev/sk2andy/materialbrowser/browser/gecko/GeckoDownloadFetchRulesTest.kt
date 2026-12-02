@@ -49,4 +49,30 @@ class GeckoDownloadFetchRulesTest {
             GeckoDownloadFetchRules.flags(GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS, owner),
         )
     }
+
+    @Test
+    fun `a default profile tab with blank contextId keeps shared cookies`() {
+        val owner = GeckoDownloadOwner("default", isPrivate = false, sessionKey = Any(), contextId = "   ")
+
+        assertEquals(
+            GeckoWebExecutor.FETCH_FLAGS_NONE,
+            GeckoDownloadFetchRules.flags(GeckoWebExecutor.FETCH_FLAGS_NONE, owner),
+        )
+    }
+
+    @Test
+    fun `a private tab without contextId still fetches privately and anonymously`() {
+        val owner = GeckoDownloadOwner("default", isPrivate = true, sessionKey = Any(), contextId = null)
+
+        assertEquals(
+            GeckoWebExecutor.FETCH_FLAGS_PRIVATE or GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS,
+            GeckoDownloadFetchRules.flags(GeckoWebExecutor.FETCH_FLAGS_NONE, owner),
+        )
+        assertEquals(
+            GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS or
+                GeckoWebExecutor.FETCH_FLAGS_PRIVATE or
+                GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS,
+            GeckoDownloadFetchRules.flags(GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS, owner),
+        )
+    }
 }

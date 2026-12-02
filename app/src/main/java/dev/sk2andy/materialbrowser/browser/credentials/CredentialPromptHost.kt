@@ -213,6 +213,13 @@ internal object CredentialPromptRules {
     fun canonicalHttpsOrigin(value: String?): String? =
         credentialOrigin(value, allowHttp = false)?.removeSuffix(":443")
 
+    /**
+     * System Credential Manager fallback (when Vola's own vault is not set up) must never accept
+     * plain HTTP origins even when legacy selection callers pass `allowHttp = true`.
+     */
+    fun allowsSystemCredentialManagerOrigin(origin: String?): Boolean =
+        canonicalHttpsOrigin(origin) != null
+
     fun displayLabel(value: String?): String? = boundedText(value, MAX_LABEL_LENGTH)
 
     fun providerDomain(value: String?): String? = canonicalDomain(value)

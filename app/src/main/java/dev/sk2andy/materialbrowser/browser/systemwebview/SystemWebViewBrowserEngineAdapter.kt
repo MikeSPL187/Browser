@@ -1149,22 +1149,35 @@ private class SystemWebViewBrowserEngineSession(
             } else {
                 null
             }
+            var blockedSource: String? = null
             val blocked = when (candyDecision?.action) {
                 CandyDecisionAction.Allow -> false
-                CandyDecisionAction.Block -> true
-                null -> ConsentRequestRules.shouldBlock(
-                    isForMainFrame = false,
-                    cookieBannerRemovalEnabled = policy.hideCookieConsent &&
-                        !policy.cookieBannerRemovalDisabled,
-                    sitePaused = sitePaused,
-                    requestHost = request.url.host,
-                ) || contentBlocker.shouldBlock(
-                    requestUrl = url,
-                    pageUrl = currentPageUrl,
-                    sitePaused = sitePaused,
-                    blockerEnabled = policy.blockAdsAndTrackers,
-                    strictBlocking = policy.strictBlocking,
-                )
+                CandyDecisionAction.Block -> {
+                    blockedSource = dev.sk2andy.materialbrowser.blocking.BlockingRequestSource.USER_RULE
+                    true
+                }
+                null -> if (
+                    ConsentRequestRules.shouldBlock(
+                        isForMainFrame = false,
+                        cookieBannerRemovalEnabled = policy.hideCookieConsent &&
+                            !policy.cookieBannerRemovalDisabled,
+                        sitePaused = sitePaused,
+                        requestHost = request.url.host,
+                    )
+                ) {
+                    blockedSource = dev.sk2andy.materialbrowser.blocking.BlockingRequestSource.CONSENT_RULES
+                    true
+                } else {
+                    val decision = contentBlocker.decideRequest(
+                        requestUrl = url,
+                        pageUrl = currentPageUrl,
+                        sitePaused = sitePaused,
+                        blockerEnabled = policy.blockAdsAndTrackers,
+                        strictBlocking = policy.strictBlocking,
+                    )
+                    blockedSource = decision.source
+                    decision.blocked
+                }
             }
             if (!blocked) return null
             privacyEventSink.onEvent(
@@ -1175,6 +1188,7 @@ private class SystemWebViewBrowserEngineSession(
                     wasBlocked = true,
                     isBuiltIn = true,
                     isCompatibilityObservation = false,
+                    source = blockedSource,
                 ),
             )
             return WebResourceResponse(

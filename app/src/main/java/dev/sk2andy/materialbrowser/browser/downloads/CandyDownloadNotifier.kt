@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class CandyDownloadNotifier(
     context: Context,
     private val canNotifyOverride: (() -> Boolean)? = null,
+    private val onForegroundSync: (() -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val manager = appContext.getSystemService(NotificationManager::class.java)
@@ -51,6 +52,7 @@ internal class CandyDownloadNotifier(
         DownloadRuntimeRegistry.entryForTransfer(transferId)?.let { entry ->
             active(transferId, entry)
         }
+        syncForeground()
     }
 
     fun progress(transferId: Int) {
@@ -66,6 +68,7 @@ internal class CandyDownloadNotifier(
         DownloadRuntimeRegistry.entryForTransfer(transferId)?.let { entry ->
             active(transferId, entry)
         }
+        syncForeground()
     }
 
     fun complete(
@@ -95,6 +98,7 @@ internal class CandyDownloadNotifier(
                 .setProgress(0, 0, false)
                 .build(),
         )
+        syncForeground()
     }
 
     fun cancel(transferId: Int) {
@@ -103,6 +107,7 @@ internal class CandyDownloadNotifier(
             pendingNotifications.remove(notificationId(transferId))
             manager.cancel(notificationId(transferId))
         }
+        syncForeground()
     }
 
     fun beginPermissionRequest(): Boolean = synchronized(notificationLock) {
@@ -133,6 +138,9 @@ internal class CandyDownloadNotifier(
         synchronized(notificationLock) {
             val expectedIds = DownloadRuntimeRegistry.activeTransferIds()
                 .mapTo(mutableSetOf(), ::notificationId)
+            if (DownloadRuntimeRegistry.hasRunningTransfers()) {
+                expectedIds.add(DownloadForegroundService.FOREGROUND_NOTIFICATION_ID)
+            }
             pendingNotifications.entries.removeAll { (id, notification) ->
                 notification.flags and Notification.FLAG_ONGOING_EVENT != 0 && id !in expectedIds
             }
@@ -262,6 +270,10 @@ internal class CandyDownloadNotifier(
                 pendingNotifications[id] = notification
             }
         }
+    }
+
+    private fun syncForeground() {
+        onForegroundSync?.invoke() ?: DownloadForegroundServiceSync.sync(appContext)
     }
 
     private fun canNotify(): Boolean {

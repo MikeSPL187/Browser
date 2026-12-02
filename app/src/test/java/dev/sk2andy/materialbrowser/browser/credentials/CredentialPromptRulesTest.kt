@@ -222,4 +222,30 @@ class CredentialPromptRulesTest {
             ),
         )
     }
+
+    @Test
+    fun `system credential manager accepts https and rejects http even with allowHttp true`() {
+        assertTrue(CredentialPromptRules.allowsSystemCredentialManagerOrigin("https://example.com"))
+        assertTrue(CredentialPromptRules.allowsSystemCredentialManagerOrigin("https://example.com:8443/login"))
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin("http://example.com"))
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin("http://example.com:8080/login"))
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin("ftp://example.com"))
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin(""))
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin(null))
+
+        val legacyHttpIdentity = requireNotNull(
+            CredentialPromptRules.loginSelectionIdentity(
+                tabId = "tab-1",
+                profileId = "profile-1",
+                isPrivate = false,
+                isActive = true,
+                pageUrl = "http://example.com/login",
+                sessionGeneration = 7,
+                navigationGeneration = 11,
+                allowHttp = true,
+            ),
+        )
+        assertEquals("http://example.com", legacyHttpIdentity.origin)
+        assertFalse(CredentialPromptRules.allowsSystemCredentialManagerOrigin(legacyHttpIdentity.origin))
+    }
 }

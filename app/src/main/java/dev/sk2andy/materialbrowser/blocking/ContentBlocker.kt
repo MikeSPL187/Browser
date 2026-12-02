@@ -91,16 +91,21 @@ class ContentBlocker(context: Context) {
         compiledCosmeticRulesFuture.join()
     }
 
-    fun shouldBlock(
+    data class BlockedRequestDecision(
+        val blocked: Boolean,
+        val source: String? = null,
+    )
+
+    fun decideRequest(
         requestUrl: String,
         requestHost: String?,
         pageHost: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
         strictBlocking: Boolean = false,
-    ): Boolean {
-        val snapshot = snapshotForCaller() ?: return false
-        return ContentBlockerDecisionRules.shouldBlockRequest(
+    ): BlockedRequestDecision {
+        val snapshot = snapshotForCaller() ?: return BlockedRequestDecision(false)
+        return ContentBlockerDecisionRules.decideRequest(
             requestUrl = requestUrl,
             requestHost = requestHost,
             pageHost = pageHost,
@@ -111,16 +116,16 @@ class ContentBlocker(context: Context) {
         )
     }
 
-    fun shouldBlock(
+    fun decideRequest(
         requestUrl: String,
         pageUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
         strictBlocking: Boolean = false,
-    ): Boolean {
+    ): BlockedRequestDecision {
         val requestHost = BrowserUriPolicy.parseHttpParts(requestUrl)?.asciiHost
         val pageHost = pageUrl?.let(BrowserUriPolicy::parseHttpParts)?.asciiHost
-        return shouldBlock(
+        return decideRequest(
             requestUrl = requestUrl,
             requestHost = requestHost,
             pageHost = pageHost,
@@ -130,16 +135,48 @@ class ContentBlocker(context: Context) {
         )
     }
 
+    fun shouldBlock(
+        requestUrl: String,
+        requestHost: String?,
+        pageHost: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
+    ): Boolean = decideRequest(
+        requestUrl = requestUrl,
+        requestHost = requestHost,
+        pageHost = pageHost,
+        sitePaused = sitePaused,
+        blockerEnabled = blockerEnabled,
+        strictBlocking = strictBlocking,
+    ).blocked
+
+    fun shouldBlock(
+        requestUrl: String,
+        pageUrl: String?,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
+    ): Boolean = decideRequest(
+        requestUrl = requestUrl,
+        pageUrl = pageUrl,
+        sitePaused = sitePaused,
+        blockerEnabled = blockerEnabled,
+        strictBlocking = strictBlocking,
+    ).blocked
+
     fun shouldBlockPopup(
         targetUrl: String,
         openerUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): Boolean = decidePopup(
         targetUrl = targetUrl,
         openerUrl = openerUrl,
         sitePaused = sitePaused,
         blockerEnabled = blockerEnabled,
+        strictBlocking = strictBlocking,
     ) == AdvancedFilterAction.Block
 
     internal fun decidePopup(
@@ -147,6 +184,7 @@ class ContentBlocker(context: Context) {
         openerUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): AdvancedFilterAction? {
         val snapshot = snapshotForCaller() ?: return null
         return ContentBlockerDecisionRules.decidePopup(
@@ -155,6 +193,7 @@ class ContentBlocker(context: Context) {
             snapshot = snapshot,
             sitePaused = sitePaused,
             blockerEnabled = blockerEnabled,
+            strictBlocking = strictBlocking,
         )
     }
 
@@ -171,9 +210,10 @@ class ContentBlocker(context: Context) {
         pageUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): String {
         val snapshot = bundledBlockingSnapshot.snapshotIfReady() ?: return ""
-        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled)) {
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled, strictBlocking)) {
             return ""
         }
         return CandyWindowOpenDefuserScript.script.takeIf {
@@ -181,8 +221,11 @@ class ContentBlocker(context: Context) {
         }.orEmpty()
     }
 
-    fun shouldBlockHosts(requestHost: String?, pageHost: String?): Boolean =
-        snapshotForCaller()?.requestBlocker?.shouldBlockHosts(requestHost, pageHost) == true
+    fun shouldBlockHosts(
+        requestHost: String?,
+        pageHost: String?,
+        strictBlocking: Boolean = false,
+    ): Boolean = snapshotForCaller()?.requestBlocker?.shouldBlockHosts(requestHost, pageHost, strictBlocking) == true
 
     private fun snapshotForCaller(): BundledBlockingSnapshot? = BundledBlockingSnapshotRules.resolveSnapshot(
         isMainThread = Looper.myLooper() == Looper.getMainLooper(),
@@ -194,9 +237,10 @@ class ContentBlocker(context: Context) {
         pageUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): List<String> {
         val exemptSites = bundledBlockingSnapshot.snapshotIfReady()?.exemptSites ?: ExemptSites.None
-        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, exemptSites, sitePaused, blockerEnabled)) {
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, exemptSites, sitePaused, blockerEnabled, strictBlocking)) {
             return emptyList()
         }
         val compiled = compiledCosmeticRulesIfReady()?.rules?.scopedSelectors(pageUrl).orEmpty()
@@ -236,11 +280,13 @@ class ContentBlocker(context: Context) {
         pausedHosts: Collection<String> = emptyList(),
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): String = CandyCosmeticScript.create(
         selectors = adCosmeticSelectors(
             pageUrl = pageUrl,
             sitePaused = sitePaused,
             blockerEnabled = blockerEnabled,
+            strictBlocking = strictBlocking,
         ),
         pausedHosts = pausedHosts,
     )
@@ -249,9 +295,10 @@ class ContentBlocker(context: Context) {
         pageUrl: String?,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): String {
         val snapshot = bundledBlockingSnapshot.snapshotIfReady() ?: return ""
-        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled)) {
+        if (!ContentBlockerDecisionRules.allowsSiteProtection(pageUrl, snapshot.exemptSites, sitePaused, blockerEnabled, strictBlocking)) {
             return ""
         }
         return CandyProceduralCosmeticScript.create(
@@ -299,7 +346,65 @@ internal object ContentBlockerDecisionRules {
         exemptSites: ExemptSites,
         sitePaused: Boolean,
         blockerEnabled: Boolean,
-    ): Boolean = blockerEnabled && !sitePaused && !exemptSites.containsUrl(pageUrl)
+        strictBlocking: Boolean = false,
+    ): Boolean = blockerEnabled && !sitePaused && (strictBlocking || !exemptSites.containsUrl(pageUrl))
+
+    fun decideRequest(
+        requestUrl: String,
+        requestHost: String?,
+        pageHost: String?,
+        snapshot: BundledBlockingSnapshot,
+        sitePaused: Boolean = false,
+        blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
+    ): ContentBlocker.BlockedRequestDecision {
+        if (!blockerEnabled || sitePaused) return ContentBlocker.BlockedRequestDecision(false)
+        if (!requestUrl.startsWith("http://", ignoreCase = true) &&
+            !requestUrl.startsWith("https://", ignoreCase = true)
+        ) return ContentBlocker.BlockedRequestDecision(false)
+        if (!strictBlocking &&
+            (snapshot.exemptSites.containsHost(requestHost) || snapshot.exemptSites.containsHost(pageHost))
+        ) {
+            return ContentBlocker.BlockedRequestDecision(false)
+        }
+        val advancedDecision = snapshot.advancedRules.decideRequest(
+            requestUrl = requestUrl,
+            requestHost = requestHost,
+            pageHost = pageHost,
+        )
+        return when (advancedDecision) {
+            AdvancedFilterAction.Allow -> if (strictBlocking) {
+                val hostSource = snapshot.requestBlocker.decideHosts(
+                    requestHost = requestHost,
+                    pageHost = pageHost,
+                    strictBlocking = true,
+                )
+                if (hostSource != null) {
+                    ContentBlocker.BlockedRequestDecision(true, hostSource.ifEmpty { null })
+                } else {
+                    ContentBlocker.BlockedRequestDecision(false)
+                }
+            } else {
+                ContentBlocker.BlockedRequestDecision(false)
+            }
+            AdvancedFilterAction.Block -> ContentBlocker.BlockedRequestDecision(
+                blocked = true,
+                source = BlockingRequestSource.UASSETS_ADVANCED,
+            )
+            null -> {
+                val hostSource = snapshot.requestBlocker.decideHosts(
+                    requestHost = requestHost,
+                    pageHost = pageHost,
+                    strictBlocking = strictBlocking,
+                )
+                if (hostSource != null) {
+                    ContentBlocker.BlockedRequestDecision(true, hostSource.ifEmpty { null })
+                } else {
+                    ContentBlocker.BlockedRequestDecision(false)
+                }
+            }
+        }
+    }
 
     fun shouldBlockRequest(
         requestUrl: String,
@@ -309,29 +414,15 @@ internal object ContentBlockerDecisionRules {
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
         strictBlocking: Boolean = false,
-    ): Boolean {
-        if (!blockerEnabled || sitePaused) return false
-        if (!requestUrl.startsWith("http://", ignoreCase = true) &&
-            !requestUrl.startsWith("https://", ignoreCase = true)
-        ) return false
-        if (snapshot.exemptSites.containsHost(requestHost) || snapshot.exemptSites.containsHost(pageHost)) {
-            return false
-        }
-        val advancedDecision = snapshot.advancedRules.decideRequest(
-            requestUrl = requestUrl,
-            requestHost = requestHost,
-            pageHost = pageHost,
-        )
-        return when (advancedDecision) {
-            AdvancedFilterAction.Allow -> if (strictBlocking) {
-                snapshot.requestBlocker.shouldBlockHosts(requestHost, pageHost, strictBlocking = true)
-            } else {
-                false
-            }
-            AdvancedFilterAction.Block -> true
-            null -> snapshot.requestBlocker.shouldBlockHosts(requestHost, pageHost, strictBlocking = strictBlocking)
-        }
-    }
+    ): Boolean = decideRequest(
+        requestUrl = requestUrl,
+        requestHost = requestHost,
+        pageHost = pageHost,
+        snapshot = snapshot,
+        sitePaused = sitePaused,
+        blockerEnabled = blockerEnabled,
+        strictBlocking = strictBlocking,
+    ).blocked
 
     fun decidePopup(
         targetUrl: String,
@@ -339,16 +430,19 @@ internal object ContentBlockerDecisionRules {
         snapshot: BundledBlockingSnapshot,
         sitePaused: Boolean = false,
         blockerEnabled: Boolean = true,
+        strictBlocking: Boolean = false,
     ): AdvancedFilterAction? {
         if (!blockerEnabled || sitePaused) return AdvancedFilterAction.Allow
-        if (snapshot.exemptSites.containsUrl(targetUrl) || snapshot.exemptSites.containsUrl(openerUrl)) {
+        if (!strictBlocking &&
+            (snapshot.exemptSites.containsUrl(targetUrl) || snapshot.exemptSites.containsUrl(openerUrl))
+        ) {
             return AdvancedFilterAction.Allow
         }
         snapshot.advancedRules.decidePopup(targetUrl, openerUrl)?.let { return it }
         val targetHost = BrowserUriPolicy.parseHttpParts(targetUrl)?.asciiHost
         val openerHost = openerUrl?.let(BrowserUriPolicy::parseHttpParts)?.asciiHost
         return AdvancedFilterAction.Block.takeIf {
-            snapshot.requestBlocker.shouldBlockHosts(targetHost, openerHost)
+            snapshot.requestBlocker.shouldBlockHosts(targetHost, openerHost, strictBlocking = strictBlocking)
         }
     }
 }

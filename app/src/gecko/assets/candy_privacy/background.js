@@ -7,6 +7,12 @@ const EXEMPT_SITES_FILE = "financial_sites.txt";
 const policiesByToken = new Map();
 const latestPolicyRevisionByToken = new Map();
 const tokenByTab = new Map();
+const globalBlockingPolicy = {
+  blockAds: true,
+  pausedHosts: [],
+  rules: [],
+  strictBlocking: false,
+};
 const pendingEvents = new Map();
 const mainFrameRequestsById = new Map();
 const inlineVideosByTab = new Map();
@@ -356,13 +362,16 @@ function networkDecision(details, token, policy, pageHost, parsedRequestUrl = nu
       ...(parsedRequestUrl ? { parsedUrl: parsedRequestUrl } : {}),
     });
     if (decision === null) return {};
-    queueEvent(token, policy.revision, {
-      requestUrl: details.url,
-      pageUrl: pageHost ? `https://${pageHost}/` : null,
-      action: decision.action,
-      builtIn: decision.builtIn,
-      ruleId: decision.ruleId,
-    });
+    if (token !== null && token !== undefined) {
+      queueEvent(token, policy.revision, {
+        requestUrl: details.url,
+        pageUrl: pageHost ? `https://${pageHost}/` : null,
+        action: decision.action,
+        builtIn: decision.builtIn,
+        ruleId: decision.ruleId,
+        ...(decision.source ? { source: decision.source } : {}),
+      });
+    }
     return decision.action === "B" ? { cancel: true } : {};
   };
   if (networkBlocker) return apply(networkBlocker);
@@ -402,6 +411,16 @@ function hostFromUrl(rawUrl) {
 
 function isPaused(policy, pageHost) {
   return pageHost && policy.pausedHosts.some((host) => hostMatches(pageHost, host));
+}
+
+function findTabPolicyForHost(pageHost) {
+  if (!pageHost) return null;
+  for (const [token, policy] of policiesByToken.entries()) {
+    if (policy?.pageHost && hostMatches(pageHost, policy.pageHost)) {
+      return { token, policy };
+    }
+  }
+  return null;
 }
 
 function contentPolicy(policy) {
@@ -748,7 +767,29 @@ function trackMainFrameRequest(requestId, entry) {
 }
 
 browser.webRequest.onBeforeRequest.addListener((details) => {
-  if (!Number.isInteger(details?.tabId) || details.tabId < 0) return {};
+  if (isExtensionUrl(details?.url) || isExtensionContextRequest(details)) return {};
+  const parsedRequestUrl = parseWebUrl(details?.url);
+  const requestHost = parsedRequestUrl ? parsedRequestUrl.host : null;
+  if (!requestHost) return {};
+  if (!Number.isInteger(details?.tabId) || details.tabId < 0) {
+    if (details?.type === "main_frame") return {};
+    const pageHost = hostFromUrl(details?.originUrl) || hostFromUrl(details?.documentUrl);
+    const documentHost = hostFromUrl(details?.documentUrl) || pageHost;
+    const matched = findTabPolicyForHost(pageHost);
+    const matchedToken = matched ? matched.token : null;
+    const effectivePolicy = matched ? matched.policy : globalBlockingPolicy;
+    if (effectivePolicy.blockAds === true && (!pageHost || !isPaused(effectivePolicy, pageHost))) {
+      return networkDecision(
+        details,
+        matchedToken,
+        effectivePolicy,
+        pageHost,
+        parsedRequestUrl,
+        documentHost,
+      );
+    }
+    return {};
+  }
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (details.type === "main_frame") {
@@ -762,12 +803,8 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
     return {};
   }
   if (!policy) {
-    return isExtensionContextRequest(details) ? {} : { cancel: true };
+    return { cancel: true };
   }
-  if (isExtensionUrl(details.originUrl)) return {};
-  const parsedRequestUrl = parseWebUrl(details.url);
-  const requestHost = parsedRequestUrl ? parsedRequestUrl.host : null;
-  if (!requestHost) return {};
   const hasAncestors = Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0;
   const documentHost = !hasAncestors && (details?.frameId === 0 || details?.type === "sub_frame") ?
     hostFromUrl(details.documentUrl) : undefined;
@@ -790,6 +827,7 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
       pageUrl: pageHost ? `https://${pageHost}/` : null,
       action: "B",
       builtIn: true,
+      source: "consent_rules",
     });
     return { cancel: true };
   }
@@ -801,8 +839,15 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
 
 function handleBeforeSendHeaders(details) {
   if (!hasBeforeSendHeadersListener) return {};
-  const token = tokenByTab.get(details.tabId);
-  const policy = token && policiesByToken.get(token);
+  if (isExtensionUrl(details?.url) || isExtensionContextRequest(details)) return {};
+  let policy = null;
+  if (Number.isInteger(details?.tabId) && details.tabId >= 0) {
+    const token = tokenByTab.get(details.tabId);
+    policy = token && policiesByToken.get(token);
+  } else {
+    const pageHost = hostFromUrl(details?.originUrl) || hostFromUrl(details?.documentUrl);
+    policy = findTabPolicyForHost(pageHost)?.policy || null;
+  }
   if (!policy) return {};
   return {
     requestHeaders: CandyPrivacySignals.requestHeaders(
@@ -1014,7 +1059,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
       return Promise.resolve({ type: "cosmetics", selectors: [], procedural: [] });
     }
     const pageHost = policy.pageHost || frameHost;
-    const exempt = exemptFromAds(frameHost, pageHost);
+    const exempt = policy.strictBlocking !== true && exemptFromAds(frameHost, pageHost);
     const framePolicy = exempt ? { ...policy, listsExempt: true } : policy;
     // An exempt frame needs no bundled ad cosmetics: only the cookie rules and the person's own.
     return cosmeticRulesFor(exempt ? { blockAds: false } : policy).then((rules) => ({
@@ -1022,7 +1067,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
       revision: policy.revision,
       ...CandyPrivacyRules.cosmeticPayload(rules, framePolicy, frameHost),
       defuseWindowOpen: policy.blockAds === true && !exempt && Boolean(networkBlocker) &&
-        !isPaused(policy, pageHost) && networkBlocker.defusesWindowOpen(pageHost),
+        !isPaused(policy, pageHost) &&
+        networkBlocker.defusesWindowOpen(pageHost, { strict: policy.strictBlocking === true }),
     }));
   }
   // A frame that got `generic: true` reports the class and id names it uses; the answer is the
@@ -1032,7 +1078,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
     const policy = token && policiesByToken.get(token);
     const frameHost = hostFromUrl(sender.url);
     if (!policy || policy.blockAds !== true || !adCosmetics || !frameHost ||
-        isPaused(policy, policy.pageHost || frameHost) || exemptFromAds(frameHost, policy.pageHost || frameHost)) {
+        isPaused(policy, policy.pageHost || frameHost) ||
+        (policy.strictBlocking !== true && exemptFromAds(frameHost, policy.pageHost || frameHost))) {
       return Promise.resolve({ type: "genericCosmetics", selectors: [] });
     }
     return Promise.resolve({
@@ -1514,6 +1561,9 @@ function connectNative() {
         }
         const previousPolicy = policiesByToken.get(message.token);
         policiesByToken.set(message.token, readyPolicy);
+        if (typeof readyPolicy.globalBlockAds === "boolean") {
+          globalBlockingPolicy.blockAds = readyPolicy.globalBlockAds;
+        }
         reconcileBeforeSendHeadersListener();
         if (
           Number.isSafeInteger(message.tabId) &&
