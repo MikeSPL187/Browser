@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://candybrowser.dev/sync/protocol/schemas/v2-checkpoint.schema.json",
+  "title": "Candy Sync encrypted v2 tab checkpoint",
+  "description": "Encrypted target-device tab checkpoint used to hydrate state after delta compaction or 410 cursor_reset.",
+  "$ref": "#/$defs/checkpointResponse",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "revision": {
+      "description": "Non-negative signed 64-bit decimal encoded as a string.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "nonce": {
+      "description": "Exactly 12 bytes encoded as unpadded base64url.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16}$"
+    },
+    "ciphertext": {
+      "description": "AES-256-GCM ciphertext including 16-byte tag, encoded as unpadded base64url.",
+      "type": "string",
+      "minLength": 22,
+      "maxLength": 524288,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "putRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "targetDeviceId",
+        "revision",
+        "schemaVersion",
+        "cryptoVersion",
+        "keyVersion",
+        "nonce",
+        "ciphertext"
+      ],
+      "properties": {
+        "workspaceId": { "$ref": "#/$defs/identifier" },
+        "targetDeviceId": { "$ref": "#/$defs/identifier" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "schemaVersion": { "const": 2 },
+        "cryptoVersion": { "const": 1 },
+        "keyVersion": { "const": 1 },
+        "nonce": { "$ref": "#/$defs/nonce" },
+        "ciphertext": { "$ref": "#/$defs/ciphertext" }
+      }
+    },
+    "checkpointResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "targetDeviceId",
+        "revision",
+        "schemaVersion",
+        "cryptoVersion",
+        "keyVersion",
+        "nonce",
+        "ciphertext",
+        "updatedAt"
+      ],
+      "properties": {
+        "workspaceId": { "$ref": "#/$defs/identifier" },
+        "targetDeviceId": { "$ref": "#/$defs/identifier" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "schemaVersion": { "const": 2 },
+        "cryptoVersion": { "const": 1 },
+        "keyVersion": { "const": 1 },
+        "nonce": { "$ref": "#/$defs/nonce" },
+        "ciphertext": { "$ref": "#/$defs/ciphertext" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

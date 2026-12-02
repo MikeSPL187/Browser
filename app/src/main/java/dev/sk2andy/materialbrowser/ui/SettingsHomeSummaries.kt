@@ -24,7 +24,6 @@ internal data class SettingsHomeState(
     val searchSuggestionsOn: Boolean = false,
     val tabCount: Int = 0,
     val userscriptCount: Int = 0,
-    val capsuleCount: Int = 0,
     val isDefaultBrowser: Boolean = false,
 )
 
@@ -94,9 +93,6 @@ internal fun settingsHomeSummary(
         ?.let { count ->
             pluralStringResource(R.plurals.settings_home_userscripts_count, count, count)
         }
-        ?: registrySummary(destination)
-    SettingsDestination.SiteCapsules -> state.capsuleCount.takeIf { it > 0 }
-        ?.let { count -> pluralStringResource(R.plurals.settings_home_capsules_count, count, count) }
         ?: registrySummary(destination)
     SettingsDestination.Browser -> if (state.isDefaultBrowser) {
         stringResource(R.string.settings_default_browser_active)

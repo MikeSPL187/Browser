@@ -71,17 +71,6 @@ import dev.sk2andy.materialbrowser.browser.protection.TemporarySitePrivacyOverri
 import dev.sk2andy.materialbrowser.browser.sync.webdav.VolaRemoteSync
 import dev.sk2andy.materialbrowser.blocking.SitePrivacyOverrideRules
 import dev.sk2andy.materialbrowser.blocking.SiteProtectionState
-import dev.sk2andy.materialbrowser.capsule.CapsuleDeletionRules
-import dev.sk2andy.materialbrowser.capsule.CapsuleFullCandyTransition
-import dev.sk2andy.materialbrowser.capsule.CapsuleFullCandyTransitionRules
-import dev.sk2andy.materialbrowser.capsule.CapsuleIconRenderer
-import dev.sk2andy.materialbrowser.capsule.CapsuleIntentRules
-import dev.sk2andy.materialbrowser.capsule.CapsuleLaunchResolution
-import dev.sk2andy.materialbrowser.capsule.CapsuleNavigationDecision
-import dev.sk2andy.materialbrowser.capsule.CapsuleNavigationRules
-import dev.sk2andy.materialbrowser.capsule.CapsuleShortcutPublisher
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
-import dev.sk2andy.materialbrowser.capsule.SiteCapsuleDraft
 import dev.sk2andy.materialbrowser.browser.actions.BrowserDownloadManager
 import dev.sk2andy.materialbrowser.browser.actions.DownloadActionResult
 import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadManager
@@ -111,7 +100,6 @@ import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
 import dev.sk2andy.materialbrowser.browser.engine.GeckoProfileStorageRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingDataReloadRules
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContextDownloadRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadMetadataDecision
@@ -209,7 +197,6 @@ import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowsingLibraryRules
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository
-import dev.sk2andy.materialbrowser.data.CandyTrailRepository
 import dev.sk2andy.materialbrowser.data.CandyRuleRepository
 import dev.sk2andy.materialbrowser.data.FavoriteBookmarkMergeResult
 import dev.sk2andy.materialbrowser.data.FavoriteEntry
@@ -224,11 +211,8 @@ import dev.sk2andy.materialbrowser.data.HistoryRecordingMode
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
 import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
 import dev.sk2andy.materialbrowser.data.PermissionRadarStore
-import dev.sk2andy.materialbrowser.data.PendingCandyTrailRedaction
 import dev.sk2andy.materialbrowser.data.ProfileWallpaperStore
 import dev.sk2andy.materialbrowser.data.RecallRepository
-import dev.sk2andy.materialbrowser.data.SiteCapsuleIconStore
-import dev.sk2andy.materialbrowser.data.SiteCapsuleStore
 import dev.sk2andy.materialbrowser.data.SnoozeRestoreCoordinator
 import dev.sk2andy.materialbrowser.data.SnoozeRestoreRules
 import dev.sk2andy.materialbrowser.data.SnoozeRules
@@ -258,10 +242,6 @@ import dev.sk2andy.materialbrowser.data.ToppingCatalogRepository
 import dev.sk2andy.materialbrowser.data.InactiveTabArchiveRules
 import dev.sk2andy.materialbrowser.data.UserScriptRepository
 import dev.sk2andy.materialbrowser.data.UserScriptValueStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncCacheStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncSettingsStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncVaultStore
-import dev.sk2andy.materialbrowser.data.sync.CandySyncRepository
 import dev.sk2andy.materialbrowser.reader.ListenSession
 import dev.sk2andy.materialbrowser.reader.ReaderDocument
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
@@ -274,21 +254,10 @@ import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommandType
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommands
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineEvent
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineEventType
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuEntry
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayout
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayoutRules
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLocation
 import dev.sk2andy.materialbrowser.recall.RecallAccess
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.recall.RecallPageCapture
 import dev.sk2andy.materialbrowser.recall.RecallRules
-import dev.sk2andy.materialbrowser.sync.SyncConnectionSettings
-import dev.sk2andy.materialbrowser.sync.SyncDeviceIconCatalog
-import dev.sk2andy.materialbrowser.sync.SyncEnrollmentOutcome
-import dev.sk2andy.materialbrowser.sync.SyncPendingMutation
-import dev.sk2andy.materialbrowser.sync.SyncProfile
-import dev.sk2andy.materialbrowser.sync.SyncRepositoryState
-import dev.sk2andy.materialbrowser.sync.SyncTab
 import java.io.InputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -366,8 +335,8 @@ class BrowserController(
         activeProfileId = { activeProfileId },
         automaticSorting = { automaticTabSortingEnabled },
         isEphemeral = { tabId -> isSessionEphemeralTab(tabId) },
-        onPinnedChanged = { tabId, pinned -> syncOutbox.enqueuePinned(tabId, pinned) },
-        onOrderChanged = { profileId -> syncOutbox.enqueueOrder(profileId) },
+        onPinnedChanged = { _, _ -> },
+        onOrderChanged = { _ -> },
         persist = { persist() },
     )
     val profiles = mutableStateListOf<BrowserProfile>()
@@ -392,9 +361,7 @@ class BrowserController(
     val favoriteLibrary: FavoriteLibrary get() = profileFavorites.library
     val privacySnapshots = mutableStateMapOf<String, PrivacyXRaySnapshot>()
     val filterRules = mutableStateListOf<CandyRule>()
-    val candyTrails = mutableStateMapOf<String, CandyTrail>()
     val snoozedTabs = mutableStateListOf<SnoozedTab>()
-    val siteCapsules = mutableStateListOf<SiteCapsule>()
     internal val userScripts = mutableStateListOf<UserScript>()
     internal val toppingCatalogResult: ToppingCatalogRefreshResult?
         get() = toppingCatalog.result
@@ -530,10 +497,6 @@ class BrowserController(
         private set
     var externalAppPrompt by mutableStateOf<ExternalAppPrompt?>(null)
         private set
-    var browserMenuLayout by mutableStateOf(BrowserMenuLayout.Default)
-        private set
-    var linkPeekActionLayout by mutableStateOf(LinkPeekActionLayout.Default)
-        private set
     internal val findInPageState: FindInPageState?
         get() = findInPage.state
     var isFullImmersiveModeEnabled by mutableStateOf(false)
@@ -596,8 +559,6 @@ class BrowserController(
         context = activity.applicationContext,
         onOnlineChanged = { isOnline = it },
     )
-    var activeCapsuleId by mutableStateOf<String?>(null)
-        private set
     var engineViewRevision by mutableIntStateOf(0)
         private set
     val permissionPrompt: PermissionPrompt?
@@ -630,12 +591,6 @@ class BrowserController(
         get() = isUserScriptSupportedState
     private var isUserScriptSupportedState by mutableStateOf(false)
 
-    val activeSiteCapsule: SiteCapsule?
-        get() = activeCapsuleId?.let { id -> siteCapsules.firstOrNull { it.id == id } }
-    val isCapsulePinningSupported: Boolean
-        get() = capsuleLibrary.isPinningSupported
-    val canCreateSiteCapsule: Boolean
-        get() = capsuleLibrary.canCreate
     val selectedFavicon: Bitmap?
         get() = favicons[selectedTabId]
     private val browserChromeScrollStates = mutableMapOf<String, BrowserChromeScrollState>()
@@ -919,18 +874,6 @@ class BrowserController(
         get() = if (isVideoAutoplayBlocked) browserEngineSessions.size else 0
 
     @VisibleForTesting
-    internal var syncMutationObserverForTesting: ((SyncPendingMutation) -> Unit)?
-        get() = syncOutbox.mutationObserverForTesting
-        set(value) {
-            syncOutbox.mutationObserverForTesting = value
-        }
-
-    @VisibleForTesting
-    internal fun applySyncRepositoryStateForTesting(state: SyncRepositoryState) {
-        applySyncRepositoryState(state)
-    }
-
-    @VisibleForTesting
     internal fun dispatchGeckoEngineEventForTesting(event: BrowserEngineEvent) {
         onGeckoEngineEvent(event)
     }
@@ -1184,66 +1127,6 @@ class BrowserController(
         postDelayed = { runnable, delayMillis -> mainHandler.postDelayed(runnable, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
     )
-    val syncIconCatalog: SyncDeviceIconCatalog by lazy(LazyThreadSafetyMode.NONE) {
-        SyncDeviceIconCatalog.decode(
-            activity.assets.open("candy_sync_device_icons_v1.json")
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() },
-        )
-    }
-    private val syncRepositoryDelegate = lazy(LazyThreadSafetyMode.NONE) {
-        CandySyncRepository(
-            settingsStore = AndroidSyncSettingsStore(activity),
-            vaultStore = AndroidSyncVaultStore(activity),
-            cacheStore = AndroidSyncCacheStore(activity),
-            iconCatalog = syncIconCatalog, deferInitialLoad = true,
-        )
-    }
-    private val syncRepository: CandySyncRepository get() = syncRepositoryDelegate.value
-    var syncState by mutableStateOf(
-        SyncRepositoryState(
-            settings = null,
-            status = dev.sk2andy.materialbrowser.sync.SyncStatus.Unconfigured,
-            profiles = emptyList(),
-            pendingCount = 0,
-            lastCursor = null,
-            lastSuccessAt = null,
-        ),
-    )
-        private set
-    private val syncOutbox = SyncTabOutbox(
-        send = { mutation ->
-            if (syncRepositoryDelegate.isInitialized()) {
-                syncRepository.mutate(mutation)
-            } else {
-                java.util.concurrent.CompletableFuture.completedFuture(
-                    dev.sk2andy.materialbrowser.sync.SyncWriteOutcome.Failed(retryable = false),
-                )
-            }
-        },
-        mainThread = object : SyncTabOutbox.Scheduler {
-            override fun post(task: Runnable) {
-                mainHandler.post(task)
-            }
-
-            override fun postDelayed(task: Runnable, delayMillis: Long) {
-                mainHandler.postDelayed(task, delayMillis)
-            }
-
-            override fun cancel(task: Runnable) = mainHandler.removeCallbacks(task)
-        },
-        host = object : SyncTabOutbox.Host {
-            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val syncState: SyncRepositoryState get() = this@BrowserController.syncState
-            override val isDestroyed: Boolean get() = destroyed
-            override fun isSessionEphemeralTab(tabId: String) = this@BrowserController.isSessionEphemeralTab(tabId)
-            override fun syncTargetDeviceId(profileId: String) = this@BrowserController.syncTargetDeviceId(profileId)
-            override fun loadRemoteNavigation(tabId: String, url: String) {
-                browserEngineSessions[tabId]?.let { session -> loadGeckoWithPrivacy(tabId, session, url) }
-            }
-        },
-    )
     private val fileChooserValidationExecutor = Executors.newSingleThreadExecutor()
     private val externalAppLookupExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "external-app-lookup")
@@ -1325,10 +1208,6 @@ class BrowserController(
     private var contentFrameDynamicBottomPx = 0
     private var contentFrameCoveredBottomPx = 0
     private var browserChromeOwnsIme = false
-    private val candyTrailHistoryBindings = mutableMapOf<String, CandyTrailHistoryBinding>()
-    private val pendingCandyTrailTargets = mutableMapOf<String, String>()
-    private val candyTrailGenerations = mutableMapOf<String, Int>()
-    private val capsuleTabIds = mutableMapOf<String, String>()
     private val pendingRecallProfileDeletions = mutableSetOf<String>()
 
     /** Restored tabs of workspaces whose stored entry is unreadable: saved back, never shown. */
@@ -1339,13 +1218,6 @@ class BrowserController(
     var workspaceDeletionFailures by mutableIntStateOf(0)
         private set
     private val pendingProfileIsolationChanges = mutableSetOf<String>()
-    var activeCapsuleTabId: String? = null
-        private set
-    private val pendingCandyTrailRestoreIds = mutableSetOf<String>()
-    private val suppressedCandyTrailTabIds = mutableSetOf<String>()
-    private val candyTrailRedactionsDuringRestore = mutableListOf<PendingCandyTrailRedaction>()
-    private var isCandyTrailRestoreInProgress = false
-    private var candyTrailEpoch = 0
     internal val store = BrowserSessionStore.getInstance(activity)
     val splitView = SplitViewController { tabId ->
         // The tab left Split View: it is in the background again, unless it is the selected one.
@@ -1505,42 +1377,8 @@ class BrowserController(
     }
     private val favoriteFaviconRepository = FavoriteFaviconRepository.get(activity)
     private val favoriteFolderIconStore = FavoriteFolderIconStore(activity.applicationContext)
-    private val candyTrailRepository = CandyTrailRepository.get(activity)
     private val geckoSessionStateStore = GeckoSessionStateRepository.get(activity.applicationContext)
     private val webViewStateRepository = TabWebViewStateRepository.get(activity)
-    private val capsuleLibrary = SiteCapsuleLibrary(
-        capsules = siteCapsules,
-        store = object : SiteCapsuleLibrary.Store {
-            private val file = SiteCapsuleStore(activity)
-            override fun load(): List<SiteCapsule> = file.load()
-            override fun save(capsules: List<SiteCapsule>) = file.save(capsules)
-        },
-        icons = object : SiteCapsuleLibrary.Icons<Bitmap> {
-            private val files = SiteCapsuleIconStore(activity)
-            override fun load(capsuleId: String) = files.load(capsuleId)
-            override fun loadSource(capsuleId: String) = files.loadSource(capsuleId)
-            override fun loadCustom(capsuleId: String) = files.loadCustom(capsuleId)
-            override fun save(capsuleId: String, icon: Bitmap) = files.save(capsuleId, icon)
-            override fun saveSource(capsuleId: String, icon: Bitmap) = files.saveSource(capsuleId, icon)
-            override fun saveCustom(capsuleId: String, icon: Bitmap) = files.saveCustom(capsuleId, icon)
-            override fun delete(capsuleId: String) = files.delete(capsuleId)
-            override fun cleanup(knownCapsuleIds: Set<String>) = files.cleanup(knownCapsuleIds)
-        },
-        shortcuts = object : SiteCapsuleLibrary.Shortcuts<Bitmap> {
-            private val publisher = CapsuleShortcutPublisher(activity)
-            override fun isPinningSupported() = publisher.isPinningSupported()
-            override fun requestPin(capsule: SiteCapsule, icon: Bitmap) = publisher.requestPin(capsule, icon)
-            override fun update(capsule: SiteCapsule, icon: Bitmap) = publisher.update(capsule, icon)
-            override fun isPinned(capsule: SiteCapsule) = publisher.isPinned(capsule)
-            override fun disable(capsule: SiteCapsule) =
-                publisher.disable(capsule, activity.getString(R.string.capsule_shortcut_deleted))
-            override fun reportUsed(capsule: SiteCapsule) = publisher.reportUsed(capsule)
-        },
-        renderIcon = CapsuleIconRenderer::render,
-        sameImage = Bitmap::sameAs,
-        newId = { UUID.randomUUID().toString() },
-        now = System::currentTimeMillis,
-    )
     private val profileWallpaperStore = ProfileWallpaperStore(activity.applicationContext)
     private val profileWallpapers = ProfileWallpaperLoader(
         background = profileWallpaperExecutor,
@@ -1684,26 +1522,10 @@ class BrowserController(
     private fun profileForId(profileId: String): BrowserProfile? =
         profiles.firstOrNull { it.id == profileId }
 
-    private fun isSyncedProfile(profileId: String): Boolean =
-        profiles.any { it.id == profileId && it.isSynced }
-
-    private fun syncTargetDeviceId(profileId: String): String? {
-        profiles.firstOrNull { it.id == profileId }?.syncedDeviceId?.let { return it }
-        val state = syncState
-        val currentDeviceId = state.currentDeviceId ?: return null
-        val configuredProfileId = state.settings?.localProfileId
-            ?.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: activeProfileId.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: localProfiles.firstOrNull()?.id
-        return currentDeviceId.takeIf { configuredProfileId == profileId }
-    }
-
-    private fun isSyncTargetProfile(profileId: String): Boolean =
-        syncTargetDeviceId(profileId) != null
+    private fun isSyncedProfile(profileId: String): Boolean = false
 
     /** A local workspace this device syncs as; it can't be deleted while it is bound. */
-    fun isBoundSyncProfile(profileId: String): Boolean =
-        !isSyncedProfile(profileId) && syncTargetDeviceId(profileId) != null
+    fun isBoundSyncProfile(profileId: String): Boolean = false
 
     val canToggleSelectedDomainMute: Boolean
         get() = supportsPageContentActions && canToggleDomainMute(selectedTabId)
@@ -2160,8 +1982,6 @@ class BrowserController(
         searchEngine = store.loadSearchEngine()
         pageTranslationProvider = store.loadPageTranslationProvider()
         linkLongPressAction = store.loadLinkLongPressAction()
-        linkPeekActionLayout = store.loadLinkPeekActionLayout()
-        browserMenuLayout = store.loadBrowserMenuLayout()
         isAiModeToggleVisible = store.loadAiModeToggleVisible()
         recall.restore(store.loadRecallEnabled())
         historyRecordingMode = historyRepository.recordingMode()
@@ -2204,7 +2024,6 @@ class BrowserController(
         profiles += storedProfiles.profiles.take(MAX_PROFILES)
         profileLock.restore()
         val restoredProfileIds = profiles.mapTo(mutableSetOf(), BrowserProfile::id)
-        capsuleLibrary.restore(restoredProfileIds, storedProfiles.hasUnreadableEntries)
         if (!storedProfiles.hasUnreadableEntries) {
             val prunedExceptions = permanentSiteExceptions.filterKeys(restoredProfileIds::contains).mapValues { (_, hosts) ->
                 hosts.mapNotNull(SiteExceptionRules::normalizedException).take(SiteExceptionRules.MAX_PER_PROFILE).toSet()
@@ -2317,15 +2136,13 @@ class BrowserController(
                     restoreDueSnoozedTabs(System.currentTimeMillis())
                 }
             },
-            processPendingTrailRedactions = candyTrailRepository::processPendingRedactions,
             pruneGeckoSessionStates = { geckoSessionStateStore.prune(retainedSessionStateTabIds()) },
             pruneWebViewSessionStates = { webViewStateRepository.prune(retainedSessionStateTabIds()) },
-            onSnoozedAndTrailsSettled = {
+            onSnoozedSettled = {
                 if (deferredStaleTabPrunePending) {
                     deferredStaleTabPrunePending = false
                     pruneStaleTabs(System.currentTimeMillis(), persistChanges = true)
                 }
-                restorePersistedCandyTrails()
                 snoozeScheduler.schedule(snoozedTabs, System.currentTimeMillis())
             },
             loadHistory = historyRepository::snapshot,
@@ -4564,15 +4381,6 @@ class BrowserController(
                 )
             }
         }
-        activeCapsuleForTab(selectedTabId)?.let { capsule ->
-            if (
-                CapsuleNavigationRules.decide(capsule, target) ==
-                CapsuleNavigationDecision.OpenInFullCandy
-            ) {
-                openCapsuleTargetInFullCandy(selectedTabId, target)
-                return
-            }
-        }
         val tabId = selectedTabId
         val existingSession = browserEngineSessions[tabId]
         // WebView loads a typed address without asking the guard: the old warning goes here.
@@ -4588,7 +4396,6 @@ class BrowserController(
                 httpStatusCode = null,
             )
         }
-        syncOutbox.markLocalNavigationPending(tabId, target)
         if (target == BLANK_URL) {
             closeBrowserEngineSession(tabId)
         } else if (existingSession == null) {
@@ -4616,7 +4423,6 @@ class BrowserController(
         if (tab?.url == page) return
         // A typed address took the tab before the engine was asked; the engine never left [page].
         pageUrls[tabId] = page
-        syncOutbox.pendingLocalNavigationUrls.remove(tabId)
         updateProtectionRequestContext(tabId, page)
         updateTab(tabId) { it.copy(url = page, isLoading = false, progress = 100, error = null, failureKind = null, httpStatusCode = null) }
         persist()
@@ -4627,7 +4433,6 @@ class BrowserController(
         inNewTab: Boolean = false,
         authorizeInitialExternalNavigation: Boolean = false,
     ): Boolean {
-        leaveSiteCapsule()
         if (inNewTab) {
             val previousTabId = selectedTabId
             return createTab(
@@ -4677,173 +4482,8 @@ class BrowserController(
         return openUrl(safeUrl)
     }
 
-    internal fun applyHistoryClearRequests(requests: List<HistoryClearRequest>) {
-        if (requests.isEmpty()) return
-        val tabsById = (tabs + snoozedTabs.map { snoozed -> snoozed.tab })
-            .associateBy(BrowserTab::id)
-        val redactions = requests.mapIndexedNotNull { index, request ->
-            val tabIds = tabsById.values.asSequence()
-                .filterNot(BrowserTab::isIncognito)
-                .filter { tab -> tab.profileId in request.profileIds }
-                .mapTo(linkedSetOf(), BrowserTab::id)
-            if (tabIds.isEmpty()) return@mapIndexedNotNull null
-            PendingCandyTrailRedaction(
-                id = "activity-result-$index",
-                tabIds = tabIds,
-                sinceInclusiveMillis = request.sinceInclusiveMillis,
-                untilExclusiveMillis = request.untilExclusiveMillis,
-            )
-        }
-        applyCandyTrailRedactions(redactions, tabsById)
-    }
-
-    private fun applyCandyTrailRedactions(
-        redactions: List<PendingCandyTrailRedaction>,
-        tabsById: Map<String, BrowserTab> =
-            (tabs + snoozedTabs.map { snoozed -> snoozed.tab }).associateBy(BrowserTab::id),
-    ) {
-        if (redactions.isEmpty()) return
-        if (isCandyTrailRestoreInProgress) candyTrailRedactionsDuringRestore += redactions
-        var changed = false
-        candyTrails.toMap().forEach { (tabId, trail) ->
-            val tab = tabsById[tabId]?.takeUnless(BrowserTab::isIncognito) ?: return@forEach
-            val matchingRedactions = redactions.filter { redaction -> tabId in redaction.tabIds }
-            if (matchingRedactions.isEmpty()) return@forEach
-            val retained = matchingRedactions.fold(trail) { current, redaction ->
-                CandyTrailRules.removeVisitedRange(
-                    trail = current,
-                    sinceInclusiveMillis = redaction.sinceInclusiveMillis,
-                    untilExclusiveMillis = redaction.untilExclusiveMillis,
-                )
-            }
-            if (retained == trail) return@forEach
-            changed = true
-            val retainedNodeIds = retained.nodes.mapTo(mutableSetOf(), CandyTrailNode::id)
-            candyTrailHistoryBindings[tabId]?.let { binding ->
-                candyTrailHistoryBindings[tabId] = CandyTrailHistoryReconciler.retainNodeIds(
-                    binding = binding,
-                    retainedNodeIds = retainedNodeIds,
-                )
-            }
-            pendingCandyTrailTargets[tabId]?.takeUnless(retainedNodeIds::contains)?.let {
-                pendingCandyTrailTargets.remove(tabId)
-            }
-            if (trail.currentNodeId !in retainedNodeIds) suppressedCandyTrailTabIds += tabId
-            setCandyTrail(tab, retained)
-        }
-        if (changed) reconcileCandyTrailForks(System.currentTimeMillis())
-    }
-
-    fun resolveCapsuleLaunch(action: String?, capsuleId: String?): CapsuleLaunchResolution =
-        CapsuleIntentRules.resolve(action, capsuleId, siteCapsules)
-
-    fun openSiteCapsule(capsuleId: String, navigateToStart: Boolean = true): Boolean {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return false
-        if (profiles.none { it.id == capsule.profileId }) return false
-        if (activeProfileId != capsule.profileId || capsule.profileId in lockedProfileIds) {
-            requestProfileSelection(capsule.profileId) { selected ->
-                if (selected) openSiteCapsule(capsuleId, navigateToStart)
-            }
-            return true
-        }
-        val rememberedTab = capsuleTabIds[capsule.id]
-            ?.let { tabId -> activeTabs.firstOrNull { it.id == tabId && !it.isIncognito } }
-        val matchingSelectedTab = selectedTab.takeIf { tab ->
-            !tab.isIncognito &&
-                tab.profileId == capsule.profileId &&
-                (tab.isFreshBlankTab || tab.url == capsule.startUrl)
-        }
-        val targetTab = rememberedTab ?: matchingSelectedTab ?: run {
-            val previousTabId = selectedTabId
-            val createdTabId = createTab(isIncognito = false)
-            if (createdTabId == previousTabId && !selectedTab.isFreshBlankTab) return false
-            selectedTab
-        }
-        if (selectedTabId != targetTab.id) selectTab(targetTab.id)
-        activeCapsuleId = capsule.id
-        activeCapsuleTabId = targetTab.id
-        capsuleTabIds[capsule.id] = targetTab.id
-        capsuleLibrary.reportUsed(capsule)
-        if (navigateToStart && targetTab.url != capsule.startUrl) submitAddress(capsule.startUrl)
-        return true
-    }
-
-    fun restoreSiteCapsule(capsuleId: String, tabId: String?): Boolean {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return false
-        val targetTab = tabId?.let { restoredId -> tabs.firstOrNull { it.id == restoredId } }
-            ?: return false
-        if (targetTab.isIncognito || targetTab.profileId != capsule.profileId) return false
-        if (targetTab.url != BLANK_URL &&
-            CapsuleNavigationRules.decide(capsule, targetTab.url) !=
-            CapsuleNavigationDecision.StayInCapsule
-        ) {
-            return false
-        }
-        if (activeProfileId != capsule.profileId || capsule.profileId in lockedProfileIds) {
-            requestProfileSelection(capsule.profileId) { selected ->
-                if (selected) restoreSiteCapsule(capsuleId, tabId)
-            }
-            return true
-        }
-        if (selectedTabId != targetTab.id) selectTab(targetTab.id)
-        activeCapsuleId = capsule.id
-        activeCapsuleTabId = targetTab.id
-        capsuleTabIds[capsule.id] = targetTab.id
-        capsuleLibrary.reportUsed(capsule)
-        if (targetTab.url == BLANK_URL) submitAddress(capsule.startUrl)
-        return true
-    }
-
-    fun leaveSiteCapsule() {
-        activeCapsuleId = null
-        activeCapsuleTabId = null
-    }
-
-    fun openSiteCapsuleInFullCandy() {
-        val capsule = activeSiteCapsule ?: return
-        val transition = CapsuleFullCandyTransitionRules.resolve(
-            capsule = capsule,
-            activeCapsuleTabId = activeCapsuleTabId,
-            selectedTabId = selectedTabId,
-            selectedProfileId = selectedTab.profileId,
-            selectedTabIsPrivate = selectedTab.isIncognito,
-        )
-        if (transition !is CapsuleFullCandyTransition.KeepCurrentTab) return
-        leaveSiteCapsule()
-    }
-
-    fun openNormalHomeFromInvalidCapsule() {
-        leaveSiteCapsule()
-        if (selectedTab.isIncognito) {
-            updateTab(selectedTabId) {
-                it.copy(
-                    title = "",
-                    url = BLANK_URL,
-                    progress = 0,
-                    isLoading = false,
-                    canGoBack = false,
-                    canGoForward = false,
-                    blockedCount = 0,
-                    error = null,
-                    failureKind = null,
-                    httpStatusCode = null,
-                )
-            }
-            setBlankTabIncognito(false)
-            clearExternalNavigationAuthorization(selectedTabId)
-            closeBrowserEngineSession(selectedTabId)
-
-        } else if (!selectedTab.isFreshBlankTab) {
-            val previousTabId = selectedTabId
-            if (createTab(BLANK_URL, isIncognito = false) == previousTabId) {
-                submitAddress(BLANK_URL)
-            }
-        }
-    }
-
     fun openNormalHome(): Boolean {
         if (isActiveProfileLocked) return false
-        leaveSiteCapsule()
         StartupHomeRules.reusableBlankTabId(activeTabs)?.let { tabId ->
             if (selectedTabId != tabId) selectTab(tabId)
             return true
@@ -4851,75 +4491,6 @@ class BrowserController(
         val previousTabId = selectedTabId
         return createTab(BLANK_URL, isIncognito = false) != previousTabId
     }
-
-    fun upsertSiteCapsule(
-        draft: SiteCapsuleDraft,
-        sourceFavicon: Bitmap? = null,
-        customIcon: Bitmap? = null,
-    ): CapsuleSaveResult {
-        val existing = draft.id?.let(capsuleLibrary::find)
-        if (
-            draft.profileId in lockedProfileIds ||
-            existing?.profileId in lockedProfileIds
-        ) return CapsuleSaveResult.Invalid
-        return capsuleLibrary.upsert(
-            draft = draft,
-            isProfileValid = profiles.any { it.id == draft.profileId } && !isSyncedProfile(draft.profileId),
-            multiProfileSupported = isProfileIsolationSupported,
-            sourceFavicon = sourceFavicon,
-            customIcon = customIcon,
-        )
-    }
-
-    fun deleteSiteCapsule(capsuleId: String, deleteDedicatedProfileConfirmed: Boolean): Boolean {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return false
-        if (capsule.profileId in lockedProfileIds) return false
-        val plan = CapsuleDeletionRules.plan(capsule, siteCapsules.filterNot { it.id == capsuleId }, deleteDedicatedProfileConfirmed)
-        if (plan.deleteDedicatedProfile) {
-            val addedDefault = profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID
-            if (addedDefault) profiles += DEFAULT_BROWSER_PROFILE
-            if (!deleteProfile(capsule.profileId, capsuleId)) {
-                if (addedDefault) profiles.removeAll { it.id == DEFAULT_PROFILE_ID }
-                return false
-            }
-        }
-        return finishSiteCapsuleDeletion(capsuleId)
-    }
-
-    fun deleteSiteCapsuleAsync(capsuleId: String, deleteDedicatedProfileConfirmed: Boolean, onComplete: (Boolean) -> Unit) {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId }
-        if (capsule == null || capsule.profileId in lockedProfileIds) return onComplete(false)
-        val plan = CapsuleDeletionRules.plan(capsule, siteCapsules.filterNot { it.id == capsuleId }, deleteDedicatedProfileConfirmed)
-        if (!plan.deleteDedicatedProfile) return onComplete(finishSiteCapsuleDeletion(capsuleId))
-        val addedDefault = profiles.size == 1 && profiles.single().id != DEFAULT_PROFILE_ID
-        if (addedDefault) profiles += DEFAULT_BROWSER_PROFILE
-        deleteProfileAsync(capsule.profileId, capsuleId) { deleted ->
-            if (!deleted && addedDefault) profiles.removeAll { it.id == DEFAULT_PROFILE_ID }
-            onComplete(deleted && finishSiteCapsuleDeletion(capsuleId))
-        }
-    }
-
-    private fun finishSiteCapsuleDeletion(capsuleId: String): Boolean {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return false
-        if (capsule.profileId in lockedProfileIds) return false
-        if (activeCapsuleId == capsuleId) leaveSiteCapsule()
-        capsuleTabIds.remove(capsuleId)
-        return capsuleLibrary.remove(capsuleId)
-    }
-
-    fun siteCapsuleSourceIcon(capsuleId: String): Bitmap? {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return null
-        if (capsule.profileId in lockedProfileIds) return null
-        return capsuleLibrary.sourceIcon(capsuleId)
-    }
-
-    fun siteCapsuleCustomIcon(capsuleId: String): Bitmap? {
-        val capsule = siteCapsules.firstOrNull { it.id == capsuleId } ?: return null
-        if (capsule.profileId in lockedProfileIds) return null
-        return capsuleLibrary.customIcon(capsuleId)
-    }
-
-    fun siteCapsuleRenderedIcon(capsuleId: String): Bitmap? = capsuleLibrary.renderedIcon(capsuleId)
 
     internal fun refreshToppingCatalog() = toppingCatalog.refresh()
 
@@ -5084,12 +4655,6 @@ class BrowserController(
         }
     }
 
-    private fun reassignSiteCapsules(
-        sourceProfileId: String,
-        fallbackProfile: BrowserProfile,
-        excludedCapsuleId: String? = null,
-    ) = capsuleLibrary.reassign(sourceProfileId, fallbackProfile.id, excludedCapsuleId)
-
     fun hasTabCapacity(nowMillis: Long = System.currentTimeMillis()): Boolean =
         tabs.size - staleTabIds(nowMillis).size < MAX_TABS
 
@@ -5124,7 +4689,6 @@ class BrowserController(
             ).show()
             return selectedTabId
         }
-        if (activeCapsuleTabId != null) leaveSiteCapsule()
         clearPermissionActivity(selectedTabId)
         touchTab(selectedTabId, nowMillis)
         val resolvedUrl = if (initialUrl == BLANK_URL) {
@@ -5151,10 +4715,8 @@ class BrowserController(
             }
         }
         tabs += tab
-        syncOutbox.markTabPending(tab)
         updateSelectedTabId(tab.id)
         rememberSelectedTab(activeProfileId, tab.id)
-        syncOutbox.enqueueTab(tab.id)
         persist()
         return tab.id
     }
@@ -5202,10 +4764,6 @@ class BrowserController(
             profileId = openerTab?.profileId ?: activeProfileId,
         )
         tabs += tab
-        if (!transientPopup) {
-            syncOutbox.markTabPending(tab)
-            syncOutbox.enqueueTab(tab.id)
-        }
         if (transientPopup) transientPopupTabIds += tab.id
         persist()
         if (!transientPopup) {
@@ -5227,10 +4785,6 @@ class BrowserController(
         }
         if (opened.isEmpty()) return emptyList()
         tabs += opened
-        opened.forEach { tab ->
-            syncOutbox.markTabPending(tab)
-            syncOutbox.enqueueTab(tab.id)
-        }
         persist()
         tabStackController.create(opened.map(BrowserTab::id), deviceName.trim(), TabStackColor.Grape)
         return opened.map(BrowserTab::id)
@@ -5259,8 +4813,6 @@ class BrowserController(
             federatedLoginCompatibilityTabIds.remove(tab.id)
         }
         updateTab(tab.id) { current -> current.startingLoad(url = offer.targetUrl) }
-        tabs.firstOrNull { it.id == tab.id }?.let(syncOutbox::markTabPending)
-        syncOutbox.scheduleNavigation(tab.id)
         loadGeckoWithPrivacy(tab.id, view, offer.targetUrl)
         selectTab(tab.id)
     }
@@ -5427,7 +4979,6 @@ class BrowserController(
     private fun selectProfileNow(profileId: String): Boolean {
         if (!profilesEnabled || browsingDataClearPending) return false
         if (profileId == activeProfileId || profiles.none { it.id == profileId }) return false
-        if (activeCapsuleId != null) leaveSiteCapsule()
         dismissClosedTabUndo()
         val previousTabId = selectedTabId
         clearPermissionActivity(previousTabId)
@@ -5666,21 +5217,19 @@ class BrowserController(
         return true
     }
 
-    fun deleteProfile(profileId: String, excludedCapsuleId: String? = null): Boolean {
+    fun deleteProfile(profileId: String): Boolean {
         if (profileId in pendingProfileIsolationChanges) return false
         if (!BuildConfig.SYSTEM_WEBVIEW_ONLY &&
             profiles.firstOrNull { it.id == profileId }?.isolationEnabled == true
         ) return false
         return deleteProfileInternal(
             profileId = profileId,
-            excludedCapsuleId = excludedCapsuleId,
             recallAlreadyDeleted = false,
         )
     }
 
     fun deleteProfileAsync(
         profileId: String,
-        excludedCapsuleId: String? = null,
         onComplete: (Boolean) -> Unit,
     ) {
         val complete: (Boolean) -> Unit = { deleted ->
@@ -5699,7 +5248,7 @@ class BrowserController(
         }
         val isolated = profiles.firstOrNull { it.id == profileId }?.isolationEnabled == true
         if (!isolated || BuildConfig.SYSTEM_WEBVIEW_ONLY) {
-            deleteProfileRecallThenCommit(profileId, excludedCapsuleId, finish)
+            deleteProfileRecallThenCommit(profileId, finish)
             return
         }
         // Steps that can still fail run before Recall, which can't be restored once deleted.
@@ -5714,7 +5263,7 @@ class BrowserController(
                 if (pushCleared && !destroyed && canDeleteProfile(profileId) &&
                     profiles.firstOrNull { it.id == profileId }?.isolationEnabled == true
                 ) {
-                    deleteProfileRecallThenCommit(profileId, excludedCapsuleId, finish)
+                    deleteProfileRecallThenCommit(profileId, finish)
                 } else {
                     finish(false)
                 }
@@ -5724,14 +5273,12 @@ class BrowserController(
 
     private fun deleteProfileRecallThenCommit(
         profileId: String,
-        excludedCapsuleId: String?,
         finish: (Boolean) -> Unit,
     ) {
         recallRepository.deleteProfilesAsync(setOf(profileId)) { deleted ->
             finish(
                 deleted && !destroyed && canDeleteProfile(profileId) && deleteProfileInternal(
                     profileId = profileId,
-                    excludedCapsuleId = excludedCapsuleId,
                     recallAlreadyDeleted = true,
                 ),
             )
@@ -5753,7 +5300,6 @@ class BrowserController(
 
     private fun deleteProfileInternal(
         profileId: String,
-        excludedCapsuleId: String?,
         recallAlreadyDeleted: Boolean,
     ): Boolean {
         if (
@@ -5769,7 +5315,7 @@ class BrowserController(
         if (profileIndex < 0) return false
         if (closedTabUndoOffer?.tab?.profileId == profileId) dismissClosedTabUndo()
         val fallbackProfile = deletionFallbackProfile(profileId) ?: return false
-        val removedProfileTrailTabIds = (
+        val removedProfileTabIds = (
             tabs.asSequence() + snoozedTabs.asSequence().map { snoozed -> snoozed.tab }
         )
             .filter { tab -> tab.profileId == profileId && !tab.isIncognito }
@@ -5792,7 +5338,6 @@ class BrowserController(
         ) return false
         val historyMutation = historyRepository.clearProfiles(
             profileIds = setOf(profileId),
-            trailTabIds = removedProfileTrailTabIds,
             recallAlreadyDeleted = recallAlreadyDeleted,
         )
         if (!historyMutation.committed) return false
@@ -5801,10 +5346,9 @@ class BrowserController(
             history.clear()
             history += historyMutation.history
         }
-        reassignSiteCapsules(profileId, fallbackProfile, excludedCapsuleId)
         profileFavorites.forget(profileId)
         hiddenDistractions.forgetProfile(profileId)
-        removedProfileTrailTabIds.forEach { tabId ->
+        removedProfileTabIds.forEach { tabId ->
             geckoSessionStateStore.delete(tabId)
             webViewStateRepository.delete(tabId)
         }
@@ -5851,11 +5395,6 @@ class BrowserController(
         essentials.forgetProfile(profileId)
         profileLock.forget(profileId)
         profileWallpaperExecutor.executeIfRunning { profileWallpaperStore.delete(profileId) }
-        val profileTrailRedactions = store.loadPendingCandyTrailRedactions().filter { redaction ->
-            redaction.tabIds.any(removedProfileTrailTabIds::contains)
-        }
-        applyCandyTrailRedactions(profileTrailRedactions)
-        candyTrailRepository.processPendingRedactions()
         if (profileId == activeProfileId) {
             activeProfileId = fallbackProfile.id
             profileWallpapers.refreshNewTab()
@@ -5875,7 +5414,6 @@ class BrowserController(
             updateSelectedTabId(fallbackSelection)
             rememberSelectedTab(fallbackProfile.id, fallbackSelection)
         }
-        reconcileCandyTrailForks(System.currentTimeMillis())
         persist()
         previewToRecreate?.let(::createExternalLinkPreviewRuntime)
         return true
@@ -5891,7 +5429,6 @@ class BrowserController(
             profiles.none { it.id == profileId }
         ) return false
         val targetIsSynced = isSyncedProfile(profileId)
-        val targetSyncs = isSyncTargetProfile(profileId)
         if (sourceTab.isIncognito && targetIsSynced) return false
         if (sourceTab.profileId == activeProfileId && activeTabs.size == 1 && tabs.size >= MAX_TABS) {
             Toast.makeText(
@@ -5902,16 +5439,11 @@ class BrowserController(
             return false
         }
         val sourceIndex = activeTabs.indexOfFirst { it.id == tabId }
-        if (isSyncTargetProfile(sourceTab.profileId)) syncOutbox.enqueueClose(sourceTab)
         val movedTab = sourceTab.copy(
             profileId = profileId,
             isIncognito = sourceTab.isIncognito && !targetIsSynced,
             blockedCount = 0,
-            syncCandyId = if (targetSyncs && !sourceTab.isIncognito) {
-                sourceTab.syncCandyId ?: UUID.randomUUID().toString()
-            } else {
-                null
-            },
+            syncCandyId = null,
         )
         if (tabId == selectedTabId) clearPermissionActivity(tabId)
         clearPrivacyDataForTab(tabId)
@@ -5927,10 +5459,6 @@ class BrowserController(
             profileId,
             TabPinningRules.orderedTabs(tabs.filter { it.profileId == profileId }),
         )
-        if (targetSyncs && !movedTab.isIncognito) {
-            syncOutbox.markTabPending(movedTab)
-            syncOutbox.enqueueTab(movedTab.id)
-        }
         if (tabId == selectedTabId) {
             updateSelectedTabId(
                 activeTabs.getOrNull(sourceIndex.coerceAtMost(activeTabs.lastIndex))?.id
@@ -5939,7 +5467,6 @@ class BrowserController(
             touchTab(selectedTabId, System.currentTimeMillis())
             rememberSelectedTab(activeProfileId, selectedTabId)
         }
-        reconcileCandyTrailForks(System.currentTimeMillis())
         persist()
         return true
     }
@@ -6534,7 +6061,6 @@ class BrowserController(
         }
         recovery.restored = true
         navigationSourceTabs.remove(event.tabId)
-        syncOutbox.forgetNavigation(event.tabId)
         pageUrls[event.tabId] = recovery.sourceTab.url
         updateTab(event.tabId) { tab ->
             tab.copy(
@@ -7169,7 +6695,6 @@ class BrowserController(
 
     fun selectTab(tabId: String) {
         if (browsingDataClearPending || activeTabs.none { it.id == tabId }) return
-        if (activeCapsuleTabId != null && activeCapsuleTabId != tabId) leaveSiteCapsule()
         val nowMillis = System.currentTimeMillis()
         touchTab(selectedTabId, nowMillis)
         touchTab(tabId, nowMillis)
@@ -7257,16 +6782,10 @@ class BrowserController(
                 error = null,
                 failureKind = null,
                 httpStatusCode = null,
-                syncCandyId = when {
-                    enabled -> null
-                    isBoundSyncProfile(it.profileId) ->
-                        it.syncCandyId ?: UUID.randomUUID().toString()
-                    else -> it.syncCandyId
-                },
+                syncCandyId = if (enabled) null else it.syncCandyId,
             )
         }
         if (wasLastIncognitoTab) clearIncognitoProfile()
-        reconcileCandyTrailForks(System.currentTimeMillis())
         engineViewRevision++
         persist()
         return true
@@ -7287,14 +6806,11 @@ class BrowserController(
             isSyncedProfile(closingTab.profileId), hiddenByLock = privateTabsLock.hides(closingTab))
         if (offerUndo) dismissClosedTabUndo()
         val closedAtMillis = android.os.SystemClock.elapsedRealtime()
-        val originalTrail = candyTrails[tabId]
         val originalPreview = previews[tabId]
         val originalFavicon = favicons[tabId]
         val originalStack = tabStacks.firstOrNull { tabId in it.tabIds }
         val wasSelected = selectedTabId == tabId
         val originalTabIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
-        syncOutbox.enqueueClose(closingTab)
-        if (activeCapsuleTabId == tabId) leaveSiteCapsule()
         val closesLastIncognitoTab =
             closingTab.isIncognito && tabs.count(BrowserTab::isIncognito) == 1
         if (closesLastIncognitoTab) prepareIncognitoProfileForRemoval()
@@ -7313,11 +6829,9 @@ class BrowserController(
             )
             touchTab(selectedTabId, nowMillis)
             rememberSelectedTab(activeProfileId, selectedTabId)
-            syncOutbox.markTabPending(selectedTab)
         }
         // Also when a fresh private tab replaced the last one: the closed session's data must go.
         if (closesLastIncognitoTab) clearIncognitoProfile()
-        reconcileCandyTrailForks(nowMillis)
         persist()
         if (canUndo) {
             closedTabUndo.keep(
@@ -7330,7 +6844,6 @@ class BrowserController(
                     closedAtMillis = closedAtMillis,
                 ),
                 snapshot = ClosedTabUndo.Snapshot(
-                    trail = originalTrail,
                     preview = originalPreview,
                     favicon = originalFavicon,
                     stack = originalStack,
@@ -7367,17 +6880,11 @@ class BrowserController(
                 ),
             )
         }
-        snapshot.trail?.let { candyTrails[token.tab.id] = it }
         snapshot.preview?.takeUnless(Bitmap::isRecycled)?.let { previewCache.put(token.tab.id, it) }
         snapshot.favicon?.takeUnless(Bitmap::isRecycled)?.let { tabFavicons.store(token.tab.id, it) }
         closedTabUndo.clear()
         updateSelectedTabId(result.selectedTabId)
         rememberSelectedTab(activeProfileId, selectedTabId)
-        reconcileCandyTrailForks(System.currentTimeMillis())
-        restoreSnoozedCandyTrail(token.tab)
-        syncOutbox.markTabPending(token.tab)
-        syncOutbox.enqueueTab(token.tab.id, forceOpen = true)
-        syncOutbox.enqueueOrder(token.tab.profileId)
         persist()
         return true
     }
@@ -7386,7 +6893,6 @@ class BrowserController(
         if (token == null || token != closedTabUndoOffer) return
         geckoSessionStateStore.delete(token.tab.id)
         webViewStateRepository.delete(token.tab.id)
-        candyTrailRepository.delete(token.tab.id)
         previewRepository.delete(token.tab.id)
         closedTabUndo.clear()
     }
@@ -7569,8 +7075,6 @@ class BrowserController(
             )
         ) return null
 
-        syncOutbox.enqueueClose(tab)
-        if (activeCapsuleTabId == tabId) leaveSiteCapsule()
         removeTabRuntimeForSnooze(tab)
         tabs.clear()
         tabs += updatedTabs
@@ -7581,7 +7085,6 @@ class BrowserController(
             updateSelectedTabId(updatedSelection)
             rememberSelectedTab(activeProfileId, selectedTabId)
         }
-        reconcileCandyTrailForks(nowMillis)
         persist()
         snoozeScheduler.schedule(snoozedTabs, nowMillis)
         runCatching(requestSnoozeNotificationPermission)
@@ -7640,10 +7143,6 @@ class BrowserController(
         updateSelectedTabId(result.selectedTabId)
         if (selectedTabId == result.restoredTab.id) activeProfileId = result.restoredTab.profileId
         rememberSelectedTab(activeProfileId, selectedTabId)
-        reconcileCandyTrailForks(nowMillis)
-        restoreSnoozedCandyTrail(result.restoredTab)
-        syncOutbox.markTabPending(result.restoredTab)
-        syncOutbox.enqueueTab(result.restoredTab.id)
         persist()
         snoozeScheduler.schedule(result.snoozedTabs, nowMillis)
         return true
@@ -7699,10 +7198,6 @@ class BrowserController(
         snoozedTabs.clear()
         snoozedTabs += remaining
         startupCoordinator.markSnoozedTabsMutated()
-        reconcileCandyTrailForks(nowMillis)
-        restoreSnoozedCandyTrail(restoredTab)
-        syncOutbox.markTabPending(restoredTab)
-        syncOutbox.enqueueTab(restoredTab.id)
         persist()
         snoozeScheduler.schedule(remaining, nowMillis)
         return true
@@ -7714,122 +7209,9 @@ class BrowserController(
         startupCoordinator.markSnoozedTabsMutated()
         snoozedTabs.clear()
         snoozedTabs += remaining
-        candyTrails.remove(tabId)
-        candyTrailGenerations.remove(tabId)
-        candyTrailRepository.delete(tabId)
-        reconcileCandyTrailForks(System.currentTimeMillis())
         geckoSessionStateStore.delete(tabId)
         webViewStateRepository.delete(tabId)
         snoozeScheduler.schedule(remaining)
-        return true
-    }
-
-    fun candyTrail(tabId: String): CandyTrail = candyTrails[tabId] ?: CandyTrail(tabId)
-
-    fun forkCandyTrailNode(tabId: String, nodeId: String): String? {
-        val nowMillis = System.currentTimeMillis()
-        touchTab(tabId, nowMillis)
-        pruneStaleTabs(nowMillis)
-        val originTab = activeTabs.firstOrNull { it.id == tabId } ?: return null
-        val trail = candyTrails[tabId] ?: return null
-        val node = trail.nodes.firstOrNull { it.id == nodeId } ?: return null
-        if (!CandyTrailForkRules.canCreateFork(tabs.size, MAX_TABS)) {
-            showTabLimitReached()
-            return null
-        }
-        val destinationTab = newTabState(
-            url = node.url,
-            nowMillis = nowMillis,
-            isIncognito = originTab.isIncognito,
-        ).copy(title = node.title.ifBlank { AddressResolver.displayText(node.url) })
-        val forkedTrail = CandyTrailForkRules.create(
-            trail = trail,
-            originTab = originTab.toCandyTrailForkTab(),
-            originNodeId = nodeId,
-            destinationTab = destinationTab.toCandyTrailForkTab(),
-            createdAt = nowMillis,
-        ) ?: return null
-
-        touchTab(selectedTabId, nowMillis)
-        tabs += destinationTab
-        setCandyTrail(originTab, forkedTrail)
-        updateSelectedTabId(destinationTab.id)
-        rememberSelectedTab(activeProfileId, destinationTab.id)
-        persist()
-        return destinationTab.id
-    }
-
-    fun activateCandyTrailFork(tabId: String, forkId: String): String? {
-        val nowMillis = System.currentTimeMillis()
-        touchTab(tabId, nowMillis)
-        pruneStaleTabs(nowMillis)
-        val originTab = activeTabs.firstOrNull { it.id == tabId } ?: return null
-        val trail = candyTrails[tabId] ?: return null
-        val fork = trail.forks.firstOrNull { it.id == forkId } ?: return null
-        val openDestination = fork.destinationTabId?.let { destinationId ->
-            activeTabs.firstOrNull { destination ->
-                destination.id == destinationId &&
-                    destination.profileId == originTab.profileId &&
-                    destination.isIncognito == originTab.isIncognito
-            }
-        }
-        if (openDestination != null) {
-            selectTab(openDestination.id)
-            return openDestination.id
-        }
-        if (!CandyTrailForkRules.canCreateFork(tabs.size, MAX_TABS)) {
-            showTabLimitReached()
-            return null
-        }
-        val destinationTab = newTabState(
-            url = fork.url,
-            nowMillis = nowMillis,
-            isIncognito = originTab.isIncognito,
-        ).copy(title = fork.title.ifBlank { AddressResolver.displayText(fork.url) })
-        val reopenedTrail = CandyTrailForkRules.reopen(
-            trail = trail,
-            forkId = forkId,
-            originTab = originTab.toCandyTrailForkTab(),
-            destinationTab = destinationTab.toCandyTrailForkTab(),
-            reopenedAt = nowMillis,
-        ) ?: return null
-
-        touchTab(selectedTabId, nowMillis)
-        tabs += destinationTab
-        setCandyTrail(originTab, reopenedTrail)
-        updateSelectedTabId(destinationTab.id)
-        rememberSelectedTab(activeProfileId, destinationTab.id)
-        persist()
-        return destinationTab.id
-    }
-
-    fun navigateToCandyTrailNode(tabId: String, nodeId: String): Boolean {
-        val tab = activeTabs.firstOrNull { it.id == tabId } ?: return false
-        val trail = candyTrails[tabId] ?: return false
-        val node = trail.nodes.firstOrNull { it.id == nodeId } ?: return false
-        val selectedTrail = CandyTrailRules.selectNode(trail, nodeId, System.currentTimeMillis())
-            ?: return false
-        setCandyTrail(tab, selectedTrail)
-        pendingCandyTrailTargets[tabId] = nodeId
-        selectTab(tabId)
-
-        val existingSession = browserEngineSessions[tabId]
-        val binding = candyTrailHistoryBindings[tabId] ?: CandyTrailHistoryBinding()
-        val targetIndex = CandyTrailHistoryReconciler.indexOfNode(binding, nodeId)
-        updateTab(tabId) {
-            it.copy(url = node.url, title = node.title, isLoading = true, progress = 0)
-        }
-        if (existingSession == null) {
-            browserEngineSessionFor(tabId)
-        } else if (targetIndex != null && targetIndex != binding.currentIndex) {
-            pendingBrowserEngineLoadRequests.remove(tabId)
-            existingSession.goToHistoryIndex(targetIndex)
-        } else if (targetIndex == binding.currentIndex && pageUrls[tabId] == node.url) {
-            pendingCandyTrailTargets.remove(tabId)
-            updateTab(tabId) { current -> current.copy(isLoading = false, progress = 100) }
-        } else {
-            loadGeckoWithPrivacy(tabId, existingSession, node.url)
-        }
         return true
     }
 
@@ -7841,25 +7223,11 @@ class BrowserController(
         if (!selectedTab.canGoBack) return
         val session = browserEngineSessions[selectedTabId] ?: return
         pendingBrowserEngineLoadRequests.remove(selectedTabId)
-        val capsule = activeCapsuleForTab(selectedTabId)
-        val targetUrl = session.historyUrlAtOffset(-1)
-        if (
-            capsule != null &&
-            targetUrl != null &&
-            CapsuleNavigationRules.decide(capsule, targetUrl) ==
-            CapsuleNavigationDecision.OpenInFullCandy
-        ) {
-            leaveSiteCapsule()
-        }
         session.execute(BrowserEngineCommands.back())
     }
     fun goForward() {
         if (!selectedTab.canGoForward) return
         pendingBrowserEngineLoadRequests.remove(selectedTabId)
-        val binding = candyTrailHistoryBindings[selectedTabId]
-        binding?.entries?.getOrNull(binding.currentIndex + 1)?.nodeId?.let { targetNodeId ->
-            pendingCandyTrailTargets[selectedTabId] = targetNodeId
-        }
         browserEngineSessions[selectedTabId]?.execute(BrowserEngineCommands.forward())
     }
     fun reload() {
@@ -8017,10 +7385,9 @@ class BrowserController(
         val closeIds = confirmedTabIds.filter(currentlyClosable::contains)
         if (closeIds.isEmpty()) return 0
         val removedIncognitoTab = tabs.any { it.id in closeIds && it.isIncognito }
-        tabs.filter { it.id in closeIds }.forEach(syncOutbox::enqueueClose); closeIds.forEach(::removeTabResources)
+        closeIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in closeIds }
         if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) clearIncognitoProfile()
-        reconcileCandyTrailForks(System.currentTimeMillis())
         persist()
         return closeIds.size
     }
@@ -8093,23 +7460,6 @@ class BrowserController(
         if (linkLongPressAction == action) return
         linkLongPressAction = action
         store.saveLinkLongPressAction(action)
-    }
-
-    fun updateBrowserMenuLocation(
-        entry: BrowserMenuEntry,
-        location: BrowserMenuLocation,
-    ) {
-        val updated = BrowserMenuLayoutRules.update(browserMenuLayout, entry, location)
-        if (updated == browserMenuLayout) return
-        browserMenuLayout = updated
-        store.saveBrowserMenuLayout(updated)
-    }
-
-    fun updateLinkPeekActionLayout(layout: LinkPeekActionLayout) {
-        val normalized = LinkPeekActionLayoutRules.normalize(layout)
-        if (linkPeekActionLayout == normalized) return
-        linkPeekActionLayout = normalized
-        store.saveLinkPeekActionLayout(normalized)
     }
 
     fun updateFullImmersiveModeEnabled(enabled: Boolean) {
@@ -8467,31 +7817,6 @@ class BrowserController(
                 }
             }
         }
-    }
-
-    fun configureSync(settings: SyncConnectionSettings): Boolean =
-        settings.localProfileId
-            ?.takeIf { profileId -> localProfiles.any { it.id == profileId } }
-            ?.let { syncRepository.configure(settings) }
-            ?: false
-
-    fun enrollSync(
-        serverPassword: CharArray,
-        passphrase: CharArray,
-        onComplete: (SyncEnrollmentOutcome) -> Unit,
-    ) {
-        syncRepository.enroll(serverPassword, passphrase).whenComplete { outcome, _ ->
-            mainHandler.post {
-                if (!destroyed) {
-                    onComplete(outcome ?: SyncEnrollmentOutcome.Failed)
-                    if (outcome == SyncEnrollmentOutcome.Enrolled) syncRepository.refresh()
-                }
-            }
-        }
-    }
-
-    fun refreshSync() {
-        syncRepository.refresh()
     }
 
     fun onAppearanceConfigurationChanged() {
@@ -8997,16 +8322,6 @@ class BrowserController(
         snoozeScheduler.schedule(emptyList())
         previewCache.clear()
         tabFavicons.clearAll()
-        candyTrailEpoch++
-        candyTrailGenerations.clear()
-        candyTrailHistoryBindings.clear()
-        pendingCandyTrailTargets.clear()
-        pendingCandyTrailRestoreIds.clear()
-        candyTrailRedactionsDuringRestore.clear()
-        isCandyTrailRestoreInProgress = false
-        suppressedCandyTrailTabIds += tabs.map(BrowserTab::id)
-        candyTrails.clear()
-        candyTrailRepository.clear()
         closeFindInPage(); findInPage.clearHistory()
         geckoSessionStateStore.clear()
         webViewStateRepository.clear()
@@ -9054,7 +8369,7 @@ class BrowserController(
                 val ready = listOf(
                     previewRepository.flush(), faviconRepository.flush(),
                     favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity).flush(),
-                    candyTrailRepository.flush(), candyRuleRepository.flush(),
+                    candyRuleRepository.flush(),
                     userScriptRepository.flush(), protectionReport.flushAndAwait(),
                     store.flush(), permissionStore.flush(), webViewStateRepository.flush(),
                     geckoSessionStateStore.flush(), historyRepository.flush(),
@@ -9085,8 +8400,6 @@ class BrowserController(
         hasResumedOnce = true
         if (resumedPreviously) {
             reloadHistory()
-            applyCandyTrailRedactions(store.loadPendingCandyTrailRedactions())
-            candyTrailRepository.processPendingRedactions()
         }
         isActivityResumed = true
         if (!isInPictureInPicture && !pictureInPictureTransitionPending) {
@@ -9304,8 +8617,6 @@ class BrowserController(
         memoryPressure.close()
         SnoozeRuntimeRegistry.unregister(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.unregister(closeAllPrivateTabsCallback)
-        syncOutbox.close()
-        if (syncRepositoryDelegate.isInitialized()) syncRepository.close()
         closeFindInPage()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         clearGeckoMediaPresentation()
@@ -9400,15 +8711,6 @@ class BrowserController(
         previewCache.release()
         tabFavicons.release()
         privacySnapshots.clear()
-        candyTrailEpoch++
-        candyTrailHistoryBindings.clear()
-        pendingCandyTrailTargets.clear()
-        pendingCandyTrailRestoreIds.clear()
-        candyTrailRedactionsDuringRestore.clear()
-        isCandyTrailRestoreInProgress = false
-        suppressedCandyTrailTabIds.clear()
-        candyTrails.clear()
-        candyTrailGenerations.clear()
     }
 
     private fun browserEngineSessionFor(
@@ -9435,7 +8737,6 @@ class BrowserController(
                 privacyEventSink = GeckoPrivacyEventSink { event ->
                     mainHandler.post { onGeckoPrivacyEvent(tab.id, event) }
                 },
-                trailHistoryEventSink = ::onGeckoTrailHistoryEvent,
                 eventSink = ::onGeckoEngineEvent,
             ).also { session ->
                 onDeviceTranslation.attach(tab.id, session.pageTranslation())
@@ -9777,19 +9078,7 @@ class BrowserController(
             }
             return GeckoNavigationRequestDecision.Allow
         }
-        val capsule = activeCapsuleForTab(tabId) ?: return GeckoNavigationRequestDecision.Allow
-        if (
-            CapsuleNavigationRules.decide(capsule, request.url) !=
-            CapsuleNavigationDecision.OpenInFullCandy
-        ) {
-            return GeckoNavigationRequestDecision.Allow
-        }
-        mainHandler.post {
-            if (!destroyed && browserEngineSessions[tabId] === session) {
-                openCapsuleTargetInFullCandy(tabId, request.url)
-            }
-        }
-        return GeckoNavigationRequestDecision.Deny
+        return GeckoNavigationRequestDecision.Allow
     }
 
     private fun onGeckoNewSession(
@@ -11043,10 +10332,6 @@ class BrowserController(
 
     private fun onGeckoEngineEvent(event: BrowserEngineEvent) {
         if (destroyed || browserEngineSessions[event.tabId] == null) return
-        if (syncOutbox.ignoreSupersededRemoteNavigationEvent(event)) {
-            engineViewRevision++
-            return
-        }
         val recoveredNavigation = externalAppNavigationRecoveries[event.tabId]
             ?.takeIf { recovery -> recovery.restored }
         if (
@@ -11179,7 +10464,6 @@ class BrowserController(
                         httpStatusCode = null,
                     )
                 }
-                syncOutbox.markLocalNavigationPending(event.tabId, event.address)
             }
             BrowserEngineEventType.NavigationCommitted -> {
                 navigationSourceTabs.remove(event.tabId)
@@ -11212,16 +10496,7 @@ class BrowserController(
                     val committedTitle = event.title.orEmpty()
                         .ifBlank { currentTab?.title.orEmpty() }
                     if (recordHistory(event.tabId, committedUrl, committedTitle)) captureRecall(event.tabId)
-                    refineGeckoCandyTrailTitle(
-                        tabId = event.tabId,
-                        url = committedUrl,
-                        title = committedTitle,
-                    )
                 }
-                syncOutbox.scheduleNavigation(
-                    tabId = event.tabId,
-                    remoteNavigationFinished = true,
-                )
                 persist()
                 committedUrl?.let { url ->
                     addressBar.scheduleAutoDockProbe(event.tabId, url)
@@ -11235,7 +10510,6 @@ class BrowserController(
                 }
                 navigationSourceTabs.remove(event.tabId)
                 externalNavigationGrants.remove(event.tabId)
-                syncOutbox.forgetNavigation(event.tabId)
                 connectivityMonitor.refresh()
                 updateTab(event.tabId) { tab ->
                     tab.copy(
@@ -11281,18 +10555,12 @@ class BrowserController(
                 val effectiveChangedUrl = event.address ?: currentTab?.url
                 val changedTitle = event.title?.takeIf(String::isNotBlank)
                 if (effectiveChangedUrl != null && changedTitle != null) {
-                    refineGeckoCandyTrailTitle(event.tabId, effectiveChangedUrl, changedTitle)
                     retitleHistoryVisit(event.tabId, effectiveChangedUrl, changedTitle)
-                }
-                if (currentTab?.isLoading == true && event.isLoading == false) {
-                    syncOutbox.clearRemoteNavigationTracking(event.tabId)
                 }
                 if (currentTab?.isLoading == false) {
                     if (event.isLoading != true &&
                         normalizedChangedUrl != null && normalizedChangedUrl != previousUrl) {
                         refreshGeckoSafeAreaForSameDocumentNavigation(event.tabId)
-                        syncOutbox.markLocalNavigationPending(event.tabId, normalizedChangedUrl)
-                        syncOutbox.scheduleNavigation(event.tabId)
                         addressBar.scheduleAutoDockProbe(event.tabId, normalizedChangedUrl)
                         if (BrowsingLibraryRules.recordsSameDocumentVisit(previousUrl, normalizedChangedUrl)) {
                             recordHistory(event.tabId, normalizedChangedUrl, event.title ?: currentTab.title)
@@ -11307,7 +10575,6 @@ class BrowserController(
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
                 cancelPendingGeckoPreviewCapture(event.tabId)
-                syncOutbox.forgetNavigation(event.tabId)
                 if (geckoMediaPresentation?.tabId == event.tabId) {
                     clearGeckoMediaPresentation()
                 }
@@ -11333,7 +10600,6 @@ class BrowserController(
                 externalAppNavigationRecoveries.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
-                syncOutbox.forgetNavigation(event.tabId)
                 if (geckoMediaPresentation?.tabId == event.tabId) {
                     clearGeckoMediaPresentation()
                 }
@@ -11358,71 +10624,6 @@ class BrowserController(
         isImeVisible = lastWindowInsets?.isVisible(WindowInsetsCompat.Type.ime()) == true,
         browserChromeOwnsIme = browserChromeOwnsIme,
     )
-
-    private fun onGeckoTrailHistoryEvent(
-        session: AndroidBrowserEngineSessionPort,
-        event: GeckoCandyTrailHistoryEvent,
-    ) {
-        if (browserEngineSessions[event.tabId] !== session) return
-        persistBrowserEngineSessionState(event.tabId, session)
-        reconcileCandyTrailHistory(
-            tabId = event.tabId,
-            snapshot = event.snapshot,
-            title = event.title,
-        )
-    }
-
-    private fun reconcileCandyTrailHistory(
-        tabId: String,
-        snapshot: CandyTrailHistorySnapshot,
-        title: String,
-    ) {
-        if (isSessionEphemeralTab(tabId)) return
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return
-        if (snapshot.currentIndex !in snapshot.urls.indices) return
-        val currentUrl = snapshot.urls[snapshot.currentIndex]
-        if (tabId in suppressedCandyTrailTabIds) {
-            if (currentUrl == pageUrls[tabId]) return
-            suppressedCandyTrailTabIds.remove(tabId)
-        }
-        val pendingTargetNodeId = pendingCandyTrailTargets[tabId]?.takeIf { targetNodeId ->
-            candyTrails[tabId]?.nodes?.any { node ->
-                node.id == targetNodeId && node.url == currentUrl
-            } == true
-        }
-        if (pendingTargetNodeId != null) {
-            pendingCandyTrailTargets.remove(tabId)
-        }
-        val result = CandyTrailHistoryReconciler.reconcile(
-            trail = candyTrails[tabId],
-            tabId = tabId,
-            previous = candyTrailHistoryBindings[tabId] ?: CandyTrailHistoryBinding(),
-            snapshot = snapshot,
-            title = title.ifBlank { tab.title },
-            visitedAt = System.currentTimeMillis(),
-            pendingTargetNodeId = pendingTargetNodeId,
-        )
-        candyTrailHistoryBindings[tabId] = result.binding
-        setCandyTrail(tab, result.trail)
-    }
-
-    private fun refineGeckoCandyTrailTitle(tabId: String, url: String, title: String) {
-        if (title.isBlank() || isSessionEphemeralTab(tabId)) return
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return
-        if (isSyncedProfile(tab.profileId)) return
-        val trail = candyTrails[tabId] ?: return
-        val refined = CandyTrailHistoryReconciler.refineCurrentTitle(
-            trail = trail,
-            url = url,
-            title = title,
-            visitedAt = System.currentTimeMillis(),
-        )
-        if (refined == trail) return
-        setCandyTrail(
-            tab,
-            refined,
-        )
-    }
 
     private fun closeBrowserEngineSession(tabId: String) {
         crashedTabs.clear(tabId)
@@ -11589,27 +10790,6 @@ class BrowserController(
         closeBrowserEngineSession(tabId)
         residentSessionAccess.forget(tabId)
         updateTab(tabId) { it.copy(isLoading = false) }
-    }
-
-    private fun activeCapsuleForTab(tabId: String): SiteCapsule? = activeSiteCapsule
-        ?.takeIf { activeCapsuleTabId == tabId && selectedTabId == tabId }
-
-    private fun openCapsuleTargetInFullCandy(tabId: String, targetUrl: String) {
-        val capsule = activeCapsuleForTab(tabId) ?: return
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return
-        val transition = CapsuleFullCandyTransitionRules.resolve(
-            capsule = capsule,
-            activeCapsuleTabId = activeCapsuleTabId,
-            selectedTabId = selectedTabId,
-            selectedProfileId = tab.profileId,
-            selectedTabIsPrivate = tab.isIncognito,
-            targetUrl = targetUrl,
-        ) as? CapsuleFullCandyTransition.OpenTargetInNewTab ?: return
-        leaveSiteCapsule()
-        val previousTabId = selectedTabId
-        if (createTab(transition.targetUrl, isIncognito = false) == previousTabId) {
-            submitAddress(transition.targetUrl)
-        }
     }
 
     private fun openUserScriptTab(request: UserScriptOpenTabRequest) {
@@ -11895,7 +11075,6 @@ class BrowserController(
                     !isQuarantinedPopup(tabId) &&
                     tabs.any { tab -> tab.id == tabId }
                 ) {
-                    leaveSiteCapsule()
                     selectTab(tabId)
                 }
             },
@@ -12080,46 +11259,6 @@ class BrowserController(
         if (blockerFlushScheduled.compareAndSet(false, true)) {
             mainHandler.postDelayed(blockerCountFlush, BLOCKER_COUNT_FLUSH_DELAY_MS)
         }
-    }
-
-    private fun updateCandyTrailPage(tabId: String, url: String, title: String) {
-        if (isSessionEphemeralTab(tabId)) return
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return
-        if (isSyncedProfile(tab.profileId)) return
-        if (tabId in suppressedCandyTrailTabIds || pageUrls[tabId] != url) return
-        val nowMillis = System.currentTimeMillis()
-        val trail = candyTrails[tabId]
-        if (trail == null) {
-            setCandyTrail(
-                tab,
-                CandyTrailRules.recordNavigation(
-                    current = null,
-                    tabId = tabId,
-                    url = url,
-                    title = title,
-                    visitedAt = nowMillis,
-                ),
-            )
-            return
-        }
-        setCandyTrail(
-            tab,
-            CandyTrailRules.updateCurrentPage(
-                trail = trail,
-                url = url,
-                title = title,
-                visitedAt = nowMillis,
-            ),
-        )
-    }
-
-    private fun setCandyTrail(tab: BrowserTab, trail: CandyTrail) {
-        if (isSyncedProfile(tab.profileId)) return
-        if (isSessionEphemeralTab(tab.id)) return
-        if (candyTrails[tab.id] == trail) return
-        candyTrailGenerations[tab.id] = candyTrailGenerations.getOrDefault(tab.id, 0) + 1
-        candyTrails[tab.id] = trail
-        if (tab.id !in pendingCandyTrailRestoreIds) candyTrailRepository.save(tab, trail)
     }
 
     /** Remembers the loaded page in Recall (PRO28-03), unless it is private or Recall is off or clearing. */
@@ -12385,80 +11524,6 @@ class BrowserController(
         )
     }
 
-    private fun restorePersistedCandyTrails() {
-        isCandyTrailRestoreInProgress = true
-        pendingCandyTrailRestoreIds += tabs.asSequence()
-            .filterNot(BrowserTab::isIncognito)
-            .map(BrowserTab::id)
-        val restoreEpoch = candyTrailEpoch
-        val restoreGenerations = tabs.associate { tab ->
-            tab.id to candyTrailGenerations.getOrDefault(tab.id, 0)
-        }
-        candyTrailRepository.restore(
-            tabs = tabs.toList(),
-            retainedTabIds = snoozedTabs.mapTo(linkedSetOf()) { it.tab.id },
-            onLoaded = { tabId, restoredTrail -> mainHandler.post {
-                val tab = tabs.firstOrNull { it.id == tabId && !it.isIncognito }
-                val runtimeTrail = candyTrails[tabId]
-                val generationUnchanged = candyTrailGenerations.getOrDefault(tabId, 0) ==
-                    restoreGenerations[tabId]
-                if (
-                    !destroyed &&
-                    candyTrailEpoch == restoreEpoch &&
-                    tab != null
-                ) {
-                    val safeRestoredTrail = candyTrailRedactionsDuringRestore
-                        .asSequence()
-                        .filter { redaction -> tabId in redaction.tabIds }
-                        .fold(restoredTrail) { current, redaction ->
-                            CandyTrailRules.removeVisitedRange(
-                                trail = current,
-                                sinceInclusiveMillis = redaction.sinceInclusiveMillis,
-                                untilExclusiveMillis = redaction.untilExclusiveMillis,
-                            )
-                        }
-                    val runtimeBinding = candyTrailHistoryBindings[tabId]
-                    val mergeResult = if (!generationUnchanged && runtimeTrail != null) {
-                        CandyTrailRules.mergeRestoredWithRuntime(safeRestoredTrail, runtimeTrail)
-                    } else {
-                        null
-                    }
-                    val mergedTrail = mergeResult?.trail ?: safeRestoredTrail
-                    val reconciledTrail = CandyTrailForkRules.reconcile(
-                        trail = mergedTrail,
-                        originTab = tab.toCandyTrailForkTab(),
-                        openTabs = tabs.map(BrowserTab::toCandyTrailForkTab),
-                        reconciledAt = System.currentTimeMillis(),
-                    )
-                    candyTrails[tabId] = reconciledTrail
-                    if (mergeResult != null && runtimeBinding != null) {
-                        candyTrailHistoryBindings[tabId] = CandyTrailHistoryReconciler.remapNodeIds(
-                            runtimeBinding,
-                            mergeResult.runtimeNodeIds,
-                        )
-                    } else {
-                        candyTrailHistoryBindings.remove(tabId)
-                    }
-                    candyTrailGenerations[tabId] =
-                        candyTrailGenerations.getOrDefault(tabId, 0) + 1
-                    pendingCandyTrailRestoreIds.remove(tabId)
-                    candyTrailRepository.save(tab, reconciledTrail)
-                }
-            } },
-            onComplete = { mainHandler.post {
-                isCandyTrailRestoreInProgress = false
-                candyTrailRedactionsDuringRestore.clear()
-                val unresolvedIds = pendingCandyTrailRestoreIds.toList()
-                pendingCandyTrailRestoreIds.clear()
-                unresolvedIds.forEach { tabId ->
-                    val tab = tabs.firstOrNull { it.id == tabId && !it.isIncognito }
-                    val trail = candyTrails[tabId]
-                    if (tab != null && trail != null) candyTrailRepository.save(tab, trail)
-                }
-            } },
-        )
-    }
-
     private val blockerCountFlush = object : Runnable {
         override fun run() {
             pendingBlockedCounts.forEach { (tabId, count) ->
@@ -12589,199 +11654,8 @@ class BrowserController(
         }
     }
 
-    private fun syncProtectedRuntimeTabIds(): Set<String> = buildSet {
-        addAll(activeFederatedLoginFlowTabIds())
-        addAll(transientPopupTabIds)
-        addAll(syncOutbox.pendingLocalNavigationUrls.keys)
-        pendingPopupNavigations.forEach { (popupTabId, pending) ->
-            add(popupTabId)
-            add(pending.openerTabId)
-        }
-    }
-
     private fun savePersistentFilterRules() {
         candyRuleRepository.save(filterBook.persistentRules())
-    }
-
-    private fun applySyncRepositoryState(state: SyncRepositoryState) {
-        syncState = state
-        val currentDeviceId = state.currentDeviceId
-        val settings = state.settings
-        val boundProfileId = settings?.localProfileId
-            ?.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: activeProfileId.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: localProfiles.firstOrNull()?.id
-        if (
-            currentDeviceId != null &&
-            settings != null &&
-            settings.localProfileId == null &&
-            boundProfileId != null
-        ) {
-            syncRepository.configure(settings.copy(localProfileId = boundProfileId))
-        }
-        profiles.indices.forEach { index ->
-            val profile = profiles[index]
-            if (!profile.isSynced) {
-                val linkedDeviceId = currentDeviceId.takeIf { profile.id == boundProfileId }
-                if (profile.linkedSyncDeviceId != linkedDeviceId) {
-                    profiles[index] = profile.copy(linkedSyncDeviceId = linkedDeviceId)
-                }
-            }
-        }
-        val remoteById = state.profiles
-            .filterNot { it.deviceId == currentDeviceId }
-            .associateBy(SyncProfile::deviceId)
-        syncOutbox.pendingLocalNavigationUrls.entries.removeAll { (tabId, expectedUrl) ->
-            val tab = tabs.firstOrNull { candidate -> candidate.id == tabId }
-                ?: return@removeAll true
-            val candyId = tab.syncCandyId ?: return@removeAll true
-            val targetDeviceId = profileForId(tab.profileId)?.syncedDeviceId
-                ?: currentDeviceId.takeIf { tab.profileId == boundProfileId }
-                ?: return@removeAll true
-            state.profiles.firstOrNull { profile -> profile.deviceId == targetDeviceId }
-                ?.tabs
-                ?.firstOrNull { remoteTab -> remoteTab.candyId == candyId }
-                ?.url
-                ?.let(BrowserUriPolicy::normalizeHttpUrl) == expectedUrl
-        }
-        syncOutbox.locallyPendingCandyIds.removeAll { candyId ->
-            candyId !in syncOutbox.pendingReopenMutationIds &&
-                state.profiles.any { profile -> profile.tabs.any { it.candyId == candyId } }
-        }
-
-        val removedProfiles = profiles.filter { profile ->
-            profile.isSynced && profile.syncedDeviceId !in remoteById
-        }
-        if (removedProfiles.any { it.id == activeProfileId }) {
-            selectProfileNow(localProfiles.first().id)
-        }
-        val removedProfileIds = removedProfiles.mapTo(hashSetOf(), BrowserProfile::id)
-        tabs.filter { it.profileId in removedProfileIds }
-            .map(BrowserTab::id)
-            .forEach(::removeTabResources)
-        tabs.removeAll { it.profileId in removedProfileIds }
-        profiles.removeAll { it.id in removedProfileIds }
-
-        val ownProfile = state.profiles.firstOrNull { it.deviceId == currentDeviceId }
-        if (ownProfile != null && boundProfileId != null) {
-            publishUntrackedLinkedTabs(boundProfileId, ownProfile)
-            val linkedCapacity = (
-                MAX_TABS - tabs.count { it.profileId != boundProfileId }
-                ).coerceAtLeast(0)
-            val reconciliation = SyncedProfileRuntimeRules.reconcileLinkedProfile(
-                profile = ownProfile,
-                localProfileId = boundProfileId,
-                existingTabs = tabs,
-                nowMillis = System.currentTimeMillis(),
-                maxTabs = linkedCapacity,
-                locallyPendingCandyIds = syncOutbox.locallyPendingCandyIds,
-                protectedRuntimeTabIds = syncProtectedRuntimeTabIds(),
-            )
-            reconciliation.removedRuntimeTabIds.forEach(::removeTabResources)
-            tabOrder.replaceProfileTabs(boundProfileId, reconciliation.tabs)
-            reconciliation.hydrations.forEach(syncOutbox::prepareHydration)
-            reconciliation.navigations.forEach(syncOutbox::applyNavigation)
-        }
-
-        var remainingCapacity = (MAX_TABS - tabs.count { !isSyncedProfile(it.profileId) })
-            .coerceAtLeast(0)
-        state.profiles.filterNot { it.deviceId == currentDeviceId }.forEach { remote ->
-            val profileId = SyncedProfileRuntimeRules.profileId(remote.deviceId)
-            val existingProfile = profiles.firstOrNull { it.id == profileId }
-            val reconciliation = SyncedProfileRuntimeRules.reconcile(
-                profile = remote,
-                existingTabs = tabs,
-                nowMillis = System.currentTimeMillis(),
-                maxTabs = remainingCapacity,
-                locallyPendingCandyIds = syncOutbox.locallyPendingCandyIds,
-                protectedRuntimeTabIds = syncProtectedRuntimeTabIds(),
-            )
-            remainingCapacity = (remainingCapacity - reconciliation.tabs.size).coerceAtLeast(0)
-            val selectedRuntimeTabId = existingProfile?.selectedTabId
-                ?.takeIf { id -> reconciliation.tabs.any { it.id == id } }
-                ?: remote.tabs.firstOrNull(SyncTab::active)?.candyId?.let { candyId ->
-                    reconciliation.tabs.firstOrNull { it.syncCandyId == candyId }?.id
-                }
-                ?: reconciliation.tabs.firstOrNull()?.id
-            val iconEmoji = syncIconCatalog.icons
-                .firstOrNull { it.id == remote.icon.catalogId }
-                ?.emoji
-                ?: DEFAULT_PROFILE_EMOJI
-            val runtimeProfile = SyncedProfileRuntimeRules.runtimeProfile(
-                profile = remote,
-                iconEmoji = iconEmoji,
-                selectedTabId = selectedRuntimeTabId,
-            )
-            val profileIndex = profiles.indexOfFirst { it.id == profileId }
-            if (profileIndex >= 0) profiles[profileIndex] = runtimeProfile else profiles += runtimeProfile
-
-            reconciliation.removedRuntimeTabIds.forEach(::removeTabResources)
-            tabOrder.replaceProfileTabs(profileId, reconciliation.tabs)
-            reconciliation.hydrations.forEach(syncOutbox::prepareHydration)
-            reconciliation.navigations.forEach(syncOutbox::applyNavigation)
-        }
-
-        if (activeTabs.none { it.id == selectedTabId }) {
-            val replacement = profiles.first { it.id == activeProfileId }.selectedTabId
-                ?.let { id -> activeTabs.firstOrNull { it.id == id } }
-                ?: activeTabs.firstOrNull()
-                ?: if (tabs.size < MAX_TABS) newTabState().also(tabs::add) else null
-            if (replacement != null) {
-                updateSelectedTabId(replacement.id)
-                rememberSelectedTab(activeProfileId, replacement.id)
-            } else {
-                selectProfileNow(localProfiles.first().id)
-            }
-        }
-        persist()
-    }
-
-    private fun publishUntrackedLinkedTabs(
-        profileId: String,
-        remote: SyncProfile,
-    ) {
-        val assignedCandyIds = mutableSetOf<String>()
-        tabs.indices.forEach { index ->
-            val tab = tabs[index]
-            if (
-                tab.profileId == profileId &&
-                !tab.isIncognito &&
-                !isSessionEphemeralTab(tab.id) &&
-                tab.syncCandyId == null &&
-                (tab.url == BLANK_URL || BrowserUriPolicy.normalizeHttpUrl(tab.url) != null)
-            ) {
-                val candyId = UUID.randomUUID().toString()
-                tabs[index] = tab.copy(syncCandyId = candyId)
-                assignedCandyIds += candyId
-            }
-        }
-        tabs.filter { tab ->
-            tab.profileId == profileId && !tab.isIncognito && !isSessionEphemeralTab(tab.id)
-        }
-            .forEach { tab ->
-                val candyId = tab.syncCandyId ?: return@forEach
-                if (candyId !in assignedCandyIds) return@forEach
-                val tabIndex = tabs.filter { candidate ->
-                    candidate.profileId == profileId &&
-                        !candidate.isIncognito &&
-                        !isSessionEphemeralTab(candidate.id)
-                }
-                    .indexOfFirst { it.id == tab.id }
-                val outbound = SyncedProfileRuntimeRules.outboundTab(
-                    tab = tab,
-                    index = tabIndex,
-                    selectedTabId = selectedTabId,
-                ) ?: return@forEach
-                syncOutbox.locallyPendingCandyIds += candyId
-                syncOutbox.mutate(
-                    SyncPendingMutation.Open(
-                        mutationId = UUID.randomUUID().toString(),
-                        targetDeviceId = remote.deviceId,
-                        tab = outbound,
-                    ),
-                )
-            }
-        if (assignedCandyIds.isNotEmpty()) persist()
     }
 
     private fun rebuildCandyMatcher() {
@@ -12817,9 +11691,6 @@ class BrowserController(
         url = url,
         title = if (url == BLANK_URL) "" else AddressResolver.displayText(url),
         isLoading = url != BLANK_URL,
-        syncCandyId = UUID.randomUUID().toString().takeIf {
-            !isIncognito && isSyncTargetProfile(profileId)
-        },
     )
 
     private fun touchTab(tabId: String, nowMillis: Long) {
@@ -12881,7 +11752,6 @@ class BrowserController(
         persistChanges: Boolean,
     ): Boolean {
         if (tabIds.isEmpty()) return false
-        if (activeCapsuleTabId in tabIds) leaveSiteCapsule()
         val removedIncognitoTab = tabs.any { it.id in tabIds && it.isIncognito }
         if (
             removedIncognitoTab &&
@@ -12889,17 +11759,14 @@ class BrowserController(
         ) {
             prepareIncognitoProfileForRemoval()
         }
-        tabs.filter { it.id in tabIds }.forEach(syncOutbox::enqueueClose)
         tabIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in tabIds }
-        reconcileCandyTrailForks(nowMillis)
         if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) {
             clearIncognitoProfile()
         }
         if (activeTabs.isEmpty()) {
             val replacement = newTabState(nowMillis = nowMillis)
             tabs += replacement
-            syncOutbox.markTabPending(replacement)
             updateSelectedTabId(activeTabs.first().id)
         } else if (tabs.none { it.id == selectedTabId }) {
             updateSelectedTabId(activeTabs.maxByOrNull(BrowserTab::lastAccessedAt)!!.id)
@@ -12933,7 +11800,6 @@ class BrowserController(
             geckoSessionStateStore.delete(tabId)
             webViewStateRepository.delete(tabId)
         }
-        syncOutbox.forgetTab(tabId, tabs.firstOrNull { it.id == tabId }?.syncCandyId)
         clearPermissionActivity(tabId)
         clearPrivacyDataForTab(tabId)
         residentSessionAccess.forget(tabId)
@@ -12948,8 +11814,6 @@ class BrowserController(
         extensionTabMuteOverrides.remove(tabId)
         addressBar.forgetTab(tabId); findInPage.forgetTab(tabId)
         browserChromeScrollStates.remove(tabId)
-        candyTrailHistoryBindings.remove(tabId)
-        pendingCandyTrailTargets.remove(tabId)
         pendingPopupNavigations.remove(tabId)
         pendingPopunderNavigations.entries.removeAll { (_, pending) ->
             pending.openerTabId == tabId || pending.popupTabId == tabId
@@ -12961,11 +11825,6 @@ class BrowserController(
         federatedLoginOffers.dismissFor(tabId)
         captchaOffers.dismissFor(tabId)
         pageTranslation.dismissOfferFor(tabId)
-        pendingCandyTrailRestoreIds.remove(tabId)
-        suppressedCandyTrailTabIds.remove(tabId)
-        candyTrails.remove(tabId)
-        candyTrailGenerations.remove(tabId)
-        if (!preserveRestorableState) candyTrailRepository.delete(tabId)
         previewCache.remove(tabId)
         if (!preserveRestorableState) previewRepository.delete(tabId)
         tabFavicons.invalidate(tabId)
@@ -12973,7 +11832,6 @@ class BrowserController(
     }
 
     private fun removeTabRuntimeForSnooze(tab: BrowserTab) {
-        candyTrails[tab.id]?.let { trail -> candyTrailRepository.save(tab, trail) }
         closeBrowserEngineSession(tab.id)
 
         clearPrivacyDataForTab(tab.id)
@@ -12982,8 +11840,6 @@ class BrowserController(
         pageUrls.remove(tab.id)
         addressBar.forgetTab(tab.id)
         browserChromeScrollStates.remove(tab.id)
-        candyTrailHistoryBindings.remove(tab.id)
-        pendingCandyTrailTargets.remove(tab.id)
         pendingPopupNavigations.remove(tab.id)
         pendingPopunderNavigations.entries.removeAll { (_, pending) ->
             pending.openerTabId == tab.id || pending.popupTabId == tab.id
@@ -12996,8 +11852,6 @@ class BrowserController(
         federatedLoginOffers.dismissFor(tab.id)
         captchaOffers.dismissFor(tab.id)
         pageTranslation.dismissOfferFor(tab.id)
-        pendingCandyTrailRestoreIds.remove(tab.id)
-        suppressedCandyTrailTabIds.remove(tab.id)
         previewCache.remove(tab.id)
         previewRepository.delete(tab.id)
         tabFavicons.invalidate(tab.id)
@@ -13017,7 +11871,6 @@ class BrowserController(
             snoozeScheduler.schedule(snoozedTabs, nowMillis)
             return 0
         }
-        val oldIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
         val validSelection = selectedTabId.takeIf { selected ->
             result.tabs.any { it.id == selected }
         } ?: result.tabs.firstOrNull { it.profileId == activeProfileId }?.id
@@ -13035,14 +11888,6 @@ class BrowserController(
         snoozedTabs.clear()
         snoozedTabs += remaining
         startupCoordinator.markSnoozedTabsMutated()
-        reconcileCandyTrailForks(nowMillis)
-        result.tabs.asSequence()
-            .filter { it.id !in oldIds }
-            .forEach { restoredTab ->
-                restoreSnoozedCandyTrail(restoredTab)
-                syncOutbox.markTabPending(restoredTab)
-                syncOutbox.enqueueTab(restoredTab.id)
-            }
         persist()
         snoozeScheduler.schedule(remaining, nowMillis)
         val notificationTabs = SnoozeRestoreCoordinator.restoredNotificationTabs(
@@ -13050,43 +11895,6 @@ class BrowserController(
         )
         SnoozeWakeNotifier(activity).notifyRestored(notificationTabs)
         return result.restoredTabIds.size
-    }
-
-    private fun restoreSnoozedCandyTrail(tab: BrowserTab) {
-        if (tab.isIncognito || candyTrails.containsKey(tab.id)) return
-        val restoreEpoch = candyTrailEpoch
-        candyTrailRepository.restoreTab(tab.id) { trail ->
-            mainHandler.post {
-                val activeTab = tabs.firstOrNull { it.id == tab.id && !it.isIncognito }
-                if (!destroyed && candyTrailEpoch == restoreEpoch && activeTab != null &&
-                    !candyTrails.containsKey(tab.id)
-                ) {
-                    candyTrails[tab.id] = CandyTrailForkRules.reconcile(
-                        trail = trail,
-                        originTab = activeTab.toCandyTrailForkTab(),
-                        openTabs = (tabs + snoozedTabs.map(SnoozedTab::tab))
-                            .map(BrowserTab::toCandyTrailForkTab),
-                        reconciledAt = System.currentTimeMillis(),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun reconcileCandyTrailForks(reconciledAt: Long) {
-        val openTabs = (tabs + snoozedTabs.map(SnoozedTab::tab))
-            .map(BrowserTab::toCandyTrailForkTab)
-        candyTrails.toMap().forEach { (originTabId, trail) ->
-            val originTab = tabs.firstOrNull { it.id == originTabId }
-            if (originTab == null) return@forEach
-            val reconciled = CandyTrailForkRules.reconcile(
-                trail = trail,
-                originTab = originTab.toCandyTrailForkTab(),
-                openTabs = openTabs,
-                reconciledAt = reconciledAt,
-            )
-            setCandyTrail(originTab, reconciled)
-        }
     }
 
     private fun showTabLimitReached() {
@@ -13591,9 +12399,3 @@ class BrowserController(
 // Private by default: typed text is only sent to a suggestion provider after the user opts in.
 private fun defaultSearchSuggestionProvider(): SearchSuggestionProvider =
     SearchSuggestionProvider.None
-
-private fun BrowserTab.toCandyTrailForkTab() = CandyTrailForkTab(
-    id = id,
-    profileId = profileId,
-    isIncognito = isIncognito,
-)

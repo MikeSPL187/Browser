@@ -19,7 +19,6 @@ internal class ClosedTabUndo<B : Any>(
 ) {
     /** What the closed tab had besides itself. */
     class Snapshot<B>(
-        val trail: CandyTrail?,
         val preview: B?,
         val favicon: B?,
         val stack: TabStack?,

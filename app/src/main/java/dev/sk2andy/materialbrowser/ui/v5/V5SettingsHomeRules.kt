@@ -34,17 +34,13 @@ object V5SettingsHomeRules {
         listOf(SettingsDestination.Userscripts, null, SettingsDestination.AboutLegal, SettingsDestination.DeveloperOptions),
     )
 
-    /** Pages of v4 features the owner left out of v5 (V28, section Г): site capsules. */
-    private val leftOut = setOf(SettingsDestination.SiteCapsules)
-
     /** [items] in the v5 groups, empty groups dropped; a page v5 does not know joins the last group. */
     fun groups(items: List<SettingsHomeItem>): List<List<SettingsHomeItem>> {
-        val shown = items.filterNot { it.destination in leftOut }
         val grouped = order.map { group ->
-            group.mapNotNull { destination -> shown.firstOrNull { it.destination == destination } }
+            group.mapNotNull { destination -> items.firstOrNull { it.destination == destination } }
         }
         val known = grouped.flatten().toSet()
-        val rest = shown.filterNot { it in known }
+        val rest = items.filterNot { it in known }
         return (grouped.dropLast(1) + listOf(grouped.last() + rest)).filter { it.isNotEmpty() }
     }
 

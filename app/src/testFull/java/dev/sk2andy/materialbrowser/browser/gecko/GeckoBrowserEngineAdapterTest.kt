@@ -30,8 +30,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionState
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEvent
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
 
 class GeckoBrowserEngineAdapterTest {
     @Test
@@ -467,48 +465,6 @@ class GeckoBrowserEngineAdapterTest {
         assertEquals(listOf(BrowserEngineEventType.StateChanged), events.map(BrowserEngineEvent::type))
         assertEquals("https://example.com/#details", events.single().address)
         assertEquals("Details", events.single().title)
-    }
-
-    @Test
-    fun `Gecko history snapshots preserve traversal identity and mark reloads`() {
-        val session = FakeGeckoBrowserSession()
-        val historyEvents = mutableListOf<GeckoCandyTrailHistoryEvent>()
-        val adapter = GeckoBrowserEngineSessionAdapter(
-            tabId = "tab-1",
-            session = session,
-            eventSink = BrowserEngineEventSink { },
-            trailHistoryEventSink = GeckoCandyTrailHistoryEventSink { _, event ->
-                historyEvents += event
-            },
-        )
-
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example", "https://b.example"),
-                currentIndex = 1,
-                currentTitle = "B",
-            ),
-        )
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example", "https://b.example"),
-                currentIndex = 1,
-                currentTitle = "B reloaded",
-            ),
-        )
-        adapter.execute(BrowserEngineCommands.close())
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example"),
-                currentIndex = 0,
-                currentTitle = "A",
-            ),
-        )
-
-        assertEquals(2, historyEvents.size)
-        assertFalse(historyEvents.first().snapshot.isReload)
-        assertTrue(historyEvents.last().snapshot.isReload)
-        assertEquals("B reloaded", historyEvents.last().title)
     }
 
     @Test

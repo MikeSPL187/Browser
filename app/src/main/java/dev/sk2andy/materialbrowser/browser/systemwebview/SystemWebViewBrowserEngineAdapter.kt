@@ -105,9 +105,6 @@ import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
-import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryState
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryTracker
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContentPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContextDownloadRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
@@ -315,7 +312,6 @@ internal class SystemWebViewBrowserEngineFactory(
         contentKind: BrowserEngineContentKind,
         privacyPolicy: GeckoPrivacyPolicy,
         privacyEventSink: GeckoPrivacyEventSink,
-        trailHistoryEventSink: GeckoCandyTrailHistoryEventSink,
         eventSink: BrowserEngineEventSink,
     ): AndroidBrowserEngineSessionPort {
         val multiProfileSupported = supportsMultiProfile()
@@ -339,7 +335,6 @@ internal class SystemWebViewBrowserEngineFactory(
                 initialScripts = scripts,
                 initialPrivacyPolicy = privacyPolicy,
                 privacyEventSink = privacyEventSink,
-                trailHistoryEventSink = trailHistoryEventSink,
                 eventSink = eventSink,
                 blockThirdPartyCookies = blockThirdPartyCookies,
                 initialWebRtcProtectionMode = webRtcProtectionMode,
@@ -539,7 +534,6 @@ private class SystemWebViewBrowserEngineSession(
     initialScripts: List<UserScript>,
     initialPrivacyPolicy: GeckoPrivacyPolicy,
     private val privacyEventSink: GeckoPrivacyEventSink,
-    trailHistoryEventSink: GeckoCandyTrailHistoryEventSink,
     private val eventSink: BrowserEngineEventSink,
     blockThirdPartyCookies: Boolean,
     initialWebRtcProtectionMode: WebRtcProtectionMode,
@@ -623,9 +617,6 @@ private class SystemWebViewBrowserEngineSession(
         WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)
     private val defaultUserAgent: String
     private val assignedProfileName: String?
-    private val trailHistoryTracker = GeckoCandyTrailHistoryTracker(tabId) { event ->
-        trailHistoryEventSink.onHistoryEvent(this, event)
-    }
 
     private companion object {
         const val PLATFORM_STATE_URL = "candy.system_webview.state_url"
@@ -1531,7 +1522,6 @@ private class SystemWebViewBrowserEngineSession(
             SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url)
                 ?.let(mainFrameUrlSnapshot::set)
             applyDocumentCosmetics(url)
-            publishHistoryState(view)
             val httpStatusCode = lastMainFrameHttpResponse
                 ?.takeIf { (responseUrl) -> responseUrl == url }
                 ?.second
@@ -1618,7 +1608,6 @@ private class SystemWebViewBrowserEngineSession(
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             publish(BrowserEngineEventType.StateChanged, address = url)
-            publishHistoryState(view)
         }
 
         override fun onRenderProcessGone(
@@ -1934,18 +1923,6 @@ private class SystemWebViewBrowserEngineSession(
             null,
             onConfirm = { result.confirm() },
             onDismiss = { result.cancel() },
-        )
-    }
-
-    private fun publishHistoryState(view: WebView) {
-        val history = view.copyBackForwardList()
-        if (history.currentIndex !in 0 until history.size) return
-        trailHistoryTracker.onHistoryStateChanged(
-            GeckoBrowserHistoryState(
-                urls = List(history.size) { index -> history.getItemAtIndex(index).url },
-                currentIndex = history.currentIndex,
-                currentTitle = view.title,
-            ),
         )
     }
 

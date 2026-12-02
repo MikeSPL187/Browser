@@ -175,7 +175,7 @@ private fun BrowserProfileEditSheetV5(
     val profile = (edit as? ProfileEdit.Existing)?.let { target ->
         controller.localBrowserProfiles.firstOrNull { it.id == target.id }
     }
-    val iconKeys = controller.syncIconCatalog.icons.map { it.emoji }
+    val iconKeys = WorkspaceIcons.workspaceKeys
     val icons = iconKeys.map { key ->
         V5ProfileIconChoice(key, WorkspaceIcons.vector(key), stringResource(WorkspaceIconResources.nameFor(key)))
     }

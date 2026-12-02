@@ -65,6 +65,12 @@ object V5WebDavTestTags {
     const val DeviceTabs = "v5_webdav_device_tabs"
     const val Disconnect = "v5_webdav_disconnect"
     const val PhraseMismatch = "v5_webdav_phrase_mismatch"
+    const val StartOver = "v5_webdav_start_over"
+    const val RecoveryBanner = "v5_webdav_recovery"
+    const val RecoveryDisconnect = "v5_webdav_recovery_disconnect"
+    const val StartOverPhrase = "v5_webdav_start_over_phrase"
+    const val StartOverPhraseRepeat = "v5_webdav_start_over_phrase_repeat"
+    const val StartOverConfirm = "v5_webdav_start_over_confirm"
 
     fun device(id: String) = "v5_webdav_device_$id"
 }
@@ -106,6 +112,15 @@ enum class V5WebDavError {
 
     /** An address typed without `https://`, as most are: the line says to start with it (ЯС-1). */
     MissingScheme,
+
+    /** Vola's space on the server (`vola.json`) was deleted (`404`) while this phone was connected. */
+    RemoteDataDeleted,
+
+    /** The Android KeyStore key could not decrypt saved sync secrets. */
+    LocalStorageError,
+
+    /** Local sync storage on disk is corrupted and cannot be read. */
+    LocalStorageCorrupted,
 }
 
 /** «Own server» (canvas «х1»): what is typed, and whether the connection is being made. */
@@ -272,6 +287,8 @@ fun V5WebDavConnect(
             )
             if (V5WebDavRules.phrasesDiffer(state)) {
                 Problem(stringResource(R.string.v5_webdav_phrase_differs))
+            } else if (V5WebDavRules.phraseMatchesCredential(state)) {
+                Problem(stringResource(R.string.v5_webdav_phrase_matches_credential))
             } else if (V5WebDavRules.phraseTooSimple(state.phrase)) {
                 Problem(stringResource(R.string.v5_webdav_phrase_simple))
             } else {
@@ -293,6 +310,8 @@ fun V5WebDavStatus(
     onSyncNow: () -> Unit,
     onOpenDevice: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onStartOver: () -> Unit = {},
+    onDisconnect: () -> Unit = {},
 ) {
     Column(
         modifier.fillMaxWidth().testTag(V5WebDavTestTags.Status),
@@ -300,6 +319,22 @@ fun V5WebDavStatus(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(V5Spacing.space2)) {
             StatusCard(state)
+            if (!state.syncing && (state.error == V5WebDavError.RemoteDataDeleted || state.error == V5WebDavError.PhraseMismatch)) {
+                V5ListGroup {
+                    V5ListRow(
+                        title = stringResource(R.string.v5_webdav_start_over),
+                        titleColor = V5Theme.colors.accent,
+                        onClick = onStartOver,
+                        modifier = Modifier.testTag(V5WebDavTestTags.StartOver),
+                    )
+                    V5ListRow(
+                        title = stringResource(R.string.v5_webdav_disconnect),
+                        titleColor = V5Theme.colors.danger,
+                        onClick = onDisconnect,
+                        modifier = Modifier.testTag(V5WebDavTestTags.RecoveryDisconnect),
+                    )
+                }
+            }
             V5ListGroup {
                 V5ListRow(
                     title = stringResource(R.string.v5_webdav_sync_now),
@@ -447,6 +482,172 @@ fun V5WebDavDeleteFailedSheet(visible: Boolean, host: String, onRetry: () -> Uni
         ),
         onDismiss = onDismiss,
     )
+}
+
+/**
+ * Recovery banner rendered when local sync state failed to decrypt ([V5WebDavError.LocalStorageError])
+ * or is corrupted ([V5WebDavError.LocalStorageCorrupted]), or server data was deleted while
+ * disconnected. Shown even when `state.connected == false`.
+ */
+@Composable
+fun V5WebDavRecoveryBanner(
+    error: V5WebDavError,
+    onReset: () -> Unit,
+    onReconnect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = V5Theme.colors
+    Column(
+        modifier.fillMaxWidth().testTag(V5WebDavTestTags.RecoveryBanner),
+        verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+    ) {
+        Row(
+            Modifier
+                .padding(horizontal = V5Spacing.marginPhone)
+                .fillMaxWidth()
+                .clip(V5Theme.shapes.m)
+                .background(colors.surface)
+                .padding(V5Spacing.space4)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space3),
+        ) {
+            Box(
+                Modifier
+                    .size(V5Sizes.syncStatus)
+                    .clip(V5Theme.shapes.full)
+                    .background(colors.danger.copy(alpha = STATUS_WASH_ALPHA)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(VolaIcons.Error, contentDescription = null, tint = colors.danger, modifier = Modifier.size(V5Sizes.syncStatusIcon))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(V5WebDavRules.errorTitle(error)),
+                    style = V5Theme.type.title,
+                    color = colors.label,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    stringResource(V5WebDavRules.errorText(error)),
+                    style = V5Theme.type.footnote,
+                    color = colors.label,
+                )
+            }
+        }
+        V5ListGroup {
+            V5ListRow(
+                title = stringResource(R.string.v5_webdav_connect_again),
+                titleColor = colors.accent,
+                onClick = onReconnect,
+            )
+            V5ListRow(
+                title = stringResource(R.string.v5_webdav_reset_sync),
+                titleColor = colors.danger,
+                onClick = onReset,
+                modifier = Modifier.testTag(V5WebDavTestTags.RecoveryDisconnect),
+            )
+        }
+    }
+}
+
+/**
+ * Passphrase confirmation page before wiping remote Vola data and writing a fresh v2 space
+ * from a connected state (e.g. after [V5WebDavError.RemoteDataDeleted] or [V5WebDavError.PhraseMismatch]).
+ */
+@Composable
+fun V5WebDavStartOverPhrasePage(
+    host: String,
+    phrase: String,
+    phraseRepeat: String,
+    connecting: Boolean,
+    error: V5WebDavError?,
+    onPhrase: (String) -> Unit,
+    onPhraseRepeat: (String) -> Unit,
+    onBack: () -> Unit,
+    onConfirm: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = V5Theme.colors
+    val canConfirm = !connecting && V5WebDavRules.canConfirmStartOverPhrase(phrase, phraseRepeat)
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        V5PageBar(
+            title = stringResource(R.string.v5_webdav_start_over_title),
+            onBack = onBack,
+            actions = {
+                if (connecting) {
+                    val label = stringResource(R.string.v5_webdav_connecting)
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = V5Sizes.barProgress,
+                        modifier = Modifier
+                            .padding(end = V5Spacing.space4)
+                            .size(V5Sizes.iconSmall)
+                            .semantics { contentDescription = label },
+                    )
+                } else {
+                    TextButton(
+                        onClick = onConfirm,
+                        enabled = canConfirm,
+                        modifier = Modifier.testTag(V5WebDavTestTags.StartOverConfirm),
+                    ) {
+                        Text(
+                            stringResource(R.string.v5_webdav_start_over_confirm),
+                            style = V5Theme.type.headline,
+                            color = if (canConfirm) colors.danger else colors.labelTertiary,
+                        )
+                    }
+                }
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+        ) {
+            SectionHeader(stringResource(R.string.v5_webdav_phrase_header))
+            V5NameField(
+                value = phrase,
+                placeholder = stringResource(R.string.v5_webdav_phrase),
+                onValueChange = onPhrase,
+                onDone = {},
+                maxLength = V5WebDavRules.MAX_FIELD,
+                password = true,
+                imeAction = ImeAction.Next,
+                enabled = !connecting,
+                modifier = Modifier.testTag(V5WebDavTestTags.StartOverPhrase),
+            )
+            V5NameField(
+                value = phraseRepeat,
+                placeholder = stringResource(R.string.v5_webdav_phrase_repeat),
+                onValueChange = onPhraseRepeat,
+                onDone = { if (canConfirm) onConfirm() },
+                maxLength = V5WebDavRules.MAX_FIELD,
+                password = true,
+                enabled = !connecting,
+                modifier = Modifier.testTag(V5WebDavTestTags.StartOverPhraseRepeat),
+            )
+            when {
+                error != null -> Problem(stringResource(V5WebDavRules.errorText(error)))
+                phraseRepeat.isNotEmpty() && phraseRepeat != phrase ->
+                    Problem(stringResource(R.string.v5_webdav_phrase_differs))
+                V5WebDavRules.phraseTooSimple(phrase) ->
+                    Problem(stringResource(R.string.v5_webdav_phrase_simple))
+                else ->
+                    Footnote(stringResource(R.string.v5_webdav_start_over_phrase_footer, V5WebDavRules.MIN_PHRASE, host))
+            }
+            PhraseWarning()
+        }
+    }
 }
 
 /** «Start over»: deletes Vola's data on the server for every device; this phone's tabs and bookmarks stay. */
@@ -645,6 +846,19 @@ internal object V5WebDavRules {
     fun phrasesDiffer(state: V5WebDavConnectState): Boolean =
         state.phraseRepeat.isNotEmpty() && state.phraseRepeat != state.phrase
 
+    /** Whether the phrase equals the server login or app password (including padded/case variants). */
+    fun phraseMatchesCredential(state: V5WebDavConnectState): Boolean {
+        if (state.phrase.isEmpty()) return false
+        if (state.phrase == state.password) return true
+        val trimmedPhrase = state.phrase.trim()
+        if (trimmedPhrase.isEmpty()) return false
+        return trimmedPhrase == state.password.trim() ||
+            (state.login.isNotBlank() && trimmedPhrase.equals(state.login.trim(), ignoreCase = true))
+    }
+
+    fun canConfirmStartOverPhrase(phrase: String, phraseRepeat: String): Boolean =
+        phrase.length >= MIN_PHRASE && !phraseTooSimple(phrase) && phrase == phraseRepeat
+
     fun canConnect(state: V5WebDavConnectState): Boolean =
         !state.connecting &&
             isHttpsAddress(state.address) &&
@@ -652,6 +866,7 @@ internal object V5WebDavRules {
             state.password.isNotEmpty() &&
             state.phrase.length >= MIN_PHRASE &&
             !phraseTooSimple(state.phrase) &&
+            !phraseMatchesCredential(state) &&
             state.phrase == state.phraseRepeat
 
     /** The line under the server fields. */
@@ -668,6 +883,9 @@ internal object V5WebDavRules {
         V5WebDavError.ServerError -> R.string.v5_webdav_error_server
         V5WebDavError.InvalidAddress -> R.string.v5_webdav_error_address
         V5WebDavError.MissingScheme -> R.string.v5_webdav_error_scheme
+        V5WebDavError.RemoteDataDeleted -> R.string.v5_webdav_error_remote_deleted
+        V5WebDavError.LocalStorageError -> R.string.v5_webdav_error_storage_error
+        V5WebDavError.LocalStorageCorrupted -> R.string.v5_webdav_error_storage_corrupted
     }
 
     /** The status card's title when the last sync failed. */
@@ -682,5 +900,8 @@ internal object V5WebDavRules {
         V5WebDavError.ServerFull -> R.string.v5_webdav_status_full
         V5WebDavError.ServerBusy -> R.string.v5_webdav_status_busy
         V5WebDavError.ServerError -> R.string.v5_webdav_status_server
+        V5WebDavError.RemoteDataDeleted -> R.string.v5_webdav_status_remote_deleted
+        V5WebDavError.LocalStorageError -> R.string.v5_webdav_status_storage_error
+        V5WebDavError.LocalStorageCorrupted -> R.string.v5_webdav_status_storage_corrupted
     }
 }

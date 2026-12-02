@@ -22,7 +22,6 @@ internal fun BrowserController.openUrlFromOtherApp(
     onOpened: ((String) -> Unit)? = null,
 ): Boolean {
     fun openNow(): Boolean {
-        leaveSiteCapsule()
         val previousTabId = selectedTabId
         val createdTabId = createTab(
             initialUrl = url,

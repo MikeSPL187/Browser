@@ -27,7 +27,6 @@ class ClosedTabUndoTest {
     )
 
     private val snapshot = ClosedTabUndo.Snapshot<String>(
-        trail = null,
         preview = "preview",
         favicon = "favicon",
         stack = null,

@@ -34,6 +34,16 @@ internal class FakeSyncCrypto : WebDavSyncCrypto {
         return hmacSha256(salt, "argon2id".encodeToByteArray() + phrase)
     }
 
+    override fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(32) else salt
+        val prk = hmacSha256(effectiveSalt, ikm)
+        return try {
+            hmacSha256(prk, info + byteArrayOf(1))
+        } finally {
+            prk.fill(0)
+        }
+    }
+
     private fun xor(key: ByteArray, nonce: ByteArray, data: ByteArray): ByteArray {
         val stream = hmacSha256(key, nonce)
         return ByteArray(data.size) { (data[it].toInt() xor stream[it % stream.size].toInt()).toByte() }

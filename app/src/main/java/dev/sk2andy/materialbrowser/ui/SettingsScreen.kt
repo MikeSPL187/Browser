@@ -1,6 +1,5 @@
 package dev.sk2andy.materialbrowser.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -20,7 +19,6 @@ import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.DnsOverHttpsRules
 import dev.sk2andy.materialbrowser.browser.DnsOverHttpsSettings
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
-import dev.sk2andy.materialbrowser.browser.WorkspaceAccent
 import dev.sk2andy.materialbrowser.browser.ExternalAppLinkHandling
 import dev.sk2andy.materialbrowser.browser.HttpsOnlyMode
 import dev.sk2andy.materialbrowser.browser.integration.PasswordsActivityContract
@@ -31,32 +29,17 @@ import dev.sk2andy.materialbrowser.browser.SearchEngine
 import dev.sk2andy.materialbrowser.browser.SearxngSettings
 import dev.sk2andy.materialbrowser.browser.StartupAddressFocusMode
 import dev.sk2andy.materialbrowser.browser.WebRtcProtectionMode
-import dev.sk2andy.materialbrowser.browser.isSynced
 import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadManagerApp
 import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
 import dev.sk2andy.materialbrowser.browser.suggestions.SearchSuggestionProvider
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
 import dev.sk2andy.materialbrowser.data.AppearanceSettings
-import dev.sk2andy.materialbrowser.data.AddressBarAction
-import dev.sk2andy.materialbrowser.data.AddressBarActionLayout
 import dev.sk2andy.materialbrowser.data.BrowserDownloadSettings
 import dev.sk2andy.materialbrowser.data.DeveloperSettings
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
 import dev.sk2andy.materialbrowser.data.HistoryRecordingMode
-import dev.sk2andy.materialbrowser.browser.LinkPeekAction
-import dev.sk2andy.materialbrowser.browser.LinkPeekActionLayout
-import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsRouter
 import dev.sk2andy.materialbrowser.ui.v5.ProvideV5SettingsSkin
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuEntry
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayout
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLocation
-import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
-import dev.sk2andy.materialbrowser.sync.SyncConnectionSettings
-import dev.sk2andy.materialbrowser.sync.SyncDeviceIconCatalog
-import dev.sk2andy.materialbrowser.sync.SyncEnrollmentOutcome
-import dev.sk2andy.materialbrowser.sync.SyncRepositoryState
 
 @Composable
 internal fun SettingsScreen(
@@ -81,28 +64,19 @@ internal fun SettingsScreen(
     residentTabLimit: Int,
     searchEngine: SearchEngine,
     pageTranslationProvider: PageTranslationProvider,
-    addressBarLongPressAction: AddressBarLongPressAction = AddressBarLongPressAction.Default,
     linkLongPressAction: LinkLongPressAction = LinkLongPressAction.LinkPeek,
-    linkPeekActionLayout: LinkPeekActionLayout = LinkPeekActionLayout.Default,
     searxngSettings: SearxngSettings,
     isAiModeToggleVisible: Boolean,
     searchSuggestionProvider: SearchSuggestionProvider,
     isHistorySuggestionsEnabled: Boolean,
     isRecallEnabled: Boolean,
     historyRecordingMode: HistoryRecordingMode,
-    tabOverviewMode: TabOverviewMode,
-    tabStackFolderMode: TabOverviewMode,
-    tabListStartsAtBottom: Boolean,
     automaticTabSortingEnabled: Boolean,
     isClosedTabUndoEnabled: Boolean = false,
-    dismissResistancePercent: Int,
     profilesEnabled: Boolean,
     profiles: List<BrowserProfile>,
     activeProfileId: String,
     tabCount: Int,
-    addressBarActionLayout: AddressBarActionLayout,
-    browserMenuLayout: BrowserMenuLayout = BrowserMenuLayout.Default,
-    isAddressBarDockingEnabled: Boolean,
     isExternalLinkPreviewEnabled: Boolean = false,
     externalAppLinkHandling: ExternalAppLinkHandling = ExternalAppLinkHandling.Default,
     isFullImmersiveModeEnabled: Boolean,
@@ -124,11 +98,8 @@ internal fun SettingsScreen(
     blockedCount: Int,
     isDefaultBrowser: Boolean,
     isUserScriptSupported: Boolean,
-    siteCapsules: List<SiteCapsule>,
     userScripts: List<UserscriptUiItem>,
     toppingCatalogState: ToppingCatalogUiState,
-    syncState: SyncRepositoryState,
-    syncIconCatalog: SyncDeviceIconCatalog,
     onDestinationChanged: (SettingsDestination) -> Unit,
     onBrowserEngineKindChanged: (AndroidBrowserEngineKind) -> Unit = {},
     onAppearanceSettingsChanged: (AppearanceSettings) -> Unit,
@@ -146,25 +117,16 @@ internal fun SettingsScreen(
     onResidentTabLimitChanged: (Int) -> Unit,
     onSearchEngineChanged: (SearchEngine) -> Unit,
     onPageTranslationProviderChanged: (PageTranslationProvider) -> Unit,
-    onAddressBarLongPressActionChanged: (AddressBarLongPressAction) -> Unit = {},
     onLinkLongPressActionChanged: (LinkLongPressAction) -> Unit = {},
-    onLinkPeekActionLayoutChanged: (LinkPeekActionLayout) -> Unit = {},
     onSearxngSettingsChanged: (SearxngSettings) -> Unit,
     onAiModeToggleVisibleChanged: (Boolean) -> Unit,
     onSearchSuggestionProviderChanged: (SearchSuggestionProvider) -> Unit,
     onHistorySuggestionsEnabledChanged: (Boolean) -> Unit,
     onRecallEnabledChanged: (Boolean) -> Unit,
     onHistoryRecordingModeChanged: (HistoryRecordingMode) -> Unit,
-    onTabOverviewModeChanged: (TabOverviewMode) -> Unit,
-    onTabStackFolderModeChanged: (TabOverviewMode) -> Unit,
-    onTabListStartsAtBottomChanged: (Boolean) -> Unit,
     onAutomaticTabSortingEnabledChanged: (Boolean) -> Unit,
     onClosedTabUndoEnabledChanged: (Boolean) -> Unit = {},
-    onDismissResistancePercentChanged: (Int) -> Unit,
     onProfilesEnabledChanged: (Boolean) -> Unit,
-    onAddressBarActionLayoutChanged: (AddressBarActionLayout) -> Unit,
-    onBrowserMenuLocationChanged: (BrowserMenuEntry, BrowserMenuLocation) -> Unit = { _, _ -> },
-    onAddressBarDockingEnabledChanged: (Boolean) -> Unit,
     onExternalLinkPreviewEnabledChanged: (Boolean) -> Unit = {},
     onExternalAppLinkHandlingChanged: (ExternalAppLinkHandling) -> Unit = {},
     onFullImmersiveModeEnabledChanged: (Boolean) -> Unit,
@@ -185,8 +147,6 @@ internal fun SettingsScreen(
     onOpenDefaultBrowserSettings: () -> Unit,
     onPrivacyXRay: () -> Unit,
     onPermissionRadar: () -> Unit,
-    onEditCapsule: (SiteCapsule) -> Unit,
-    onDeleteCapsule: (SiteCapsule) -> Unit,
     onToggleUserScript: (id: String, enabled: Boolean, onResult: (String?) -> Unit) -> Unit,
     onSetUserScriptFrameScope: (
         id: String,
@@ -199,9 +159,6 @@ internal fun SettingsScreen(
     onToggleTopping: (id: String, enabled: Boolean) -> Unit,
     onUpdateTopping: (id: String) -> Unit,
     onRefreshToppingCatalog: () -> Unit,
-    onConfigureSync: (SyncConnectionSettings) -> Boolean,
-    onEnrollSync: (CharArray, CharArray, (SyncEnrollmentOutcome) -> Unit) -> Unit,
-    onRefreshSync: () -> Unit,
     onFilterStudio: () -> Unit,
     onExportAppData: () -> Unit,
     onImportAppData: () -> Unit,
@@ -216,9 +173,6 @@ internal fun SettingsScreen(
     homeProfileCard: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val workspaceAccent = profiles.firstOrNull { profile -> profile.id == activeProfileId }
-        ?.accent
-        ?: WorkspaceAccent.Default
     // Under ui.v5 the inner pages draw their shared components as v5 lists (V15d).
     ProvideV5SettingsSkin() {
     SettingsRouter(
@@ -239,7 +193,6 @@ internal fun SettingsScreen(
                             searchSuggestionProvider != SearchSuggestionProvider.None,
                         tabCount = tabCount,
                         userscriptCount = userScripts.size,
-                        capsuleCount = siteCapsules.size,
                         isDefaultBrowser = isDefaultBrowser,
                     ),
                     isDefaultBrowser = isDefaultBrowser,
@@ -277,123 +230,21 @@ internal fun SettingsScreen(
                     archiveInactiveTabs = archiveInactiveTabs,
                     snoozedTabCount = snoozedTabCount,
                     residentTabLimit = residentTabLimit,
-                    tabOverviewMode = tabOverviewMode,
-                    tabStackFolderMode = tabStackFolderMode,
-                    tabListStartsAtBottom = tabListStartsAtBottom,
                     automaticTabSortingEnabled = automaticTabSortingEnabled,
                     isClosedTabUndoEnabled = isClosedTabUndoEnabled,
-                    dismissResistancePercent = dismissResistancePercent,
                     profilesEnabled = profilesEnabled,
-                    isAddressBarDockingEnabled = isAddressBarDockingEnabled,
-                    addressBarLongPressAction = addressBarLongPressAction,
                     linkLongPressAction = linkLongPressAction,
                     onInactiveTabLifetimeChanged = onInactiveTabLifetimeChanged,
                     onArchiveInactiveTabsChanged = onArchiveInactiveTabsChanged,
                     onOpenSnoozedTabs = onOpenSnoozedTabs,
                     onResidentTabLimitChanged = onResidentTabLimitChanged,
-                    onTabOverviewModeChanged = onTabOverviewModeChanged,
-                    onTabStackFolderModeChanged = onTabStackFolderModeChanged,
-                    onTabListStartsAtBottomChanged = onTabListStartsAtBottomChanged,
                     onAutomaticTabSortingEnabledChanged =
                         onAutomaticTabSortingEnabledChanged,
                     onClosedTabUndoEnabledChanged = onClosedTabUndoEnabledChanged,
-                    onDismissResistancePercentChanged = onDismissResistancePercentChanged,
                     onProfilesEnabledChanged = onProfilesEnabledChanged,
-                    onAddressBarDockingEnabledChanged = onAddressBarDockingEnabledChanged,
-                    onAddressBarLongPressActions = {
-                        onDestinationChanged(SettingsDestination.AddressBarLongPressActions)
-                    },
                     onLinkLongPressActionChanged = onLinkLongPressActionChanged,
-                    onLinkPeekActions = {
-                        onDestinationChanged(SettingsDestination.LinkPeekActions)
-                    },
-                    onAddressBarActions = {
-                        onDestinationChanged(SettingsDestination.AddressBarActions)
-                    },
-                    onMenuActions = {
-                        onDestinationChanged(SettingsDestination.MenuActions)
-                    },
                     onBack = { onDestinationChanged(currentDestination.parent) },
                 )
-
-                SettingsDestination.AddressBarLongPressActions ->
-                    AddressBarLongPressSettingsPage(
-                        selectedAction = addressBarLongPressAction,
-                        onActionSelected = onAddressBarLongPressActionChanged,
-                        onBack = {
-                            onDestinationChanged(SettingsDestination.TabsAndGestures)
-                        },
-                    )
-
-                SettingsDestination.AddressBarActions -> {
-                    val actionLabels = AddressBarAction.entries.associateWith { action ->
-                        stringResource(action.labelRes())
-                    }
-                    AddressBarActionEditorPage(
-                        layout = addressBarActionLayout,
-                        tabCount = tabCount,
-                        onLayoutChanged = onAddressBarActionLayoutChanged,
-                        onBack = {
-                            onDestinationChanged(SettingsDestination.TabsAndGestures)
-                        },
-                        backLabel = stringResource(R.string.action_back),
-                        title = stringResource(R.string.settings_address_bar_actions_title),
-                        instructions = stringResource(
-                            R.string.settings_address_bar_actions_instructions,
-                        ),
-                        availableTitle = stringResource(
-                            R.string.settings_address_bar_actions_available,
-                        ),
-                        beforeLabel = stringResource(R.string.settings_address_bar_actions_before),
-                        afterLabel = stringResource(R.string.settings_address_bar_actions_after),
-                        moreLabel = stringResource(R.string.cd_more_options),
-                        fullMessage = stringResource(R.string.settings_address_bar_actions_full),
-                        actionLabel = actionLabels::getValue,
-                    )
-                }
-
-                SettingsDestination.MenuActions -> {
-                    // Under ui.v5 «Menu actions» opens from «Tabs › More» and goes back there.
-                    val menuBack = SettingsDestination.TabsMore
-                    BackHandler { onDestinationChanged(menuBack) }
-                    BrowserMenuSettingsPage(
-                        layout = browserMenuLayout,
-                        onLocationChanged = onBrowserMenuLocationChanged,
-                        onBack = { onDestinationChanged(menuBack) },
-                    )
-                }
-
-                SettingsDestination.LinkPeekActions -> {
-                    val actionLabels = LinkPeekAction.entries.associateWith { action ->
-                        stringResource(action.labelRes())
-                    }
-                    LinkPeekActionEditorPage(
-                        layout = linkPeekActionLayout,
-                        onLayoutChanged = onLinkPeekActionLayoutChanged,
-                        onBack = {
-                            onDestinationChanged(SettingsDestination.TabsAndGestures)
-                        },
-                        backLabel = stringResource(R.string.action_back),
-                        title = stringResource(R.string.settings_link_peek_actions_title),
-                        instructions = stringResource(
-                            R.string.settings_link_peek_actions_instructions,
-                        ),
-                        availableTitle = stringResource(
-                            R.string.settings_link_peek_actions_available,
-                        ),
-                        fixedPlusLabel = stringResource(R.string.action_open_in_new_tab),
-                        emptySlotLabel = stringResource(
-                            R.string.settings_link_peek_actions_empty_slot,
-                        ),
-                        moveToSlotLabel = stringResource(
-                            R.string.settings_link_peek_actions_move_to_slot,
-                        ),
-                        moveToAvailableLabel = stringResource(
-                            R.string.settings_link_peek_actions_move_to_available,
-                        ),
-                        actionLabel = actionLabels::getValue,
-                    )
-                }
 
                 // V15d-2: only what the v5 interface uses.
                 SettingsDestination.Appearance -> {
@@ -405,13 +256,6 @@ internal fun SettingsScreen(
                             browserEngineKind == AndroidBrowserEngineKind.SystemWebView,
                     )
                 }
-
-                SettingsDestination.Themes -> ThemesSettingsPage(
-                    settings = appearanceSettings,
-                    workspaceAccent = workspaceAccent,
-                    onSettingsChanged = onAppearanceSettingsChanged,
-                    onBack = { onDestinationChanged(SettingsDestination.Appearance) },
-                )
 
                 SettingsDestination.Browser,
                 SettingsDestination.BrowserMore,
@@ -477,13 +321,6 @@ internal fun SettingsScreen(
                     onDismiss = { onDestinationChanged(SettingsDestination.Userscripts) },
                 )
 
-                SettingsDestination.SiteCapsules -> SiteCapsulesSettingsPage(
-                    siteCapsules = siteCapsules,
-                    onEditCapsule = onEditCapsule,
-                    onDeleteCapsule = onDeleteCapsule,
-                    onBack = { onDestinationChanged(SettingsDestination.Home) },
-                )
-
                 // Passwords have their own secure window: open it and come back to the home.
                 SettingsDestination.Passwords -> {
                     val context = LocalContext.current
@@ -495,20 +332,7 @@ internal fun SettingsScreen(
 
                 SettingsDestination.Sync -> {
                     val toHome = { onDestinationChanged(SettingsDestination.Home) }
-                    val serverPage: @Composable (() -> Unit) -> Unit = { back ->
-                        SyncSettingsPage(
-                            state = syncState,
-                            iconCatalog = syncIconCatalog,
-                            localProfiles = profiles.filterNot(BrowserProfile::isSynced),
-                            activeProfileId = activeProfileId,
-                            onConfigure = onConfigureSync,
-                            onEnroll = onEnrollSync,
-                            onRefresh = onRefreshSync,
-                            onOpenDocumentation = onOpenLegalUrl,
-                            onBack = back,
-                        )
-                    }
-                    if (syncSettings != null) syncSettings(toHome) else serverPage(toHome)
+                    if (syncSettings != null) syncSettings(toHome) else LaunchedEffect(Unit) { toHome() }
                 }
 
                 SettingsDestination.ProtectionAndData,
@@ -602,14 +426,4 @@ private fun SettingsCutoutPadding(content: @Composable () -> Unit) {
     ) {
         content()
     }
-}
-
-private fun LinkPeekAction.labelRes(): Int = when (this) {
-    LinkPeekAction.ReaderLater -> R.string.reader_save_offline
-    LinkPeekAction.OpenPrivate -> R.string.action_open_link_in_private_tab
-    LinkPeekAction.Copy -> R.string.external_link_preview_copy_link
-    LinkPeekAction.Share -> R.string.action_share
-    LinkPeekAction.Favorite -> R.string.action_favorite
-    LinkPeekAction.Snooze -> R.string.action_snooze_tab
-    LinkPeekAction.OpenForeground -> R.string.action_open_in_new_tab_and_switch
 }

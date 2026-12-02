@@ -30,11 +30,13 @@ object V5SyncSettingsTestTags {
     const val ConfirmAccept = "v5_sync_confirm_accept"
 }
 
-/** The own server's part of Settings → Sync (V27): none in a build without it, a row to connect, or its state. */
+/** The own server's part of Settings → Sync: unavailable, not connected, recovery error, or connected. */
 sealed interface V5SyncServer {
     data object Unavailable : V5SyncServer
 
     data object NotConnected : V5SyncServer
+
+    data class Recovery(val error: V5WebDavError) : V5SyncServer
 
     data class Connected(val state: V5WebDavStatusState) : V5SyncServer
 }
@@ -44,6 +46,8 @@ class V5SyncServerActions(
     val onSyncNow: () -> Unit,
     val onOpenDevice: (String) -> Unit,
     val onDisconnect: () -> Unit,
+    val onStartOver: () -> Unit = {},
+    val onResetSync: () -> Unit = {},
 )
 
 /**
@@ -79,8 +83,21 @@ fun V5SyncSettings(
                 .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
+            if (server is V5SyncServer.Recovery) {
+                V5WebDavRecoveryBanner(
+                    error = server.error,
+                    onReset = serverActions.onResetSync,
+                    onReconnect = serverActions.onConnect,
+                )
+            }
             if (server is V5SyncServer.Connected) {
-                V5WebDavStatus(server.state, onSyncNow = serverActions.onSyncNow, onOpenDevice = serverActions.onOpenDevice)
+                V5WebDavStatus(
+                    state = server.state,
+                    onSyncNow = serverActions.onSyncNow,
+                    onOpenDevice = serverActions.onOpenDevice,
+                    onStartOver = serverActions.onStartOver,
+                    onDisconnect = serverActions.onDisconnect,
+                )
             }
             V5ListGroup(
                 header = stringResource(R.string.v5_sync_transfer_header),
@@ -112,6 +129,7 @@ fun V5SyncSettings(
                         modifier = Modifier.testTag(V5SyncSettingsTestTags.Server),
                     )
                 }
+                is V5SyncServer.Recovery -> Unit
                 is V5SyncServer.Connected -> V5WebDavDisconnectRow(serverActions.onDisconnect)
             }
         }

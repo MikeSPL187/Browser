@@ -344,9 +344,6 @@ android {
 
     sourceSets {
         getByName("main").assets.srcDir(
-            layout.buildDirectory.dir("generated/candySyncIcons/assets").get().asFile,
-        )
-        getByName("main").assets.srcDir(
             layout.buildDirectory.dir("generated/releaseNotes/assets").get().asFile,
         )
         getByName("full").assets.srcDir(
@@ -427,15 +424,6 @@ androidComponents {
             GenerateGeckoPrivacyManifest::outputDirectory,
         )
     }
-}
-
-val generateCandySyncDeviceIconAsset by tasks.registering(Copy::class) {
-    val catalog = rootProject.file("sync/protocol/device-icons-v1.json")
-    inputs.file(catalog)
-    from(catalog)
-    into(layout.buildDirectory.dir("generated/candySyncIcons/assets"))
-    rename { "candy_sync_device_icons_v1.json" }
-    duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
 val generateSystemWebViewThirdPartyNotices by tasks.registering(
@@ -587,7 +575,6 @@ tasks.matching { task ->
     task.name == "preBuild" ||
         (task.name.startsWith("merge") && task.name.endsWith("Assets"))
 }.configureEach {
-    dependsOn(generateCandySyncDeviceIconAsset)
     dependsOn(generateReleaseNotesAsset)
 }
 

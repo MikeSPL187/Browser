@@ -11,6 +11,8 @@ var (
 	ErrCursorReset             = errors.New("cursor reset required")
 	ErrDeviceNotFound          = errors.New("device not found")
 	ErrDeviceRevoked           = errors.New("device revoked")
+	ErrDeviceLimitReached      = errors.New("device limit reached")
+	ErrCheckpointNotFound      = errors.New("checkpoint not found")
 	ErrIdempotencyConflict     = errors.New("idempotency conflict")
 	ErrRevisionConflict        = errors.New("revision conflict")
 	ErrSnapshotTooLarge        = errors.New("snapshot too large")
@@ -110,10 +112,31 @@ type PushResult struct {
 }
 
 type PullResult struct {
-	Epoch   string
-	Changes []Change
-	Head    int64
-	HasMore bool
+	Epoch                   string
+	Changes                 []Change
+	Head                    int64
+	CompactedBeforeSequence int64
+	HasMore                 bool
+}
+
+type Checkpoint struct {
+	WorkspaceID    string
+	TargetDeviceID string
+	Revision       int64
+	SchemaVersion  int
+	CryptoVersion  int
+	KeyVersion     int
+	Nonce          string
+	Ciphertext     string
+	UpdatedAt      time.Time
+}
+
+type CheckpointResult struct {
+	WorkspaceID             string
+	TargetDeviceID          string
+	Revision                int64
+	CompactedBeforeSequence int64
+	Cursor                  string
 }
 
 type TabSnapshot struct {
@@ -156,6 +179,9 @@ type Repository interface {
 	SnapshotForWorkspace(context.Context, string) (Snapshot, error)
 	PutTabSnapshot(context.Context, string, string, int64, TabSnapshot) (TabSnapshot, string, error)
 	DefaultAuthContext(context.Context) (AuthContext, error)
+	TokenPepper(context.Context) ([]byte, error)
 	PushDelta(context.Context, AuthContext, Change) (PushResult, string, error)
 	PullDeltas(context.Context, AuthContext, string, int64, int) (PullResult, error)
+	PutCheckpoint(context.Context, AuthContext, Checkpoint) (CheckpointResult, error)
+	GetCheckpoint(context.Context, AuthContext, string) (Checkpoint, error)
 }

@@ -8,9 +8,6 @@
         <include domain="file" path="candy_filter_rules.json.bak" />
         <include domain="file" path="user_scripts.json" />
         <include domain="file" path="user_scripts.json.bak" />
-        <include domain="file" path="site_capsules_v1.json" />
-        <include domain="file" path="site_capsules_v1.json.bak" />
-        <include domain="file" path="site_capsule_icons" />
     </cloud-backup>
     <device-transfer>
         <!-- Device-to-device transfer carries only the same safe user configuration allowlist as
@@ -20,8 +17,5 @@
         <include domain="file" path="candy_filter_rules.json.bak" />
         <include domain="file" path="user_scripts.json" />
         <include domain="file" path="user_scripts.json.bak" />
-        <include domain="file" path="site_capsules_v1.json" />
-        <include domain="file" path="site_capsules_v1.json.bak" />
-        <include domain="file" path="site_capsule_icons" />
     </device-transfer>
 </data-extraction-rules>

@@ -5,7 +5,6 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
 import org.junit.After
@@ -163,31 +162,6 @@ class BrowserControllerImmediateTabRetentionInstrumentedTest {
 
         activityRule.scenario.onActivity {
             assertFalse(browserController.tabs.any { it.id == originalTabId })
-            assertTrue(browserController.tabs.single().isFreshBlankTab)
-        }
-    }
-
-    @Test
-    fun whenAppClosesLifetimeLeavesActiveCapsuleBeforeClearingItsTab() {
-        activityRule.scenario.onActivity { activity ->
-            val browserController = BrowserController(activity).also { controller = it }
-            val capsule = SiteCapsule(
-                id = "04a74ad8-7533-460c-bfbf-a135968940d5",
-                name = "Example Capsule",
-                startUrl = "https://example.com",
-                profileId = browserController.activeProfileId,
-                createdAtMillis = 1L,
-                updatedAtMillis = 1L,
-            )
-            browserController.siteCapsules += capsule
-            assertTrue(browserController.openSiteCapsule(capsule.id, navigateToStart = false))
-            browserController.updateInactiveTabLifetime(InactiveTabLifetime.WhenAppCloses)
-            browserController.onStart()
-
-            browserController.onTaskRemoved()
-
-            assertNull(browserController.activeCapsuleId)
-            assertNull(browserController.activeCapsuleTabId)
             assertTrue(browserController.tabs.single().isFreshBlankTab)
         }
     }

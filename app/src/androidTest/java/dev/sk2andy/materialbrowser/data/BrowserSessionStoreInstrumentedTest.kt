@@ -2,8 +2,6 @@ package dev.sk2andy.materialbrowser.data
 
 import dev.sk2andy.materialbrowser.browser.WorkspaceAccent
 import dev.sk2andy.materialbrowser.browser.LinkPeekAction
-import dev.sk2andy.materialbrowser.browser.LinkPeekActionLayout
-import dev.sk2andy.materialbrowser.browser.LinkPeekActionLayoutRules
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,10 +29,6 @@ import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
 import dev.sk2andy.materialbrowser.browser.suggestions.SearchSuggestionProvider
 import dev.sk2andy.materialbrowser.browser.BrowserSessionResidencyRules
 import dev.sk2andy.materialbrowser.blocking.SitePrivacyOverrides
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuEntry
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayout
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayoutRules
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLocation
 import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -771,39 +765,6 @@ class BrowserSessionStoreInstrumentedTest {
     }
 
     @Test
-    fun historyAndTrailRedactionCommitAndAcknowledgeTogether() {
-        val store = BrowserSessionStore(context)
-        val history = listOf(HistoryEntry("https://retained.example/", "Retained", 1L))
-        val redaction = PendingCandyTrailRedaction(
-            id = "redaction-id",
-            tabIds = setOf("tab-a", "tab-b"),
-            sinceInclusiveMillis = 10L,
-            untilExclusiveMillis = 20L,
-        )
-
-        assertTrue(store.saveHistoryAndTrailRedaction(history, redaction))
-        assertEquals(history, store.loadHistory())
-        assertEquals(listOf(redaction), store.loadPendingCandyTrailRedactions())
-
-        assertTrue(store.removePendingCandyTrailRedaction(redaction.id))
-        assertTrue(store.loadPendingCandyTrailRedactions().isEmpty())
-    }
-
-    @Test
-    fun acknowledgingOneRedactionRetainsNewerJournalEntries() {
-        val firstStore = BrowserSessionStore(context)
-        val secondStore = BrowserSessionStore(context)
-        val first = PendingCandyTrailRedaction("first", setOf("tab-a"), 1L, 2L)
-        val second = PendingCandyTrailRedaction("second", setOf("tab-b"), 3L, 4L)
-
-        assertTrue(firstStore.saveHistoryAndTrailRedaction(emptyList(), first))
-        assertTrue(secondStore.saveHistoryAndTrailRedaction(emptyList(), second))
-        assertTrue(firstStore.removePendingCandyTrailRedaction(first.id))
-
-        assertEquals(listOf(second), secondStore.loadPendingCandyTrailRedactions())
-    }
-
-    @Test
     fun incognitoTabsAndSelectionAreNeverRestored() {
         val store = BrowserSessionStore(context)
         store.saveTabs(
@@ -1104,46 +1065,6 @@ class BrowserSessionStoreInstrumentedTest {
             AddressBarLongPressAction.OpenReader,
             store.loadAddressBarLongPressAction(),
         )
-    }
-
-    @Test
-    fun linkPeekActionLayoutDefaultsRoundTripsAndNormalizesStoredValues() {
-        val store = BrowserSessionStore(context)
-        assertEquals(LinkPeekActionLayout.Default, store.loadLinkPeekActionLayout())
-
-        val layout = LinkPeekActionLayout(
-            listOf(
-                LinkPeekAction.ReaderLater,
-                null,
-                LinkPeekAction.OpenForeground,
-            ),
-        )
-        store.saveLinkPeekActionLayout(layout)
-        assertEquals(layout, store.loadLinkPeekActionLayout())
-
-        preferences.edit().putString(
-            "link_peek_action_layout",
-            """["copy","open_private","share"]""",
-        ).commit()
-        assertEquals(LinkPeekActionLayout.Default, store.loadLinkPeekActionLayout())
-
-        preferences.edit().putString(
-            "link_peek_action_layout",
-            """["favorite","favorite","broken"]""",
-        ).commit()
-        assertEquals(
-            LinkPeekActionLayout(
-                listOf(
-                    LinkPeekAction.Favorite,
-                    null,
-                    null,
-                ),
-            ),
-            store.loadLinkPeekActionLayout(),
-        )
-
-        preferences.edit().putString("link_peek_action_layout", "broken").commit()
-        assertEquals(LinkPeekActionLayout.Default, store.loadLinkPeekActionLayout())
     }
 
     @Test
@@ -1521,41 +1442,6 @@ class BrowserSessionStoreInstrumentedTest {
         preferences.edit().putString("external_app_link_handling", "unknown").commit()
         assertEquals(ExternalAppLinkHandling.Automatic, store.loadExternalAppLinkHandling())
     }
-
-    @Test
-    fun browserMenuLayoutDefaultsAndRoundTripsStableLocations() {
-        val store = BrowserSessionStore(context)
-
-        assertEquals(BrowserMenuLayout.Default, store.loadBrowserMenuLayout())
-        val layout = BrowserMenuLayoutRules.update(
-            BrowserMenuLayoutRules.update(
-                BrowserMenuLayout.Default,
-                BrowserMenuEntry.Share,
-                BrowserMenuLocation.Tab,
-            ),
-            BrowserMenuEntry.CloseAllTabs,
-            BrowserMenuLocation.Nowhere,
-        )
-        store.saveBrowserMenuLayout(layout)
-
-        val restored = store.loadBrowserMenuLayout()
-        assertEquals(
-            BrowserMenuLocation.Tab,
-            BrowserMenuLayoutRules.location(restored, BrowserMenuEntry.Share),
-        )
-        assertEquals(
-            BrowserMenuLocation.Nowhere,
-            BrowserMenuLayoutRules.location(restored, BrowserMenuEntry.CloseAllTabs),
-        )
-    }
-
-    @Test
-    fun corruptBrowserMenuLayoutFallsBackToDefaults() {
-        preferences.edit().putString(BrowserSessionStore.KEY_BROWSER_MENU_LAYOUT, "not-json").commit()
-
-        assertEquals(BrowserMenuLayout.Default, BrowserSessionStore(context).loadBrowserMenuLayout())
-    }
-
     @Test
     fun concurrentGetInstanceReturnsSingleProcessSingletonBackedByApplicationContext() {
         val workers = java.util.concurrent.Executors.newFixedThreadPool(4)

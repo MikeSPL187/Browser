@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Candy Sync",
+  "name": "Vola Sync",
   "version": "0.1.0",
-  "description": "Ende-zu-Ende verschlüsselter, selbst gehosteter Sync für Tabs und Tab-Gruppen.",
+  "description": "End-to-end encrypted, self-hosted sync for tabs and tab groups.",
   "homepage_url": "https://sk2andy.github.io/candy-browser/",
   "icons": {
     "16": "icons/icon-16.png",

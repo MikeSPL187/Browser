@@ -9,8 +9,8 @@ import dev.sk2andy.materialbrowser.sync.SyncBase64
 import dev.sk2andy.materialbrowser.sync.SyncRecoveryKdf
 
 /**
- * [WebDavSyncCrypto] on the platform: the local transfer's `javax.crypto` primitives and the
- * Argon2id the Candy sync already uses, at the WebDAV sync's fixed cost.
+ * [WebDavSyncCrypto] on the platform: the local transfer's `javax.crypto` primitives, HKDF-SHA-256
+ * via HMAC-SHA-256 extract-and-expand, and Argon2id at the WebDAV sync's fixed cost.
  */
 internal object AndroidWebDavSyncCrypto : WebDavSyncCrypto, LocalTransferCrypto by AndroidLocalTransferCrypto {
     private val deriver = AndroidArgon2RecoveryKeyDeriver()
@@ -24,4 +24,16 @@ internal object AndroidWebDavSyncCrypto : WebDavSyncCrypto, LocalTransferCrypto 
             parallelism = WebDavSyncFormat.KDF_PARALLELISM,
         ),
     )
+
+    override fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(HMAC_SHA256_BYTES) else salt
+        val prk = hmacSha256(effectiveSalt, ikm)
+        return try {
+            hmacSha256(prk, info + byteArrayOf(1))
+        } finally {
+            prk.fill(0)
+        }
+    }
+
+    private const val HMAC_SHA256_BYTES = 32
 }

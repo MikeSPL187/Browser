@@ -8,9 +8,6 @@ import androidx.compose.runtime.getValue
  * most people set and moves the rest behind «More», as iOS Settings does (system-v5.md section 10).
  */
 internal enum class SettingsLayer {
-    /** The current interface: everything on one page. */
-    All,
-
     /** Under ui.v5: the page itself, with a «More» row. */
     Main,
 
@@ -18,8 +15,8 @@ internal enum class SettingsLayer {
     More,
     ;
 
-    val main: Boolean get() = this != More
-    val more: Boolean get() = this != Main
+    val main: Boolean get() = this == Main
+    val more: Boolean get() = this == More
 }
 
 internal object SettingsLayerRules {

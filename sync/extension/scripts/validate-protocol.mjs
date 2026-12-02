@@ -11,7 +11,7 @@ const extensionRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const protocolRoot = path.resolve(extensionRoot, "../protocol");
 const schemasRoot = path.join(protocolRoot, "schemas");
 const fixturesRoot = path.join(protocolRoot, "fixtures");
-const schemaNames = ["bootstrap-v1", "device-v1", "encrypted-change-v1", "tab-snapshot-payload-v1", "tab-snapshot-v1"];
+const schemaNames = ["bootstrap-v1", "device-v1", "encrypted-change-v1", "tab-snapshot-payload-v1", "tab-snapshot-v1", "v2-checkpoint"];
 
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
@@ -37,8 +37,11 @@ assert.equal(openapi.openapi, "3.1.0");
 assert.ok(openapi.paths["/v1/bootstrap"]?.get);
 assert.ok(openapi.paths["/v1/sync/push"]?.post);
 assert.ok(openapi.paths["/v1/sync/pull"]?.get);
+assert.ok(openapi.paths["/v2/sync/checkpoint"]?.put);
+assert.ok(openapi.paths["/v2/sync/checkpoint"]?.get);
 assert.equal(schemas.get("encrypted-change-v1").$defs.ciphertext.maxLength, 524_288);
 assert.equal(schemas.get("tab-snapshot-v1").$defs.ciphertext.maxLength, 524_288);
+assert.equal(schemas.get("v2-checkpoint").$defs.ciphertext.maxLength, 524_288);
 
 const iconCatalog = JSON.parse(fs.readFileSync(path.join(protocolRoot, "device-icons-v1.json"), "utf8"));
 assert.equal(iconCatalog.schemaVersion, 1);
@@ -50,4 +53,4 @@ for (const icon of iconCatalog.icons) {
   assert.ok(typeof icon.label === "string" && icon.label.length > 0 && icon.label.length <= 40);
 }
 
-console.log(`5 protocol schemas, 10 fixtures, ${iconCatalog.icons.length} shared icons, and OpenAPI structure are valid.`);
+console.log(`${schemaNames.length} protocol schemas, ${schemaNames.length * 2} fixtures, ${iconCatalog.icons.length} shared icons, and OpenAPI structure are valid.`);
