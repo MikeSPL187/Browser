@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import dev.sk2andy.materialbrowser.browser.BrowserController
 
 /**
@@ -18,6 +19,7 @@ internal fun TabOverview(
     onEntryHeroStarted: (Boolean) -> Unit,
     onEntryHeroCompleted: () -> Unit,
     onHeroPagerSnapshotObserved: ((HeroPagerSnapshotObservation) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     BrowserTabOverviewV5(
         controller = controller,
@@ -28,5 +30,6 @@ internal fun TabOverview(
         onEntryHeroStarted = onEntryHeroStarted,
         onEntryHeroCompleted = onEntryHeroCompleted,
         onNewPrivateTab = onNewPrivateTab,
+        modifier = modifier,
     )
 }

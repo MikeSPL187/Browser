@@ -1,7 +1,16 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
+import dev.sk2andy.materialbrowser.ui.composeViewportGestureTransform
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class V5BottomBarTest {
@@ -64,5 +73,75 @@ class V5BottomBarTest {
         assertEquals("xn--80ak6aa92e.com", v5BarDomain("https://xn--80ak6aa92e.com/"))
         assertEquals("xn--80ak6aa92e.com", v5BarDomain("https://аррӏе.com/"))
         assertEquals("пример.рф", v5BarDomain("https://xn--e1afmkfd.xn--p1ai/"))
+    }
+
+    @Test
+    fun `bar color state blends adjacent tab tints in OKLab with swipe fraction`() {
+        val scheme = V5Colors.light()
+        val fromTint = V5SiteTints.of(0x1F4E5F, scheme.chrome, scheme.label)
+        val toTint = V5SiteTints.of(0xFFCC00, scheme.chrome, scheme.label)
+        val swipe = mutableFloatStateOf(0f)
+        val state = V5BarColorState(
+            animatedContainer = mutableStateOf(fromTint.container),
+            tintState = mutableStateOf(fromTint),
+            adjacentTintState = mutableStateOf(toTint),
+            swipeFractionState = mutableStateOf({ swipe.floatValue }),
+            themeColorsState = mutableStateOf(scheme),
+        )
+
+        assertEquals(fromTint.container, state.container)
+        assertEquals(fromTint.onTint, state.onTint)
+
+        swipe.floatValue = 0.5f
+        val midContainer = state.container
+        assertNotEquals(fromTint.container, midContainer)
+        assertNotEquals(toTint.container, midContainer)
+        val contrast = V5SiteTints.contrast(
+            midContainer.toArgb() and 0xFFFFFF,
+            state.onTint.toArgb() and 0xFFFFFF,
+        )
+        assertTrue("Expected >= 4.5 contrast during swipe midpoint, got $contrast", contrast >= 4.5)
+
+        swipe.floatValue = 1f
+        assertEquals(toTint.container, state.container)
+        assertEquals(toTint.onTint, state.onTint)
+    }
+
+    @Test
+    fun `viewport gesture transform composes horizontal swipe and vertical overview progress`() {
+        val rest = composeViewportGestureTransform(
+            dragOffsetPx = 0f,
+            travelDistancePx = 1000f,
+            hasAdjacentTab = true,
+            overviewProgress = 0f,
+            viewportHeightPx = 2000f,
+        )
+        assertEquals(1f, rest.scale, 0.0001f)
+        assertEquals(0f, rest.translationX, 0.0001f)
+        assertEquals(0f, rest.translationY, 0.0001f)
+        assertEquals(0f, rest.cornerFraction, 0.0001f)
+
+        val verticalOnly = composeViewportGestureTransform(
+            dragOffsetPx = 0f,
+            travelDistancePx = 1000f,
+            hasAdjacentTab = false,
+            overviewProgress = 1f,
+            viewportHeightPx = 1000f,
+        )
+        assertEquals(V5Motion.OVERVIEW_CARD_START_SCALE, verticalOnly.scale, 0.0001f)
+        assertEquals(-40f, verticalOnly.translationY, 0.0001f)
+        assertEquals(1f, verticalOnly.cornerFraction, 0.0001f)
+
+        val combined = composeViewportGestureTransform(
+            dragOffsetPx = -500f,
+            travelDistancePx = 1000f,
+            hasAdjacentTab = true,
+            overviewProgress = 1f,
+            viewportHeightPx = 1000f,
+        )
+        assertEquals(0.97f * V5Motion.OVERVIEW_CARD_START_SCALE, combined.scale, 0.0001f)
+        assertEquals(-500f, combined.translationX, 0.0001f)
+        assertEquals(-40f, combined.translationY, 0.0001f)
+        assertEquals(1f, combined.cornerFraction, 0.0001f)
     }
 }

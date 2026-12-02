@@ -7,8 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -16,19 +14,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import dev.sk2andy.materialbrowser.ui.theme.v5.SmoothCornerShape
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
-import kotlin.math.roundToInt
+import dev.sk2andy.materialbrowser.ui.theme.v5.writeSmoothRectPath
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -89,6 +87,7 @@ internal fun BrowserTabOverviewV5(
     onEntryHeroCompleted: () -> Unit,
     /** A new tab straight in private, never an ordinary one turned private (О-2, М-6). */
     onNewPrivateTab: () -> Unit = onNewTab,
+    modifier: Modifier = Modifier,
 ) {
     // The current bar waits for the overview's entry hero before it gets out of the way; the v5
     // hero is drawn inside the overview, above the page, so the bar can go at once.
@@ -112,6 +111,7 @@ internal fun BrowserTabOverviewV5(
             fadeIn(V5Motion.reducedFade<Float>())
         },
         exit = fadeOut(if (moves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()),
+        modifier = modifier,
     ) {
         OverviewContent(controller, visible, darkShell, heroOnEntry, onClose, onSelect, onNewTab, onNewPrivateTab)
     }
@@ -305,7 +305,7 @@ private fun OverviewContent(
                     bitmap = heroBitmap,
                     from = overviewBounds,
                     to = if (heroFades) null else cardBounds[heroId],
-                    progress = hero.value,
+                    progress = { hero.value },
                 )
             }
             BrowserTabGroupSheetsV5(controller, groupSheet, onTargetChange = { groupSheet = it })
@@ -346,26 +346,75 @@ private fun OverviewContent(
  * overview itself, the page fills the overview and only fades with [progress].
  */
 @Composable
-private fun OverviewHero(bitmap: ImageBitmap, from: Rect, to: Rect?, progress: Float) {
-    val density = LocalDensity.current
-    val travel = progress.coerceIn(0f, 1f)
-    val placed = if (to != null && from != Rect.Zero) {
-        val rect = lerp(from, to, progress)
-        Modifier
-            .offset { IntOffset((rect.left - from.left).roundToInt(), (rect.top - from.top).roundToInt()) }
-            .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
-            .clip(SmoothCornerShape(V5Shapes.radiusM * travel))
-    } else {
-        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - travel }
-    }
+private fun OverviewHero(
+    bitmap: ImageBitmap,
+    from: Rect,
+    to: Rect?,
+    progress: () -> Float,
+) {
+    val clipPath = remember { Path() }
+    val currentFrom by rememberUpdatedState(from)
+    val currentTo by rememberUpdatedState(to)
     Image(
         bitmap = bitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         alignment = Alignment.TopCenter,
-        modifier = placed,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val travel = progress().coerceIn(0f, 1f)
+                val source = currentFrom
+                val target = currentTo
+                if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f) {
+                    val currentWidth = source.width + (target.width - source.width) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = (target.left - source.left) * travel
+                    translationY = (target.top - source.top) * travel
+                    clip = false
+                    alpha = 1f
+                } else {
+                    transformOrigin = TransformOrigin.Center
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = 0f
+                    clip = false
+                    alpha = 1f - travel
+                }
+            }
+            .drawWithContent {
+                val travel = progress().coerceIn(0f, 1f)
+                val source = currentFrom
+                val target = currentTo
+                if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f && travel > 0f) {
+                    val currentWidth = source.width + (target.width - source.width) * travel
+                    val currentHeight = source.height + (target.height - source.height) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
+                    val visibleHeight = (currentHeight / scale).coerceIn(0f, size.height)
+                    val radiusPx = (V5Shapes.radiusM.toPx() * travel / scale).coerceAtLeast(0f)
+                    writeSmoothRectPath(
+                        path = clipPath,
+                        size = Size(size.width, visibleHeight),
+                        topLeft = radiusPx,
+                        topRight = radiusPx,
+                        bottomRight = radiusPx,
+                        bottomLeft = radiusPx,
+                    )
+                    clipPath(clipPath) {
+                        this@drawWithContent.drawContent()
+                    }
+                } else {
+                    drawContent()
+                }
+            },
     )
 }
+
+private const val MIN_HERO_SCALE = 0.001f
 
 /** How long the hero waits for its card to be laid out before the overview just shows. */
 private const val HERO_TARGET_WAIT_MILLIS = 300L

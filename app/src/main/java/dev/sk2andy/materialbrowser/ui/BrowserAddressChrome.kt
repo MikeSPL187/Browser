@@ -22,6 +22,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,6 +102,7 @@ internal fun BoxScope.BrowserAddressChrome(
     onSettings: () -> Unit,
     onPrivacyXRay: () -> Unit,
     onReaderStudio: () -> Unit,
+    addressEditorModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -259,6 +262,22 @@ internal fun BoxScope.BrowserAddressChrome(
         val index = tabs.indexOfFirst { it.id == controller.selectedTabId }
         if (index < 0) null else tabs.getOrNull(index + step)
     }
+    val swipeDirection by remember(browserDragOffset) {
+        derivedStateOf { browserDragOffset.floatValue.compareTo(0f) }
+    }
+    val swipeAdjacentTab = when {
+        swipeDirection < 0 -> adjacentTab(1)
+        swipeDirection > 0 -> adjacentTab(-1)
+        else -> null
+    }
+    // Keep per-tab site theme colors hoisted above `showV5Bar` so opening the address editor or
+    // tab overview does not clear the cache needed for live OKLab tint interpolation during swipes.
+    val tabSiteColors = remember(controller) { mutableMapOf<String, Int?>() }
+    val activeTabIds = controller.activeTabs.mapTo(hashSetOf()) { it.id }
+    SideEffect {
+        tabSiteColors[selectedTab.id] = controller.selectedSiteThemeColor
+        tabSiteColors.keys.retainAll(activeTabIds)
+    }
     if (showV5Bar) {
         BrowserV5Bar(
             controller = controller,
@@ -285,6 +304,15 @@ internal fun BoxScope.BrowserAddressChrome(
             onAddress = openAddressEditor,
             onTabs = onTabs,
             onBarPositioned = onBarPositioned,
+            adjacentTab = swipeAdjacentTab,
+            adjacentSiteColor = swipeAdjacentTab?.let { tabSiteColors[it.id] },
+            tabSwipeFraction = {
+                if (tabSwitchTravelPx > 0f) {
+                    (browserDragOffset.floatValue.absoluteValue / tabSwitchTravelPx).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            },
             actions = V5MenuActions(
                 onNewTab = openNewTabAndEdit,
                 onNewPrivateTab = openNewPrivateTabAndEdit,
@@ -343,6 +371,7 @@ internal fun BoxScope.BrowserAddressChrome(
             commandFeedback = commandFeedback,
             searchEngine = controller.searchEngine.displayName,
             backdrop = rememberPageBackdrop(controller, selectedTab, visible = true),
+            modifier = addressEditorModifier,
             onFindOnPage = { query ->
                 onAddressEditorDismiss()
                 if (controller.openFindInPage()) controller.updateFindInPageQuery(query)

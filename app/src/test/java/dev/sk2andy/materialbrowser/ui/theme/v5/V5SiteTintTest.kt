@@ -64,4 +64,98 @@ class V5SiteTintTest {
         assertTrue(result.pressed != result.field)
         assertEquals(0.72f, result.onTintSecondary.alpha, 0.01f)
     }
+
+    @Test
+    fun `lerpOklab returns endpoints at 0 and 1 and keeps 4_5 contrast across all fractions`() {
+        val darkBlue = tint(0x1F4E5F)
+        val brightYellow = tint(0xFFCC00)
+        val neutralLight = V5SiteTints.of(null, chrome, label)
+        val darkChrome = V5Colors.dark().chrome
+        val darkLabel = V5Colors.dark().label
+        val neutralDark = V5SiteTints.of(null, darkChrome, darkLabel)
+        val privateColors = V5Colors.privateBrowsing()
+        val neutralPrivate = V5SiteTints.of(null, privateColors.chrome, privateColors.label)
+
+        assertEquals(darkBlue, V5SiteTints.lerpOklab(darkBlue, brightYellow, -0.5f))
+        assertEquals(brightYellow, V5SiteTints.lerpOklab(darkBlue, brightYellow, 1.5f))
+
+        val pairs = listOf(
+            darkBlue to brightYellow,
+            darkBlue to neutralLight,
+            brightYellow to neutralDark,
+            tint(0xE50914) to tint(0x34C759),
+            neutralLight to neutralDark,
+            neutralLight to neutralPrivate,
+        )
+        val fractions = listOf(0.05f, 0.25f, 0.45f, 0.5f, 0.55f, 0.57f, 0.60f, 0.75f, 0.95f)
+        for ((a, b) in pairs) {
+            for (f in fractions) {
+                val blended = V5SiteTints.lerpOklab(a, b, f)
+                val ratio = V5SiteTints.contrast(blended.container.rgb(), blended.onTint.rgb())
+                assertTrue("f=$f contrast=$ratio", ratio >= 4.5)
+                assertEquals(0.72f, blended.onTintSecondary.alpha, 0.01f)
+                assertEquals(a.neutral && b.neutral, blended.neutral)
+            }
+        }
+    }
+
+    @Test
+    fun `lerpOklabRgb stays perceptually bright at midpoint compared to sRGB average`() {
+        val midpoint = V5SiteTints.lerpOklabRgb(0xFF0000, 0x00FF00, 0.5f)
+        val oklabMid = V5SiteTints.toOklab(midpoint)
+        val srgbMid = V5SiteTints.toOklab(0x808000)
+        assertTrue("OKLab midpoint lightness ${oklabMid[0]} should exceed muddy sRGB ${srgbMid[0]}", oklabMid[0] > srgbMid[0])
+    }
+
+    @Test
+    fun `resolveStatusBarTint aligns with background when site tint is disabled or neutral`() {
+        val backgroundArgb = V5Colors.dark().background.toArgb()
+        val tinted = tint(0x1DA1F2)
+        val neutral = V5SiteTints.of(null, chrome, label)
+
+        val disabled = V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = false,
+            siteTint = tinted,
+            webContentColorArgb = 0xFF123456.toInt(),
+            webContentUseDarkIcons = false,
+            hasSolidWebContentBackdrop = true,
+            fallbackBackgroundArgb = backgroundArgb,
+        )
+        assertEquals(backgroundArgb, disabled.colorArgb)
+        assertFalse(disabled.solid)
+        assertEquals(null, disabled.useDarkIcons)
+
+        val neutralResult = V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = true,
+            siteTint = neutral,
+            webContentColorArgb = null,
+            webContentUseDarkIcons = null,
+            hasSolidWebContentBackdrop = false,
+            fallbackBackgroundArgb = backgroundArgb,
+        )
+        assertEquals(backgroundArgb, neutralResult.colorArgb)
+
+        val tintedResult = V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = true,
+            siteTint = tinted,
+            webContentColorArgb = null,
+            webContentUseDarkIcons = null,
+            hasSolidWebContentBackdrop = false,
+            fallbackBackgroundArgb = backgroundArgb,
+        )
+        assertEquals(tinted.container.toArgb(), tintedResult.colorArgb)
+        assertEquals(false, tintedResult.useDarkIcons)
+
+        val lightTinted = tint(0xFFCC00)
+        val lightTintedResult = V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = true,
+            siteTint = lightTinted,
+            webContentColorArgb = null,
+            webContentUseDarkIcons = null,
+            hasSolidWebContentBackdrop = false,
+            fallbackBackgroundArgb = backgroundArgb,
+        )
+        assertEquals(lightTinted.container.toArgb(), lightTintedResult.colorArgb)
+        assertEquals(true, lightTintedResult.useDarkIcons)
+    }
 }
