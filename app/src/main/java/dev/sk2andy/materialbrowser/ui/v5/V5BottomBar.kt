@@ -25,17 +25,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -47,20 +52,21 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -73,6 +79,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.lerp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.SiteConnectionKind
@@ -168,17 +175,32 @@ internal fun BoxScope.V5BottomBar(
      * the page ends above it, and it folds away with the bar while scrolling.
      */
     accessory: (@Composable () -> Unit)? = null,
+    /** Neighbour tab's tint during horizontal tab swipe; blended in OKLab in the draw phase. */
+    adjacentTint: V5SiteTint? = null,
+    /** Current horizontal tab swipe progress in `0f..1f`, read in the draw phase. */
+    tabSwipeFraction: () -> Float = { 0f },
 ) {
     val colors = V5Theme.colors
     // The site's color follows navigation on the effects spring; text and icons switch at once,
     // because white and dark text mixed half way would be gray with poor contrast.
-    val container by animateColorAsState(tint.container, V5Motion.effects.spec(), label = "v5 bar tint")
-    val barColors = V5BarColors(
-        container = container,
-        onTint = tint.onTint,
-        onTintSecondary = tint.onTintSecondary,
-        field = tint.onTint.copy(alpha = V5_FIELD_ALPHA).compositeOver(container),
+    val animatedContainer = animateColorAsState(
+        targetValue = tint.container,
+        animationSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec() else V5Motion.reducedFade(),
+        label = "v5 bar tint",
     )
+    val tintState = rememberUpdatedState(tint)
+    val adjacentTintState = rememberUpdatedState(adjacentTint)
+    val swipeFractionState = rememberUpdatedState(tabSwipeFraction)
+    val themeColorsState = rememberUpdatedState(colors)
+    val barColors = remember(animatedContainer) {
+        V5BarColorState(
+            animatedContainer = animatedContainer,
+            tintState = tintState,
+            adjacentTintState = adjacentTintState,
+            swipeFractionState = swipeFractionState,
+            themeColorsState = themeColorsState,
+        )
+    }
     // 0 = the 28 dp strip while scrolling, 1 = the full bar. Collapsing settles without overshoot,
     // coming back has a hint of it; with animations removed the bar only fades between the two.
     val expanded by animateFloatAsState(
@@ -193,11 +215,14 @@ internal fun BoxScope.V5BottomBar(
     val fullHeight = if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) V5Sizes.barLargeFont else V5Sizes.bar
     val showBarLabel = stringResource(R.string.compact_mode_show_bar)
     val tabsLabel = stringResource(R.string.v5_bar_open_tabs)
+    val bottomSystemInsets = WindowInsets.navigationBars
+        .union(WindowInsets.mandatorySystemGestures)
+        .only(WindowInsetsSides.Bottom)
     Column(
         modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .background(barColors.container)
+            .drawBehind { drawRect(barColors.container) }
             .then(
                 // Collapsed, the strip and the navigation area under it are one target.
                 if (collapsed) {
@@ -246,7 +271,8 @@ internal fun BoxScope.V5BottomBar(
                     Modifier
                         .fillMaxWidth()
                         .height(lerp(V5Sizes.barCollapsed, fullHeight, expanded))
-                        .clipToBounds(),
+                        .clipToBounds()
+                        .then(if (collapsed && gestures.tabSwipeEnabled) Modifier.systemGestureExclusion() else Modifier),
                 ) {
                     if (expanded > 0f) {
                         Row(
@@ -308,8 +334,8 @@ internal fun BoxScope.V5BottomBar(
                     }
                 }
             }
-            // The strip runs on under the system navigation (edge to edge).
-            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+            // The strip runs on under the system navigation and mandatory bottom gestures (edge to edge).
+            Spacer(Modifier.windowInsetsBottomHeight(bottomSystemInsets))
         }
     }
 }
@@ -374,12 +400,13 @@ private fun AddressCapsule(
     Row(
         modifier
             .heightIn(min = V5Sizes.barCapsule)
+            .then(if (gestures.tabSwipeEnabled) Modifier.systemGestureExclusion() else Modifier)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .clip(V5Theme.shapes.full)
-            .background(LocalV5BarColors.current.field)
+            .drawBehind { drawRect(bar.field) }
             .testTag(AddressBarTestTags.PrimaryField)
             .v5BarGestures(gestures, onTabs)
             .clickable(
@@ -487,11 +514,12 @@ private fun readExit(): ExitTransition = if (V5Motion.animationsEnabled) {
 
 @Composable
 private fun RoundButton(content: @Composable () -> Unit) {
+    val bar = LocalV5BarColors.current
     Box(
         Modifier
             .size(V5Sizes.barCapsule)
             .clip(V5Theme.shapes.full)
-            .background(LocalV5BarColors.current.field),
+            .drawBehind { drawRect(bar.field) },
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -511,7 +539,7 @@ private fun TabsButton(tabCount: Int, onClick: () -> Unit) {
         Modifier
             .size(V5Sizes.barCapsule)
             .clip(V5Theme.shapes.full)
-            .background(bar.field)
+            .drawBehind { drawRect(bar.field) }
             .clickable(role = Role.Button, onClick = onClick)
             .testTag(AddressBarTestTags.TabButton)
             .semantics { contentDescription = description },
@@ -544,27 +572,35 @@ private fun TabsButton(tabCount: Int, onClick: () -> Unit) {
  */
 @Composable
 private fun LoadingLine(visible: Boolean, progress: Float) {
+    val bar = LocalV5BarColors.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val width = remember { Animatable(0f) }
     val shown = remember { Animatable(0f) }
     val target = progress.coerceIn(0f, 1f)
     LaunchedEffect(visible, target) {
+        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
+        val stdSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
         if (visible) {
             if (target < width.value) width.snapTo(target)
-            launch { shown.animateTo(1f, V5Motion.effectsFast.spec()) }
-            width.animateTo(target, V5Motion.effects.spec())
+            launch { shown.animateTo(1f, fastSpec) }
+            width.animateTo(target, stdSpec)
         } else if (shown.value > 0f) {
-            width.animateTo(1f, V5Motion.effectsFast.spec())
-            shown.animateTo(0f, V5Motion.effects.spec())
+            width.animateTo(1f, fastSpec)
+            shown.animateTo(0f, stdSpec)
             width.snapTo(0f)
         }
     }
     Box(Modifier.fillMaxWidth().height(V5Sizes.barProgress)) {
         Box(
             Modifier
-                .fillMaxWidth(width.value)
+                .fillMaxWidth()
                 .height(V5Sizes.barProgress)
-                .graphicsLayer { alpha = shown.value }
-                .background(LocalV5BarColors.current.onTint),
+                .graphicsLayer {
+                    scaleX = width.value.coerceIn(0f, 1f)
+                    alpha = shown.value.coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                }
+                .drawBehind { drawRect(bar.onTint) },
         )
     }
 }
@@ -591,20 +627,3 @@ internal fun v5BarDomain(url: String): String? {
     val shown = host.lowercase(Locale.ROOT).removePrefix("www.").removeSuffix(".").takeIf { it.isNotBlank() && it != "[]" }
     return shown?.let(IdnDisplayRules::displayHost)
 }
-
-/** The bar's colors after the site tint (system-v5.md, section 1.3). */
-@Immutable
-internal data class V5BarColors(
-    val container: Color,
-    val onTint: Color,
-    val onTintSecondary: Color,
-    val field: Color,
-)
-
-/** The bar's colors, for what the bar hosts above itself (the listening mini player). */
-internal val LocalV5BarColors = staticCompositionLocalOf {
-    V5BarColors(Color.Unspecified, Color.Unspecified, Color.Unspecified, Color.Unspecified)
-}
-
-/** onTint over the bar color for the capsule and the round buttons. */
-private const val V5_FIELD_ALPHA = 0.12f

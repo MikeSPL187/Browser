@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
+import androidx.compose.ui.Modifier
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.ProfileWallpaperTarget
 
@@ -31,6 +32,7 @@ internal fun TabOverview(
     onToggleFavoriteTab: (String) -> Unit,
     onSnoozeTab: (String) -> Unit,
     onHeroPagerSnapshotObserved: ((HeroPagerSnapshotObservation) -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     BrowserTabOverviewV5(
         controller = controller,
@@ -41,5 +43,6 @@ internal fun TabOverview(
         onEntryHeroStarted = onEntryHeroStarted,
         onEntryHeroCompleted = onEntryHeroCompleted,
         onNewPrivateTab = onNewPrivateTab,
+        modifier = modifier,
     )
 }

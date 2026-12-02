@@ -5,8 +5,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -39,6 +45,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
@@ -91,7 +98,11 @@ internal fun V5ListenRow(
     modifier: Modifier = Modifier,
     onSpeed: () -> Unit = {},
 ) {
-    val bar = listenColors()
+    val bar = LocalV5BarColors.current
+    val colors = V5Theme.colors
+    val onTint = bar.onTint.takeOrElse { colors.label }
+    val onTintSecondary = bar.onTintSecondary.takeOrElse { colors.labelSecondary }
+    val container = bar.settledContainer.takeOrElse { colors.chrome }
     val label = state.message ?: state.title ?: stringResource(R.string.listen_private_page)
     val paneTitle = stringResource(R.string.reader_listen)
     Row(
@@ -109,8 +120,8 @@ internal fun V5ListenRow(
                 onClick = onPlayPause,
                 modifier = Modifier.size(V5Sizes.listenPlay).testTag(V5ListenRowTestTags.PlayPause),
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = bar.onTint,
-                    contentColor = bar.container,
+                    containerColor = onTint,
+                    contentColor = container,
                 ),
             ) {
                 Icon(
@@ -140,14 +151,17 @@ internal fun V5ListenRow(
             Icon(
                 VolaIcons.Close,
                 contentDescription = stringResource(R.string.reader_speech_stop),
-                tint = bar.onTintSecondary,
+                tint = onTintSecondary,
             )
         }
     }
 }
 
 @Composable
-private fun TimingLine(timing: V5ListenTiming, bar: V5BarColors) {
+private fun TimingLine(timing: V5ListenTiming, bar: V5BarColorState) {
+    val colors = V5Theme.colors
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val onTintSecondary = bar.onTintSecondary.takeOrElse { colors.labelSecondary }
     Row(
         // The tag goes before the cleared semantics, which would drop it.
         Modifier
@@ -161,34 +175,52 @@ private fun TimingLine(timing: V5ListenTiming, bar: V5BarColors) {
                 .weight(1f)
                 .height(V5Sizes.listenProgress)
                 .clip(V5Theme.shapes.full)
-                .background(bar.field),
+                .drawBehind { drawRect(bar.field.takeOrElse { colors.fill }) },
         ) {
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(timing.progress.coerceIn(0f, 1f))
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = timing.progress.coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                    }
                     .clip(V5Theme.shapes.full)
-                    .background(bar.onTint),
+                    .drawBehind { drawRect(bar.onTint.takeOrElse { colors.label }) },
             )
         }
         Text(
             text = timing.text,
             style = V5Theme.type.caption.tabular(),
-            color = bar.onTintSecondary,
+            color = onTintSecondary,
             maxLines = 1,
         )
     }
 }
 
 @Composable
-private fun SpeedCapsule(speed: String, bar: V5BarColors, onSpeed: () -> Unit) {
+private fun SpeedCapsule(speed: String, bar: V5BarColorState, onSpeed: () -> Unit) {
+    val colors = V5Theme.colors
     val description = stringResource(R.string.v5_listen_speed_description, speed)
     Box(
         Modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = V5Sizes.listenSpeed)
             .clip(V5Theme.shapes.full)
-            .border(V5Sizes.listenSpeedBorder, bar.field, V5Theme.shapes.full)
+            .drawBehind {
+                val stroke = V5Sizes.listenSpeedBorder.toPx()
+                val radius = size.height / 2f
+                drawRoundRect(
+                    color = bar.field.takeOrElse { colors.fill },
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(
+                        (size.width - stroke).coerceAtLeast(0f),
+                        (size.height - stroke).coerceAtLeast(0f),
+                    ),
+                    cornerRadius = CornerRadius(radius, radius),
+                    style = Stroke(width = stroke),
+                )
+            }
             .clickable(role = Role.Button, onClick = onSpeed)
             .semantics { contentDescription = description }
             .padding(horizontal = V5Spacing.space3)
@@ -202,19 +234,6 @@ private fun SpeedCapsule(speed: String, bar: V5BarColors, onSpeed: () -> Unit) {
             modifier = Modifier.clearAndSetSemantics {},
         )
     }
-}
-
-/** The bar's colors when the row sits in the bar; the theme's chrome in a preview of the row alone. */
-@Composable
-private fun listenColors(): V5BarColors {
-    val bar = LocalV5BarColors.current
-    val colors = V5Theme.colors
-    return V5BarColors(
-        container = bar.container.takeOrElse { colors.chrome },
-        onTint = bar.onTint.takeOrElse { colors.label },
-        onTintSecondary = bar.onTintSecondary.takeOrElse { colors.labelSecondary },
-        field = bar.field.takeOrElse { colors.fill },
-    )
 }
 
 /** [V5ListenRow] that unfolds above the bar on the sheet spring; without animations it only fades. */
