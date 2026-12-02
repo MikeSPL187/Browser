@@ -354,4 +354,212 @@ class PrivacyXRayTest {
         assertFalse(reset("http://192.168.0.1/", "http://192.168.0.1/admin"))
         assertTrue(reset("http://192.168.0.1/", "http://192.168.0.2/"))
     }
+
+    @Test
+    fun `sanitizer retains source without storing request url or secrets`() {
+        val sanitized = PrivacyRequestSanitizer.sanitize(
+            requestUrl = "https://user:secret@d13jhr4vol1304.cloudfront.net/private/collect?token=abc#frag",
+            pageUrl = "https://news.example/story?session=xyz",
+            source = "  ${BlockingRequestSource.UASSETS_HOSTS}  ",
+        )
+
+        requireNotNull(sanitized)
+        assertEquals("d13jhr4vol1304.cloudfront.net", sanitized.requestHost)
+        assertEquals("news.example", sanitized.pageHost)
+        assertEquals(BlockingRequestSource.UASSETS_HOSTS, sanitized.source)
+        assertFalse(sanitized.toString().contains("private"))
+        assertFalse(sanitized.toString().contains("secret"))
+        assertFalse(sanitized.toString().contains("token"))
+        assertFalse(sanitized.toString().contains("session"))
+
+        val clamped = PrivacyRequestSanitizer.sanitize(
+            requestUrl = "https://ads.example/a.js",
+            pageUrl = "https://news.example/",
+            source = "s".repeat(80),
+        )
+        assertEquals("s".repeat(64), clamped?.source)
+    }
+
+    @Test
+    fun `classifier covers all six categories with host url and source precedence`() {
+        // Explicit category/ETP source identifiers
+        assertEquals(
+            PrivacyRequestCategory.Cryptomining,
+            PrivacyRequestClassifier.classify("cdn.example", source = BlockingRequestSource.GECKO_ETP_CRYPTOMINING),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Cryptomining,
+            PrivacyRequestClassifier.classify("cdn.example", source = "cryptomining"),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Fingerprinting,
+            PrivacyRequestClassifier.classify("cdn.example", source = BlockingRequestSource.GECKO_ETP_FINGERPRINTING),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Fingerprinting,
+            PrivacyRequestClassifier.classify("cdn.example", source = "fingerprinting"),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Social,
+            PrivacyRequestClassifier.classify("cdn.example", source = BlockingRequestSource.GECKO_ETP_SOCIAL),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Analytics,
+            PrivacyRequestClassifier.classify("cdn.example", source = BlockingRequestSource.GECKO_ETP_ANALYTIC),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Advertising,
+            PrivacyRequestClassifier.classify("cdn.example", source = BlockingRequestSource.GECKO_ETP_AD),
+        )
+
+        // Cryptomining and Fingerprinting hosts win even when matched by EasyList or HaGeZi host lists
+        for (source in listOf(BlockingRequestSource.EASYLIST_HOSTS, BlockingRequestSource.HAGEZI_HOSTS, null)) {
+            for (minerHost in listOf("coinhive.com", "webminer.pages.dev", "authedmine.com")) {
+                assertEquals(
+                    "$minerHost ($source)",
+                    PrivacyRequestCategory.Cryptomining,
+                    PrivacyRequestClassifier.classify(minerHost, source = source),
+                )
+            }
+            for (fpHost in listOf("fpjs.io", "fingerprintjs.com", "ipfingerprint.com")) {
+                assertEquals(
+                    "$fpHost ($source)",
+                    PrivacyRequestCategory.Fingerprinting,
+                    PrivacyRequestClassifier.classify(fpHost, source = source),
+                )
+            }
+        }
+
+        // Social & Analytics
+        assertEquals(
+            PrivacyRequestCategory.Social,
+            PrivacyRequestClassifier.classify("connect.facebook.net", source = BlockingRequestSource.EASYLIST_HOSTS),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Analytics,
+            PrivacyRequestClassifier.classify("mc.yandex.ru", source = BlockingRequestSource.UASSETS_HOSTS),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Analytics,
+            PrivacyRequestClassifier.classify(
+                host = "cdn.example",
+                source = BlockingRequestSource.UASSETS_ADVANCED,
+                requestUrl = "https://cdn.example/gtag/js?id=G-123",
+            ),
+        )
+        assertEquals(
+            PrivacyRequestCategory.Analytics,
+            PrivacyRequestClassifier.classify(
+                host = "cdn.example",
+                source = BlockingRequestSource.CURATED_HOSTS,
+                requestUrl = "https://cdn.example/collect?v=2",
+            ),
+        )
+
+        // Obfuscated ad CDN falls back to Advertising for uAssets/EasyList/consent sources
+        for (adSource in listOf(
+            BlockingRequestSource.UASSETS_HOSTS,
+            BlockingRequestSource.UASSETS_PAIRS,
+            BlockingRequestSource.UASSETS_ADVANCED,
+            BlockingRequestSource.EASYLIST_HOSTS,
+            BlockingRequestSource.EASYLIST_NETWORK,
+            BlockingRequestSource.CONSENT_RULES,
+        )) {
+            assertEquals(
+                adSource,
+                PrivacyRequestCategory.Advertising,
+                PrivacyRequestClassifier.classify("d13jhr4vol1304.cloudfront.net", source = adSource),
+            )
+        }
+
+        // Unknown host without ad-only source stays Other
+        for (otherSource in listOf(
+            null,
+            BlockingRequestSource.HAGEZI_HOSTS,
+            BlockingRequestSource.CURATED_HOSTS,
+            BlockingRequestSource.USER_RULE,
+        )) {
+            assertEquals(
+                "$otherSource",
+                PrivacyRequestCategory.Other,
+                PrivacyRequestClassifier.classify("shadow.example", source = otherSource),
+            )
+        }
+    }
+
+    @Test
+    fun `repository record updates categoryCounts and domain summaries across all six categories`() {
+        val repository = PrivacyXRayRepository()
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://d13jhr4vol1304.cloudfront.net/a.js?secret=1",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.UASSETS_HOSTS,
+            ),
+        )
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://metrics-proxy.example/analytics.js",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.EASYLIST_NETWORK,
+            ),
+        )
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://connect.facebook.net/sdk.js",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.CURATED_HOSTS,
+            ),
+        )
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://coinhive.com/lib/coinhive.min.js",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.HAGEZI_HOSTS,
+            ),
+        )
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://fpjs.io/v3/agent.js",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.EASYLIST_HOSTS,
+            ),
+        )
+        assertTrue(
+            repository.record(
+                tabId = "tab",
+                requestUrl = "https://shadow.example/opaque.js",
+                pageUrl = "https://news.example/",
+                source = BlockingRequestSource.HAGEZI_HOSTS,
+            ),
+        )
+
+        val snapshot = repository.snapshot("tab")
+        assertEquals(6, snapshot.totalBlocked)
+        assertEquals(
+            mapOf(
+                PrivacyRequestCategory.Advertising to 1,
+                PrivacyRequestCategory.Analytics to 1,
+                PrivacyRequestCategory.Social to 1,
+                PrivacyRequestCategory.Cryptomining to 1,
+                PrivacyRequestCategory.Fingerprinting to 1,
+                PrivacyRequestCategory.Other to 1,
+            ),
+            snapshot.categoryCounts,
+        )
+        val byHost = snapshot.domains.associateBy(PrivacyDomainSummary::host)
+        assertEquals(PrivacyRequestCategory.Advertising, byHost.getValue("d13jhr4vol1304.cloudfront.net").category)
+        assertEquals(PrivacyRequestCategory.Analytics, byHost.getValue("metrics-proxy.example").category)
+        assertEquals(PrivacyRequestCategory.Social, byHost.getValue("connect.facebook.net").category)
+        assertEquals(PrivacyRequestCategory.Cryptomining, byHost.getValue("coinhive.com").category)
+        assertEquals(PrivacyRequestCategory.Fingerprinting, byHost.getValue("fpjs.io").category)
+        assertEquals(PrivacyRequestCategory.Other, byHost.getValue("shadow.example").category)
+        assertFalse(snapshot.toString().contains("secret"))
+        assertFalse(snapshot.toString().contains("analytics.js"))
+    }
 }

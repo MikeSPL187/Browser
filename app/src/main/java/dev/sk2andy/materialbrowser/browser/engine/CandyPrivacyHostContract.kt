@@ -75,6 +75,10 @@ internal data class GeckoPrivacyPolicy(
     val trimCrossSiteReferrer: Boolean = false,
     /** Strict site protection: Vola's Gecko blocker drops the lists' compatibility exceptions. */
     val strictBlocking: Boolean = false,
+    /** Native C++ Gecko Enhanced Tracking Protection toggle for this session. */
+    val engineTrackingProtection: Boolean = true,
+    /** Global ad/tracker blocking setting for background/Service-Worker requests (`tabId < 0`). */
+    val globalBlockAdsAndTrackers: Boolean = true,
     val compatibilityRequestHosts: Set<String> = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
     val topInsetPx: Int = 0,
     val navigationGeneration: Int = 0,
@@ -157,6 +161,9 @@ internal object GeckoPrivacyPolicyRules {
         safeAreaRequiredFailureCount: Int =
             DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
         hiddenDistractions: List<String> = emptyList(),
+        engineTrackingProtection: Boolean = true,
+        strictBlocking: Boolean = false,
+        globalBlockAdsAndTrackers: Boolean = true,
     ): GeckoPrivacyPolicy {
         val developerSettings = DeveloperSettings(
             safeAreaLayoutQuietPeriodMillis = safeAreaLayoutQuietPeriodMillis,
@@ -175,6 +182,9 @@ internal object GeckoPrivacyPolicyRules {
             blockThirdPartyCookies = blockThirdPartyCookies,
             allowThirdPartyCookiesForSite = allowThirdPartyCookiesForSite,
             trimCrossSiteReferrer = trimCrossSiteReferrer,
+            strictBlocking = strictBlocking,
+            engineTrackingProtection = engineTrackingProtection,
+            globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
             topInsetPx = topInsetPx.coerceAtLeast(0),
             navigationGeneration = navigationGeneration.coerceAtLeast(0),
             scrollMetricsEnabled = scrollMetricsEnabled,
@@ -219,6 +229,7 @@ internal data class GeckoPrivacyEvent(
     val readerAvailableNavigationGeneration: Int? = null,
     val readerAvailable: Boolean = false,
     val isCloudflareChallengeResponse: Boolean = false,
+    val source: String? = null,
 )
 
 internal fun interface GeckoPrivacyEventSink {
@@ -232,6 +243,7 @@ internal fun GeckoPrivacyPolicy.toMessage(token: String, revision: Long): JSONOb
     .put("revision", revision)
     .put("pageHost", pageHost)
     .put("blockAds", blockAdsAndTrackers)
+    .put("globalBlockAds", globalBlockAdsAndTrackers)
     .put("hideConsent", hideCookieConsent)
     .put("cookieBannerRemovalDisabled", cookieBannerRemovalDisabled)
     .put("doNotTrackEnabled", doNotTrackEnabled)

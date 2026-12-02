@@ -208,6 +208,8 @@ private fun categoryColors(): Map<PrivacyRequestCategory, Color> {
                 PrivacyRequestCategory.Advertising to v5.accent,
                 PrivacyRequestCategory.Analytics to V5Tile.Teal.color,
                 PrivacyRequestCategory.Social to V5Tile.Purple.color,
+                PrivacyRequestCategory.Cryptomining to V5Tile.Orange.color,
+                PrivacyRequestCategory.Fingerprinting to V5Tile.Red.color,
                 PrivacyRequestCategory.Other to v5.labelTertiary,
             )
         }
@@ -218,6 +220,8 @@ private fun categoryColors(): Map<PrivacyRequestCategory, Color> {
             PrivacyRequestCategory.Advertising to scheme.primary,
             PrivacyRequestCategory.Analytics to scheme.tertiary,
             PrivacyRequestCategory.Social to scheme.secondary,
+            PrivacyRequestCategory.Cryptomining to scheme.errorContainer,
+            PrivacyRequestCategory.Fingerprinting to scheme.error,
             PrivacyRequestCategory.Other to scheme.outline,
         )
     }
@@ -672,6 +676,8 @@ private fun PrivacyRequestCategory.label(): String = stringResource(
         PrivacyRequestCategory.Advertising -> R.string.privacy_category_advertising
         PrivacyRequestCategory.Analytics -> R.string.privacy_category_analytics
         PrivacyRequestCategory.Social -> R.string.privacy_category_social
+        PrivacyRequestCategory.Cryptomining -> R.string.privacy_category_cryptomining
+        PrivacyRequestCategory.Fingerprinting -> R.string.privacy_category_fingerprinting
         PrivacyRequestCategory.Other -> R.string.privacy_category_other
     },
 )

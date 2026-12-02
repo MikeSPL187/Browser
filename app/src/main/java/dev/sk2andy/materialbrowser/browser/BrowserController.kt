@@ -10739,7 +10739,7 @@ class BrowserController(
             animationPolicyRevision = animationPolicyRevision,
             blockThirdPartyCookies = workerSettings.blockThirdPartyCookies,
             allowThirdPartyCookiesForSite = SiteProtectionRules.acceptsThirdPartyCookies(site),
-            trimCrossSiteReferrer = site.trimCrossSiteReferrer,
+            trimCrossSiteReferrer = site.trimCrossSiteReferrer, engineTrackingProtection = site.engineTrackingProtection, strictBlocking = site.ignoreCompatibilityAllowLists, globalBlockAdsAndTrackers = workerSettings.blockAdsAndTrackers,
             topInsetPx = topInsetPx,
             navigationGeneration = navigationGeneration,
             scrollMetricsEnabled = BrowserPullToRefreshRules.shouldCollectScrollMetrics(
@@ -10939,7 +10939,7 @@ class BrowserController(
                     tabId = tabId,
                     requestUrl = event.requestUrl,
                     pageUrl = event.pageUrl,
-                    expectedContext = context,
+                    expectedContext = context, source = event.source,
                     decision = PrivacyRuleDecisionSummary(
                         ruleId = null,
                         label = activity.getString(R.string.filter_rule_builtin),
@@ -11857,7 +11857,7 @@ class BrowserController(
             pending = pending,
             targetUrl = targetUrl,
             blockerEnabled = geckoBlocksPopups(pending.openerTabId, pending.openerUrl),
-            filterDecision = { target, opener -> geckoPopupFilter.decidePopup(target, opener) },
+            filterDecision = { target, opener -> geckoPopupFilter.decidePopup(target, opener, strictBlocking = tabs.firstOrNull { it.id == pending.openerTabId }?.let { sitePolicyFor(it, pending.openerUrl, paused = false).ignoreCompatibilityAllowLists } == true) },
         )
         if (decision == PopupNavigationDecision.KeepPending) return decision
         if (decision != PopupNavigationDecision.AllowSameSite) {
@@ -11965,7 +11965,7 @@ class BrowserController(
             pending = candidate,
             nowMillis = SystemClock.elapsedRealtime(),
             blockerEnabled = geckoBlocksPopups(candidate.openerTabId, candidate.originalOpenerUrl),
-            filterDecision = { target, child -> geckoPopupFilter.decidePopunder(target, child) },
+            filterDecision = { target, child -> geckoPopupFilter.decidePopunder(target, child, strictBlocking = tabs.firstOrNull { it.id == candidate.openerTabId }?.let { sitePolicyFor(it, candidate.originalOpenerUrl, paused = false).ignoreCompatibilityAllowLists } == true) },
         )
         if (decision == PopunderNavigationDecision.KeepPending) {
             pendingPopunderNavigations[candidate.openerTabId] = candidate
@@ -12022,19 +12022,19 @@ class BrowserController(
         requestUrl: String,
         pageUrl: String?,
         expectedContext: ProtectionRequestContext,
-        decision: PrivacyRuleDecisionSummary? = null,
+        decision: PrivacyRuleDecisionSummary? = null, source: String? = null,
     ) {
         synchronized(privacyEventLock) {
             if (destroyed || protectionRequestContexts[tabId] !== expectedContext) return
             if (decision == null) {
-                privacyXRayRepository.record(tabId, requestUrl, pageUrl)
+                privacyXRayRepository.record(tabId, requestUrl, pageUrl, source = source)
             } else {
                 privacyXRayRepository.recordDecision(
                     tabId = tabId,
                     requestUrl = requestUrl,
                     pageUrl = pageUrl,
                     wasBlocked = true,
-                    decision = decision,
+                    decision = decision, source = source,
                 )
             }
             pendingBlockedCounts.computeIfAbsent(tabId) { AtomicInteger() }.incrementAndGet()
@@ -12072,7 +12072,7 @@ class BrowserController(
                 tabId = tabId,
                 requestUrl = requestUrl,
                 pageUrl = pageUrl,
-                wasBlocked = wasBlocked,
+                wasBlocked = wasBlocked, source = "user_rule",
                 decision = PrivacyRuleDecisionSummary(
                     ruleId = decision.ruleId,
                     label = "${decision.rule.group} · ${decision.rule.id.take(8)}",

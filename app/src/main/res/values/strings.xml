@@ -1195,6 +1195,8 @@
     <string name="privacy_category_advertising">Advertising</string>
     <string name="privacy_category_analytics">Analytics</string>
     <string name="privacy_category_social">Social</string>
+    <string name="privacy_category_cryptomining">Cryptomining</string>
+    <string name="privacy_category_fingerprinting">Fingerprinting</string>
     <string name="privacy_category_other">Other</string>
     <string name="privacy_xray_omitted_domains">%1$d additional requests are included only in totals.</string>
     <string name="privacy_party_first">First-party</string>

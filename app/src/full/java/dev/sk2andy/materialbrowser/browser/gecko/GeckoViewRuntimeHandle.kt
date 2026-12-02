@@ -198,6 +198,9 @@ internal class GeckoViewRuntimeHandle private constructor(
     private val trackingPermissions = GeckoTrackingPermissionCoordinator(
         runtime.storageController,
     )
+    private val etpCoordinator = GeckoEtpPolicyCoordinator(
+        runtime.settings.contentBlocking,
+    )
 
     init {
         GeckoPromptOnlyPermissions(runtime.storageController).resetAll()
@@ -226,6 +229,7 @@ internal class GeckoViewRuntimeHandle private constructor(
             certErrorPages = certErrorPages,
             cookieBehavior = cookieBehavior,
             trackingPermissions = trackingPermissions,
+            etpCoordinator = etpCoordinator,
             initialPrivacyPolicy = privacyPolicy,
             privacyEventSink = privacyEventSink,
         )
@@ -259,6 +263,7 @@ internal class GeckoViewRuntimeHandle private constructor(
             certErrorPages = certErrorPages,
             cookieBehavior = cookieBehavior,
             trackingPermissions = trackingPermissions,
+            etpCoordinator = etpCoordinator,
             initialPrivacyPolicy = privacyPolicy,
             privacyEventSink = privacyEventSink,
             session = session,
@@ -403,8 +408,8 @@ internal class GeckoViewRuntimeHandle private constructor(
         fun create(context: Context): GeckoViewRuntimeHandle {
             val appContext = context.applicationContext
             val contentBlocking = ContentBlocking.Settings.Builder()
-                .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
-                .antiTracking(ContentBlocking.AntiTracking.NONE)
+                .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
+                .antiTracking(GeckoEtpPolicyRules.DEFAULT_ANTI_TRACKING)
                 .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
                 .cookieBehavior(
                     ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
@@ -1027,12 +1032,14 @@ private class GeckoViewBrowserSession(
     private val certErrorPages: GeckoCertErrorPages,
     private val cookieBehavior: GeckoCookieBehaviorCoordinator,
     private val trackingPermissions: GeckoTrackingPermissionCoordinator,
+    private val etpCoordinator: GeckoEtpPolicyCoordinator,
     initialPrivacyPolicy: GeckoPrivacyPolicy,
     privacyEventSink: GeckoPrivacyEventSink,
     private val session: GeckoSession = GeckoSession(
         GeckoSessionSettings.Builder()
             .contextId(GeckoProfileStorageRules.contextId(profileId, isolationEnabled, isPrivate))
             .usePrivateMode(isPrivate)
+            .useTrackingProtection(true)
             .build(),
     ),
     openSession: Boolean = true,
@@ -1056,6 +1063,7 @@ private class GeckoViewBrowserSession(
     private val mediaRestorationReadback = GeckoMediaRestorationReadback(mainHandler)
     private val cookieBehaviorOwner = Any()
     private val trackingPermissionOwner = Any()
+    private val etpOwner = Any()
 
     @Volatile
     private var state = GeckoBrowserSessionState()
@@ -1413,6 +1421,7 @@ private class GeckoViewBrowserSession(
                 bootstrapNavigationActive = false
                 invalidateDomProbe()
                 currentPageUrl = url
+                applyEtpPolicy(privacyPolicy, url)
                 if (!isPrivate) {
                     PermissionOrigin.normalize(url)?.let { origin ->
                         notificationPermissionDecisionProvider?.invoke(origin)?.let { decision ->
@@ -2085,6 +2094,7 @@ private class GeckoViewBrowserSession(
                 markNavigationStarted(url)
                 invalidateDomProbe()
                 currentPageUrl = url
+                applyEtpPolicy(privacyPolicy, url)
                 invalidateCredentialPrompts(recreateHost = true)
                 activeMediaSession = null
                 deactivatedMediaSession = null
@@ -2147,6 +2157,7 @@ private class GeckoViewBrowserSession(
         }
         if (openSession) session.open(runtime)
         session.setActive(false)
+        applyEtpPolicy(initialPrivacyPolicy, null)
         privacyBinding = privacyHost.bind(
             session = session,
             policy = initialPrivacyPolicy,
@@ -2894,6 +2905,7 @@ private class GeckoViewBrowserSession(
         session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
         extensionController.setTabActive(session, active)
         this.active = active
+        applyEtpPolicy(privacyPolicy, currentPageUrl)
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
             GeckoDomDiagnostics.setActive(session, active && extensionIdentity != null)
             if (!active) privacyBinding.cancelDomProbe()
@@ -3290,6 +3302,7 @@ private class GeckoViewBrowserSession(
     ) {
         mediaRestorationReadback.cancel()
         privacyPolicy = policy
+        applyEtpPolicy(policy, currentPageUrl)
         boundView?.setAnimationsEnabled(policy.animationsEnabled)
         val cookieBehaviorChanged = reconcileCookieBehavior()
         trackingPermissions.updateClaim(
@@ -3396,6 +3409,7 @@ private class GeckoViewBrowserSession(
         startedNavigationAttempts.clear()
         cookieBehavior.remove(cookieBehaviorOwner)
         trackingPermissions.remove(trackingPermissionOwner)
+        etpCoordinator.remove(etpOwner)
         toppingBinding.close()
         toppingBinding = GeckoToppingSessionBinding.None
         privacyBinding.close()
@@ -3556,6 +3570,13 @@ private class GeckoViewBrowserSession(
             allow = privacyPolicy.allowsThirdPartyCookiesForPage(targetUrl),
             privateMode = isPrivate,
         )
+    }
+
+    private fun applyEtpPolicy(policy: GeckoPrivacyPolicy, pageUrl: String?) {
+        if (closed) return
+        session.settings.useTrackingProtection =
+            GeckoEtpPolicyRules.useTrackingProtection(policy, pageUrl)
+        etpCoordinator.update(etpOwner, active, policy)
     }
 
     private fun GeckoBrowserHistoryState.currentUrl(): String? = urls.getOrNull(currentIndex)

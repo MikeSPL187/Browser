@@ -4,20 +4,28 @@ import java.net.URI
 import java.util.Locale
 
 internal class RequestBlocker(
-    hostRules: Sequence<String>,
+    hostRules: Sequence<String> = emptySequence(),
     private val indexedHostRules: SortedHostIndex = SortedHostIndex.Empty,
     private val additionalIndexedHostRules: List<SortedHostIndex> = emptyList(),
     blockedHostPairs: Sequence<String> = emptySequence(),
     allowedHostPairs: Sequence<String> = emptySequence(),
     allowedFirstPartyFamilyPairs: Sequence<String> = emptySequence(),
+    taggedHostLists: List<Pair<String, Sequence<String>>> = emptyList(),
+    private val taggedIndexedHostRules: List<Pair<String, SortedHostIndex>> = emptyList(),
+    private val indexedHostRulesSource: String? = null,
+    private val blockedHostPairsSource: String? = BlockingRequestSource.UASSETS_PAIRS,
 ) {
-    private val blockedHosts = hostRules
-        .map(String::trim)
-        .filter { it.isNotEmpty() && !it.startsWith('#') }
-        .map { it.lowercase(Locale.ROOT).removePrefix("||").removeSuffix("^").trim('.') }
-        .filter { rule -> rule.all { it.isLetterOrDigit() || it == '.' || it == '-' } }
-        .distinct()
-        .toHashSet()
+    private val blockedHostSources = buildMap<String, String> {
+        fun addRules(lines: Sequence<String>, source: String) {
+            lines.map(String::trim)
+                .filter { it.isNotEmpty() && !it.startsWith('#') }
+                .map { it.lowercase(Locale.ROOT).removePrefix("||").removeSuffix("^").trim('.') }
+                .filter { rule -> rule.all { it.isLetterOrDigit() || it == '.' || it == '-' } }
+                .forEach { rule -> putIfAbsent(rule, source) }
+        }
+        taggedHostLists.forEach { (source, lines) -> addRules(lines, source) }
+        addRules(hostRules, "")
+    }
     private val blockedPageHostsByRequestHost = parseHostPairs(blockedHostPairs)
     private val allowedPageHostsByRequestHost = parseHostPairs(allowedHostPairs)
     private val allowedPageHostPatternsByRequestHost =
@@ -66,9 +74,15 @@ internal class RequestBlocker(
         requestHost: String?,
         pageHost: String?,
         strictBlocking: Boolean = false,
-    ): Boolean {
+    ): Boolean = decideHosts(requestHost, pageHost, strictBlocking) != null
+
+    fun decideHosts(
+        requestHost: String?,
+        pageHost: String?,
+        strictBlocking: Boolean = false,
+    ): String? {
         val normalizedRequestHost = requestHost?.lowercase(Locale.ROOT)?.trim('.')
-            ?.takeIf { it.isHostRule() } ?: return false
+            ?.takeIf { it.isHostRule() } ?: return null
         val normalizedPageHost = pageHost?.lowercase(Locale.ROOT)?.trim('.')?.takeIf { it.isHostRule() }
 
         // Keep the current site functional when a list contains its own host. This mirrors the
@@ -76,20 +90,23 @@ internal class RequestBlocker(
         // https://github.com/duckduckgo/Android/blob/4472de82e610b12689dcd2fc1b8421439020af62/app/src/main/java/com/duckduckgo/app/trackerdetection/TrackerDetectorImpl.kt
         if (normalizedPageHost != null &&
             isSameHostOrSubdomain(normalizedRequestHost, normalizedPageHost)
-        ) return false
-        if (!strictBlocking && isAllowedByFilterException(normalizedRequestHost, normalizedPageHost)) return false
-        if (!strictBlocking && isAllowedByFirstPartyFamily(normalizedRequestHost, normalizedPageHost)) return false
-        if (isBlockedByFilterPair(normalizedRequestHost, normalizedPageHost)) return true
+        ) return null
+        if (!strictBlocking && isAllowedByFilterException(normalizedRequestHost, normalizedPageHost)) return null
+        if (!strictBlocking && isAllowedByFirstPartyFamily(normalizedRequestHost, normalizedPageHost)) return null
+        if (isBlockedByFilterPair(normalizedRequestHost, normalizedPageHost)) {
+            return blockedHostPairsSource ?: ""
+        }
 
         var candidate = normalizedRequestHost
         while (true) {
-            if (
-                candidate in blockedHosts ||
-                candidate in indexedHostRules ||
-                additionalIndexedHostRules.any { index -> candidate in index }
-            ) return true
+            blockedHostSources[candidate]?.let { return it }
+            if (candidate in indexedHostRules) return indexedHostRulesSource ?: ""
+            if (additionalIndexedHostRules.any { index -> candidate in index }) return ""
+            for ((source, index) in taggedIndexedHostRules) {
+                if (candidate in index) return source
+            }
             val dot = candidate.indexOf('.')
-            if (dot < 0) return false
+            if (dot < 0) return null
             candidate = candidate.substring(dot + 1)
         }
     }

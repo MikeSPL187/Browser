@@ -92,12 +92,23 @@ test("bank and payment sites, and their frames on other pages, keep the bundled 
     documentHost: "acs.issuer.example",
     frameHosts: ["shop.example"],
   })), "B");
-  // Strict keeps the exception: it is about not breaking sign-in and payments, not list quality.
-  assert.equal(action(blocker.decide("https://ads.example/a.js", "bank.example", { strict: true })), null);
+  // Strict drops financial_sites.txt exemptions, while Standard keeps them.
+  assert.equal(action(blocker.decide("https://ads.example/a.js", "bank.example", { strict: true })), "B");
+  assert.equal(action(blocker.decide("https://ads.example/a.js", "shop.example", {
+    documentHost: "acs.bank.example",
+    strict: true,
+  })), "B");
+  assert.equal(action(blocker.decide("https://ads.example/a.js", "shop.example", {
+    documentHost: "acs.issuer.example",
+    frameHosts: ["acs.bank.example", "shop.example"],
+    strict: true,
+  })), "B");
   // The person's own rules still decide there.
   const userRules = [{ id: "mine", a: "B", k: "H", r: "ads.example", f: null }];
   assert.equal(action(blocker.decide("https://ads.example/a.js", "bank.example", { userRules })), "B");
   assert.equal(blocker.defusesWindowOpen("bank.example"), false);
+  assert.equal(blocker.defusesWindowOpen("bank.example", { strict: false }), false);
+  assert.equal(blocker.defusesWindowOpen("bank.example", { strict: true }), false);
 });
 
 test("the bank and payment list holds plain lowercase domains, each once", async () => {
@@ -136,7 +147,7 @@ test("the person's own rules win over the lists, by the Kotlin precedence", () =
   // A scoped pair allow beats a more specific pair block.
   assert.deepEqual(
     JSON.parse(JSON.stringify(blocker.decide("https://cdn.ads.example/a.js", "www.news.example", { userRules: rules }))),
-    { action: "A", ruleId: "allow-pair", builtIn: false },
+    { action: "A", ruleId: "allow-pair", builtIn: false, source: "user_rule" },
   );
   // Elsewhere the host allow lets a listed host through, even on Strict.
   assert.equal(blocker.decide("https://ads.example/a.js", "other.example", { userRules: rules, strict: true }).ruleId,
@@ -180,4 +191,65 @@ test("list rules judge domain= and the party by the frame's own document", () =>
     action(blocker.decide(url, "news.example", { type: "image", documentHost: "adframe.example" })),
     "B",
   );
+});
+
+test("defusesWindowOpen honors financial_sites in Standard mode and bypasses it in Strict mode with separate cache keys", () => {
+  const blocker = create({
+    exemptSitesText: "bank.example\n",
+    advancedText: [
+      "candy-advanced-filter:2",
+      "# Rules: 1",
+      ["B", "P", "*", Buffer.from("*").toString("base64url"), "bank.example", "-", "*", "W"].join("\t"),
+    ].join("\n"),
+  });
+  // Populate Standard cache entry first, then verify Strict is not poisoned by Standard cache.
+  assert.equal(blocker.defusesWindowOpen("bank.example", { strict: false }), false);
+  assert.equal(blocker.defusesWindowOpen("bank.example", { strict: true }), true);
+  assert.equal(blocker.defusesWindowOpen("bank.example"), false);
+});
+
+test("blocked decisions include canonical source tags for every filter list and user rule", async () => {
+  const blocker = create({
+    lists: {
+      hostLists: [
+        { source: "curated_hosts", text: "curated.example\n" },
+        { source: "uassets_hosts", text: "uassets.example\n" },
+      ],
+      indexedLists: [
+        { source: "easylist_hosts", text: "easylist.example\n" },
+        { source: "hagezi_hosts", text: "hagezi.example\n" },
+      ],
+      blockedPairs: [
+        { source: "uassets_pairs", text: "pair.example\tnews.example\n" },
+      ],
+    },
+    advancedText: [
+      "candy-advanced-filter:2",
+      "# Rules: 1",
+      ["B", "N", "adv.example", Buffer.from("/ad.js").toString("base64url"), "-", "-", "*", "-"].join("\t"),
+    ].join("\n"),
+    networkFiltersText: [
+      "candy-network-filter:2",
+      "# Rules: 1",
+      ["B", "netfilter", "/netfilter.js", "*", "-", "-", "*"].join("\t"),
+    ].join("\n"),
+  });
+
+  assert.equal(blocker.decide("https://cdn.adv.example/ad.js", "news.example").source, "uassets_advanced");
+  assert.equal(blocker.decide("https://cdn.example/netfilter.js", "news.example").source, "easylist_network");
+  assert.equal(blocker.decide("https://sub.curated.example/a.js", "news.example").source, "curated_hosts");
+  assert.equal(blocker.decide("https://sub.uassets.example/a.js", "news.example").source, "uassets_hosts");
+  assert.equal(blocker.decide("https://sub.easylist.example/a.js", "news.example").source, "easylist_hosts");
+  assert.equal(blocker.decide("https://sub.hagezi.example/a.js", "news.example").source, "hagezi_hosts");
+  assert.equal(blocker.decide("https://sub.pair.example/a.js", "news.example").source, "uassets_pairs");
+  assert.equal(
+    blocker.decide("https://custom.example/a.js", "news.example", {
+      userRules: [{ id: "u1", a: "B", k: "H", r: "custom.example", f: null }],
+    }).source,
+    "user_rule",
+  );
+
+  // Also verify real load() attaches canonical source tags from LIST_FILES.
+  const bundled = await load(readList);
+  assert.equal(bundled.decide("https://stats.doubleclick.net/x.js", "news.example").source, "curated_hosts");
 });
