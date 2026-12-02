@@ -405,7 +405,7 @@ class WebDavRemoteSyncTest {
                 private val items = ArrayList<LocalTransferBookmark>()
                 override fun currentScope() = "profile-1"
                 override fun local(scope: String): WebDavLocalState {
-                    assertFalse("local() should not run on background worker", inBackground)
+                    assertFalse(inBackground, "local() should not run on background worker")
                     return WebDavLocalState("Local", emptyList(), items.toList())
                 }
                 override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
