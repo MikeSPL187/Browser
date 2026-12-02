@@ -53,7 +53,7 @@ internal object VolaRemoteSync {
             ControllerLibrary(
                 host = BrowserControllerHost(WeakReference(controller)),
                 context = context.applicationContext,
-                postMain = mainHandler::post,
+                postMain = { task -> mainHandler.post(task) },
             ),
         )
         if (observing) return
