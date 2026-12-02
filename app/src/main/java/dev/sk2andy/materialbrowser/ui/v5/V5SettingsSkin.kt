@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,7 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
@@ -56,7 +54,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import kotlinx.coroutines.launch
 
@@ -70,12 +68,9 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun ProvideV5SettingsSkin(content: @Composable () -> Unit) {
-    val dark = MaterialTheme.colorScheme.background.luminance() < DARK_SHELL_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        val view = LocalView.current
-        val skin = remember(view) { V5SettingsSkin(view) }
-        CompositionLocalProvider(LocalSettingsSkin provides skin, content = content)
-    }
+    val view = LocalView.current
+    val skin = remember(view) { V5SettingsSkin(view) }
+    CompositionLocalProvider(LocalSettingsSkin provides skin, content = content)
 }
 
 internal class V5SettingsSkin(private val view: View) : SettingsSkin {
@@ -88,6 +83,7 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
         content: @Composable ColumnScope.() -> Unit,
     ) {
         val colors = V5Theme.colors
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         val highlight = remember(colors.fill) { V5RowHighlight(colors.fill) }
         Column(
             Modifier
@@ -108,7 +104,7 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
                     Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = V5Spacing.marginPhone)
+                        .padding(horizontal = horizontalMargin)
                         .padding(bottom = V5Spacing.space8),
                     content = content,
                 )
@@ -243,6 +239,7 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
     ) {
         // The menu of the current interface becomes v5's choice: the prompt sheet with the values
         // as rows on one card, the chosen one checked (V5ChoiceSheet's look).
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         V5PromptSheet(
             visible = expanded,
             title = title.orEmpty(),
@@ -252,7 +249,7 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
         ) {
             Column(
                 Modifier
-                    .padding(horizontal = V5Spacing.marginPhone)
+                    .padding(horizontal = horizontalMargin)
                     .fillMaxWidth()
                     .clip(V5Theme.shapes.s)
                     .background(V5Theme.colors.surface),
@@ -347,6 +344,3 @@ private class V5RowHighlight(private val color: Color) : IndicationNodeFactory {
         }
     }
 }
-
-/** Below this background luminance the current theme is dark. */
-private const val DARK_SHELL_LUMINANCE = 0.5f

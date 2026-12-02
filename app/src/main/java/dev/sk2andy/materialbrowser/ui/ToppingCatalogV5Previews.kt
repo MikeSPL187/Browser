@@ -1,8 +1,8 @@
 package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.runtime.Composable
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 /* The Toppings catalog under ui.v5. Preview-only sample names and texts are not localized. */
 
@@ -35,7 +35,7 @@ private val previewToppings = listOf(
 
 @Composable
 private fun CatalogPreview(state: ToppingCatalogUiState) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ToppingCatalogV5(state = state, onToggle = { _, _ -> }, onUpdate = {}, onRetry = {}, onDismiss = {})
     }
 }

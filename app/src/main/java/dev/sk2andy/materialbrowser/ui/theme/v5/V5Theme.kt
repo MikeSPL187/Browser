@@ -10,10 +10,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import dev.sk2andy.materialbrowser.ui.theme.rememberSystemHighContrast
 
 /*
  * The v5 theme. Screens of the new interface (behind the ui.v5 flag) read every value through
@@ -47,6 +49,12 @@ object V5Theme {
 val LocalV5ProfileAccent = compositionLocalOf { V5Accent.Default }
 
 /**
+ * Reactive composition local reflecting whether v5 motion is enabled (app preference and system
+ * animator scale). Updated at the activity root and synced into [V5Motion.preferenceAnimationsEnabled].
+ */
+val LocalV5AnimationsEnabled = compositionLocalOf { true }
+
+/**
  * Applies v5 to [content]: light or dark from the system unless [dark] says otherwise, the
  * profile's [accent], and the private palette (always dark) when [privateBrowsing] is set.
  */
@@ -55,9 +63,11 @@ fun VolaV5Theme(
     dark: Boolean = isSystemInDarkTheme(),
     accent: V5Accent = LocalV5ProfileAccent.current,
     privateBrowsing: Boolean = false,
-    highContrast: Boolean = false,
+    highContrast: Boolean = rememberSystemHighContrast(),
+    animationsEnabled: Boolean = LocalV5AnimationsEnabled.current,
     content: @Composable () -> Unit,
 ) {
+    SideEffect { V5Motion.preferenceAnimationsEnabled = animationsEnabled }
     val colors = remember(dark, accent, privateBrowsing, highContrast) {
         val base = when {
             privateBrowsing -> V5Colors.privateBrowsing()
@@ -71,6 +81,8 @@ fun VolaV5Theme(
         LocalV5Colors provides colors,
         LocalV5Type provides V5Type.default,
         LocalV5Shapes provides V5Shapes.default,
+        LocalV5ProfileAccent provides accent,
+        LocalV5AnimationsEnabled provides animationsEnabled,
     ) {
         MaterialTheme(
             colorScheme = materialColors,

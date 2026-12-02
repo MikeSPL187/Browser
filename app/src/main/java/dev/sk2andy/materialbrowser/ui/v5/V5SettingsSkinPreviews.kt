@@ -13,8 +13,8 @@ import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.ui.AppearanceSettingsPageV5
 import dev.sk2andy.materialbrowser.ui.SearchSettingsPage
 import dev.sk2andy.materialbrowser.ui.SettingsPage
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 
 /* V15d: the current settings pages drawn by the v5 skin. Preview-only sample text is not localized. */
@@ -23,7 +23,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 @VolaPreviews
 @Composable
 private fun V5SearchSettingsPreview() {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ProvideV5SettingsSkin() {
             SearchSettingsPage(
                 searchEngine = SearchEngine.DuckDuckGo,
@@ -46,7 +46,7 @@ private fun V5SearchSettingsPreview() {
 @VolaPreviews
 @Composable
 private fun V5SettingsRowsPreview() {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ProvideV5SettingsSkin() {
             SettingsPage(title = "Загрузки", onBack = {}) {
                 val separator = V5Theme.colors.separator
@@ -93,7 +93,7 @@ private fun V5SettingsRowsPreview() {
 @VolaPreviews
 @Composable
 private fun V5AppearanceSettingsPreview() {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ProvideV5SettingsSkin() {
             AppearanceSettingsPageV5(
                 settings = AppearanceSettings(),

@@ -56,6 +56,15 @@ internal enum class AppReleaseChannel(
 }
 
 internal object AppUpdateRules {
+    /**
+     * Background startup update checks only run when both the build flavor supports GitHub updates
+     * and the user has not opted out via [autoUpdateChecksEnabled].
+     */
+    fun shouldCheckAutomatically(
+        buildUpdatesEnabled: Boolean,
+        autoUpdateChecksEnabled: Boolean,
+    ): Boolean = buildUpdatesEnabled && autoUpdateChecksEnabled
+
     fun findAvailableUpdate(
         currentVersionName: String,
         release: GitHubReleaseMetadata,

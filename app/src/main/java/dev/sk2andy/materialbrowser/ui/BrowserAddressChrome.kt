@@ -22,6 +22,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,7 +102,19 @@ internal fun BoxScope.BrowserAddressChrome(
     onSettings: () -> Unit,
     onPrivacyXRay: () -> Unit,
     onReaderStudio: () -> Unit,
+    topBarBottomPx: MutableFloatState? = null,
+    chromeLayout: BrowserChromeLayoutState? = null,
+    tabletState: BrowserTabletChromeState? = null,
+    addressEditorModifier: Modifier = Modifier,
 ) {
+    val dockAtTop = chromeLayout?.compactBarAtTop == true
+    val tabletChromeVisible = chromeLayout?.tabletChromeVisible == true && tabletState != null
+    LaunchedEffect(dockAtTop, tabletChromeVisible) { if (dockAtTop || tabletChromeVisible) bottomBarTopPx.floatValue = Float.NaN }
+    LaunchedEffect(tabletState, addressEditorVisible, tabOverviewVisible, tabOverviewOpening, settingsVisible) {
+        if (addressEditorVisible || tabOverviewVisible || tabOverviewOpening || settingsVisible) {
+            tabletState?.dismissOverlays()
+        }
+    }
     val context = LocalContext.current
     val density = LocalDensity.current
     val rootView = LocalView.current
@@ -131,9 +145,9 @@ internal fun BoxScope.BrowserAddressChrome(
             null -> Unit
         }
     }
-    // A form on the page has the keyboard: the bar slides under it instead of riding on top of
-    // the keyboard over the form (#123, H3), and comes back when the keyboard closes.
-    val hiddenByPageKeyboard = AddressBarInsetRules.hiddenByPageKeyboard(
+    // A form on the page has the keyboard: the bottom bar slides under it instead of riding on
+    // top of the keyboard over the form (#123, H3), and comes back when the keyboard closes.
+    val hiddenByPageKeyboard = !dockAtTop && !tabletChromeVisible && AddressBarInsetRules.hiddenByPageKeyboard(
         imeVisible = WindowInsets.isImeVisible,
         browserChromeOwnsIme = addressEditorVisible || controller.findInPageState != null,
     )
@@ -235,22 +249,32 @@ internal fun BoxScope.BrowserAddressChrome(
             }
         }
     }
-    val onBarPositioned: (Rect, Int) -> Unit = { boundsInRoot, topInWindowPx ->
-        bottomBarTopPx.floatValue = boundsInRoot.top
-        controller.setPreviewContentBottomInWindowPx(topInWindowPx)
+    val onBarPositioned: (Rect, Int) -> Unit = { boundsInRoot, edgeInWindowPx ->
+        if (dockAtTop) {
+            bottomBarTopPx.floatValue = Float.NaN
+            topBarBottomPx?.floatValue = boundsInRoot.bottom
+            controller.setPreviewContentBottomInWindowPx(0)
+        } else {
+            bottomBarTopPx.floatValue = boundsInRoot.top
+            topBarBottomPx?.floatValue = Float.NaN
+            controller.setPreviewContentBottomInWindowPx(edgeInWindowPx)
+        }
     }
     // Compact Mode is a v4 setting with no switch under v5 (V28, step 4): a phone that kept it on
     // would start every page with the v5 bar folded and no way back, so v5 turns it off.
     LaunchedEffect(controller.addressBar.compactMode) {
         if (controller.addressBar.compactMode) controller.addressBar.updateCompactMode(false)
     }
-    val compactBar = controller.isBottomBarCompact &&
+    val compactBar = !dockAtTop &&
+        controller.isBottomBarCompact &&
         // A new tab is where an address is typed: its bar stays open even in Compact Mode.
         selectedTab.url != BLANK_URL &&
         !linkPeekAddressBarExpanded
     // V7: the v5 bar at rest and while collapsed; command feedback is a line above it (V28, B6b).
     // The editor and the overview draw their own. The v5 link preview (V21) keeps the bar under it.
-    val showV5Bar = !addressEditorVisible &&
+    // On tablets / unfolded foldables, BrowserTabletChrome hosts the top bar and tab strip instead.
+    val showV5Bar = !tabletChromeVisible &&
+        !addressEditorVisible &&
         !tabOverviewOpening &&
         !tabOverviewVisible
     // The tab a swipe on the bar steps to, the one after (+1) or before (−1): TalkBack takes the same step.
@@ -258,6 +282,47 @@ internal fun BoxScope.BrowserAddressChrome(
         val tabs = controller.activeTabs
         val index = tabs.indexOfFirst { it.id == controller.selectedTabId }
         if (index < 0) null else tabs.getOrNull(index + step)
+    }
+    val menuActions = V5MenuActions(
+        onNewTab = openNewTabAndEdit,
+        onNewPrivateTab = openNewPrivateTabAndEdit,
+        onDuplicateTab = { controller.duplicateSelectedTab() },
+        onCloseTab = { controller.closeTabFromUser(selectedTab.id) },
+        onToggleFavorite = { toggleFavoriteWithFeedback(selectedTab.id) },
+        onTogglePinned = {
+            if (controller.tabOrder.setPinned(selectedTab.id, !selectedTab.isPinned)) {
+                rootView.performConfirmHaptic()
+            }
+        },
+        onFindInPage = {
+            onAddressEditorDismiss()
+            controller.openFindInPage()
+        },
+        onReaderStudio = onReaderStudio,
+        onFavorites = onOpenFavorites,
+        onDownloads = onOpenDownloads,
+        onHistory = onOpenHistory,
+        onSettings = onSettings,
+        onPrivacyXRay = {
+            onPrivacyXRay()
+            rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        },
+    )
+    val swipeDirection by remember(browserDragOffset) {
+        derivedStateOf { browserDragOffset.floatValue.compareTo(0f) }
+    }
+    val swipeAdjacentTab = when {
+        swipeDirection < 0 -> adjacentTab(1)
+        swipeDirection > 0 -> adjacentTab(-1)
+        else -> null
+    }
+    // Keep per-tab site theme colors hoisted above `showV5Bar` so opening the address editor or
+    // tab overview does not clear the cache needed for live OKLab tint interpolation during swipes.
+    val tabSiteColors = remember(controller) { mutableMapOf<String, Int?>() }
+    val activeTabIds = controller.activeTabs.mapTo(hashSetOf()) { it.id }
+    SideEffect {
+        tabSiteColors[selectedTab.id] = controller.selectedSiteThemeColor
+        tabSiteColors.keys.retainAll(activeTabIds)
     }
     if (showV5Bar) {
         BrowserV5Bar(
@@ -282,34 +347,20 @@ internal fun BoxScope.BrowserAddressChrome(
             ),
             permissionActivityVisible = permissionActivityVisible,
             commandFeedback = commandFeedback,
+            dockAtTop = dockAtTop,
             onAddress = openAddressEditor,
             onTabs = onTabs,
             onBarPositioned = onBarPositioned,
-            actions = V5MenuActions(
-                onNewTab = openNewTabAndEdit,
-                onNewPrivateTab = openNewPrivateTabAndEdit,
-                onDuplicateTab = { controller.duplicateSelectedTab() },
-                onCloseTab = { controller.closeTabFromUser(selectedTab.id) },
-                onToggleFavorite = { toggleFavoriteWithFeedback(selectedTab.id) },
-                onTogglePinned = {
-                    if (controller.tabOrder.setPinned(selectedTab.id, !selectedTab.isPinned)) {
-                        rootView.performConfirmHaptic()
-                    }
-                },
-                onFindInPage = {
-                    onAddressEditorDismiss()
-                    controller.openFindInPage()
-                },
-                onReaderStudio = onReaderStudio,
-                onFavorites = onOpenFavorites,
-                onDownloads = onOpenDownloads,
-                onHistory = onOpenHistory,
-                onSettings = onSettings,
-                onPrivacyXRay = {
-                    onPrivacyXRay()
-                    rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                },
-            ),
+            adjacentTab = swipeAdjacentTab,
+            adjacentSiteColor = swipeAdjacentTab?.let { tabSiteColors[it.id] },
+            tabSwipeFraction = {
+                if (tabSwitchTravelPx > 0f) {
+                    (browserDragOffset.floatValue.absoluteValue / tabSwitchTravelPx).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            },
+            actions = menuActions,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -319,11 +370,29 @@ internal fun BoxScope.BrowserAddressChrome(
                 }
                 .clearSemanticsWhen(hiddenByPageKeyboard || settingsVisible),
         )
+    } else if (tabletChromeVisible && !addressEditorVisible && !tabOverviewOpening && !tabOverviewVisible && tabletState != null) {
+        BrowserTabletOverlayHost(
+            controller = controller,
+            selectedTab = selectedTab,
+            tabletState = tabletState,
+            showsTabStrip = chromeLayout?.windowSizeClass?.showsTabletTabStrip == true,
+            actions = menuActions,
+        )
     }
     // V9a: typing an address happens in the v5 editor; over a new tab with pinned sites it lets
     // them show through while empty (V28, B6a). A command's answer is a line in the editor above
     // the field, as above the bar.
     if (addressEditorVisible) {
+        val tabFaviconsByUrl = remember(controller.tabs.toList(), controller.favicons.toMap()) {
+            buildMap {
+                controller.tabs.forEach { tab ->
+                    val bitmap = controller.favicons[tab.id]
+                    if (bitmap != null && !bitmap.isRecycled && tab.url != BLANK_URL) {
+                        put(tab.url, bitmap)
+                    }
+                }
+            }
+        }
         BrowserV5AddressEditor(
             selectedTab = selectedTab,
             accent = controller.v5Accent,
@@ -343,6 +412,9 @@ internal fun BoxScope.BrowserAddressChrome(
             commandFeedback = commandFeedback,
             searchEngine = controller.searchEngine.displayName,
             backdrop = rememberPageBackdrop(controller, selectedTab, visible = true),
+            tabFaviconsByUrl = tabFaviconsByUrl,
+            dockAtTop = dockAtTop || tabletChromeVisible,
+            modifier = addressEditorModifier,
             onFindOnPage = { query ->
                 onAddressEditorDismiss()
                 if (controller.openFindInPage()) controller.updateFindInPageQuery(query)
@@ -364,7 +436,7 @@ internal fun BoxScope.BrowserAddressChrome(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = V5Sizes.bar + V5Spacing.space2)
+                .padding(bottom = if (dockAtTop || tabletChromeVisible) V5Spacing.space2 else V5Sizes.bar + V5Spacing.space2)
                 .zIndex(10f),
         )
     }

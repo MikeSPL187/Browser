@@ -1,14 +1,12 @@
 package dev.sk2andy.materialbrowser.ui
 
 import android.text.format.Formatter
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -21,7 +19,6 @@ import dev.sk2andy.materialbrowser.data.DownloadStatus
 import dev.sk2andy.materialbrowser.data.DownloadTimeFilter
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5FilterChips
 import dev.sk2andy.materialbrowser.ui.v5.V5Library
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryActions
@@ -164,9 +161,7 @@ internal fun DownloadsLibraryV5(
         ),
     )
     val filterLabels = V5DownloadFilter.entries.map { kind -> stringResource(kind.label) }
-    val dark = MaterialTheme.colorScheme.background.luminance() < DOWNLOADS_DARK_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        V5Library(
+    V5Library(
             state = state,
             // Downloads are a screen of their own (canvas «Downloads»): no segment to change to.
             onSegmentChange = {},
@@ -221,7 +216,6 @@ internal fun DownloadsLibraryV5(
                 onClearFinished(clearable)
             },
         )
-    }
 }
 
 /** The row's line for a failed download that cannot start again. */
@@ -296,8 +290,6 @@ private fun DownloadKind.icon(): ImageVector = when (this) {
     DownloadKind.App -> VolaIcons.Apps
     DownloadKind.Other -> VolaIcons.Download
 }
-
-private const val DOWNLOADS_DARK_LUMINANCE = 0.5f
 
 private val V5DownloadFilter.label: Int
     get() = when (this) {

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -15,6 +16,7 @@ data class ListenItem(
     val text: String,
     val isPrivate: Boolean,
     val profileId: String? = null,
+    val lang: String? = null,
 )
 
 /** Where listening to a page from the menu stands before the voice takes over (V19c). */
@@ -101,12 +103,15 @@ object ListenRules {
  * pauses or stops it. Nothing is written to disk; the voice is released when listening ends.
  */
 class ListenSession private constructor(private val context: Context) {
+    private val store by lazy { BrowserSessionStore.getInstance(context) }
     var item by mutableStateOf<ListenItem?>(null)
         private set
     private var speech by mutableStateOf<ReaderSpeechController?>(null)
 
-    /** The voice's speed, kept for the next article while the app runs; never written to disk. */
-    var speed by mutableStateOf(ListenRules.SPEEDS.first())
+    /** The voice's speed, persisted in [BrowserSessionStore] outside private mode. */
+    var speed by mutableStateOf(
+        ListenMediaRules.normalizePersistedSpeed(store.loadListenSpeechSpeed()),
+    )
         private set
 
     /** Set while a page from the menu is being prepared, or when it could not be (V19c). */
@@ -118,6 +123,20 @@ class ListenSession private constructor(private val context: Context) {
 
     /** Bumped by every [prepare], so a late answer for an earlier page is ignored. */
     private var preparationId = 0
+
+    private val mediaSession = ListenMediaSession(
+        context = context,
+        callbacks = object : ListenMediaSession.Callbacks {
+            override fun onPlay() = resume()
+            override fun onPause() = pause()
+            override fun onStop() = close()
+            override fun onRewind() = seekBySeconds(-ListenMediaRules.DEFAULT_SKIP_SECONDS)
+            override fun onFastForward() = seekBySeconds(ListenMediaRules.DEFAULT_SKIP_SECONDS)
+            override fun onSkipToPrevious() = previousParagraph()
+            override fun onSkipToNext() = nextParagraph()
+            override fun onSeekTo(positionMillis: Long) = seekToPositionMillis(positionMillis)
+        },
+    )
 
     /**
      * Listening to a page from the menu: the article is taken out of the page first. Returns the id
@@ -131,6 +150,7 @@ class ListenSession private constructor(private val context: Context) {
     ): Int {
         speech?.close()
         speech = null
+        mediaSession.release()
         item = ListenItem(title, sourceUrl, text = "", isPrivate = isPrivate, profileId = profileId)
         preparation = ListenPreparation.Preparing
         return ++preparationId
@@ -145,6 +165,7 @@ class ListenSession private constructor(private val context: Context) {
                 title = document.title.ifBlank { current.title },
                 sourceUrl = document.sourceUrl,
                 text = document.speechText,
+                lang = document.lang,
             ),
         )
     }
@@ -152,36 +173,86 @@ class ListenSession private constructor(private val context: Context) {
     fun failed(id: Int, reason: ReaderExtractionFailure) {
         if (id != preparationId || preparation != ListenPreparation.Preparing) return
         preparation = ListenPreparation.Failed(reason)
+        mediaSession.release()
     }
 
     fun listen(next: ListenItem) {
         preparation = null
         val current = speech
         if (current != null && item == next) {
+            current.setLanguage(next.lang)
             current.play(next.text)
+            syncMediaSession()
             return
         }
         current?.close()
         item = next
-        speech = ReaderSpeechController(context).also {
+        speech = ReaderSpeechController(context) {
+            syncMediaSession()
+        }.also {
             it.setSpeed(speed)
+            it.setLanguage(next.lang)
             it.play(next.text)
         }
+        syncMediaSession()
     }
 
     /** The mini player's speed capsule: the next speed, at once if the voice is speaking. */
     fun nextSpeed() {
         speed = ListenRules.nextSpeed(speed)
+        if (item?.isPrivate != true) {
+            store.saveListenSpeechSpeed(speed)
+        }
         speech?.setSpeed(speed)
+        syncMediaSession()
+    }
+
+    fun seekBySeconds(deltaSeconds: Int) {
+        val current = item ?: return
+        val controller = speech ?: return
+        val target = ListenMediaRules.seekBySeconds(
+            text = current.text,
+            currentOffset = controller.state.characterOffset,
+            deltaSeconds = deltaSeconds,
+            speed = speed,
+        )
+        controller.seekToOffset(target)
+        syncMediaSession()
+    }
+
+    fun nextParagraph() {
+        val current = item ?: return
+        val controller = speech ?: return
+        val target = ListenMediaRules.nextParagraphOffset(current.text, controller.state.characterOffset)
+        controller.seekToOffset(target)
+        syncMediaSession()
+    }
+
+    fun previousParagraph() {
+        val current = item ?: return
+        val controller = speech ?: return
+        val target = ListenMediaRules.previousParagraphOffset(current.text, controller.state.characterOffset)
+        controller.seekToOffset(target)
+        syncMediaSession()
+    }
+
+    fun seekToPositionMillis(positionMillis: Long) {
+        val current = item ?: return
+        val controller = speech ?: return
+        val target = ListenMediaRules.offsetForPositionMillis(current.text, positionMillis, speed)
+        controller.seekToOffset(target)
+        syncMediaSession()
     }
 
     fun pause() {
         speech?.pause()
+        syncMediaSession()
     }
 
     fun resume() {
         val current = item ?: return
         speech?.play(current.text)
+        syncMediaSession()
     }
 
     /** Stops listening and lets the voice go. */
@@ -191,6 +262,11 @@ class ListenSession private constructor(private val context: Context) {
         speech = null
         item = null
         preparation = null
+        mediaSession.release()
+    }
+
+    private fun syncMediaSession() {
+        mediaSession.update(item, state, speed)
     }
 
     /** Stops listening if the active article belongs to a private tab. */
@@ -221,7 +297,7 @@ class ListenSession private constructor(private val context: Context) {
             get() = if (isCurrent()) this@ListenSession.state else ReaderSpeechState(ReaderSpeechStatus.Ready)
 
         override fun play(content: String) =
-            listen(ListenItem(document.title, document.sourceUrl, content, isPrivate))
+            listen(ListenItem(document.title, document.sourceUrl, content, isPrivate, lang = document.lang))
 
         override fun pause() {
             if (isCurrent()) this@ListenSession.pause()

@@ -2443,6 +2443,68 @@
     <string name="download_service_fallback_title">Downloads in progress</string>
     <string name="download_service_active_summary">Tap to view downloads</string>
 
+    <!-- Wave 4 PR-W4.3 -->
+    <string name="settings_v5_bar_position_title">Address bar position</string>
+    <string name="settings_v5_bar_position_bottom">Bottom</string>
+    <string name="settings_v5_bar_position_bottom_summary">Easy to reach with one hand on phones</string>
+    <string name="settings_v5_bar_position_top">Top</string>
+    <string name="settings_v5_bar_position_top_summary">Classic layout at the top of the screen</string>
+    <string name="v5_tablet_sidebar_show">Show sidebar</string>
+    <string name="v5_tablet_sidebar_hide">Hide sidebar</string>
+    <string name="v5_tablet_sidebar_title">Sidebar</string>
+    <string name="v5_tablet_sidebar_profiles">Profiles</string>
+    <string name="v5_tablet_sidebar_groups">Tab groups</string>
+    <string name="v5_tablet_sidebar_tabs">Open tabs</string>
+    <string name="v5_tablet_sidebar_pinned">Pinned</string>
+    <string name="v5_tablet_sidebar_manage_profiles">Manage profiles</string>
+    <string name="v5_tablet_tab_strip_cd">Open tabs strip</string>
+    <string name="v5_tablet_tab_pinned_cd">Pinned tab: %1$s</string>
+    <string name="v5_tablet_tab_group_cd">%1$s, group %2$s</string>
+
+    <!-- Wave 4 PR-W4.4 -->
+    <string name="v5_favorites_row_options">Options</string>
+    <string name="v5_favorites_edit">Edit</string>
+    <string name="v5_favorites_edit_title">Edit favorite</string>
+    <string name="v5_favorites_rename_folder_title">Rename folder</string>
+    <string name="v5_favorites_delete_folder_title">Delete folder</string>
+    <string name="v5_favorites_delete_folder_message_empty">Delete “%1$s”?</string>
+    <string name="v5_favorites_delete_folder_message_nonempty">Choose what to do with bookmarks inside “%1$s”.</string>
+    <string name="v5_favorites_delete_keep_children">Delete folder, keep bookmarks</string>
+    <string name="v5_favorites_delete_keep_children_subtitle">Items move up one level</string>
+    <string name="v5_favorites_delete_with_children">Delete folder and contents</string>
+    <string name="v5_favorites_move_to_folder">Move to folder</string>
+    <string name="v5_favorites_save_to_folder">Save to folder</string>
+    <string name="v5_favorites_root_folder">Favorites (Top level)</string>
+    <string name="v5_favorites_url_label">Address</string>
+    <string name="v5_favorites_invalid_url">Enter a valid http:// or https:// address</string>
+    <string name="v5_favorites_save">Save</string>
+    <string name="v5_listen_notification_channel_name">Read aloud</string>
+    <string name="v5_listen_notification_channel_description">Playback controls while listening to articles</string>
+    <string name="v5_listen_private_notification_title">Private page</string>
+    <string name="v5_listen_play">Play</string>
+    <string name="v5_listen_pause">Pause</string>
+    <string name="v5_listen_stop">Stop</string>
+    <string name="v5_listen_rewind_15s">Back 15 seconds</string>
+    <string name="v5_listen_forward_15s">Forward 15 seconds</string>
+    <string name="v5_recently_closed_title">Recently closed tabs</string>
+    <string name="v5_recently_closed_empty">No recently closed tabs</string>
+    <string name="v5_recently_closed_clear">Clear list</string>
+    <string name="v5_tab_action_copy_url">Copy address</string>
+    <string name="v5_tab_url_copied">Address copied</string>
+    <string name="v5_diagnostics_updates_header">Updates</string>
+    <string name="v5_diagnostics_updates_footer">Update checks fetch release metadata directly from GitHub without telemetry.</string>
+    <string name="v5_diagnostics_auto_updates_title">Check for updates automatically</string>
+    <string name="v5_diagnostics_auto_updates_summary">Check for new Vola releases on startup</string>
+    <string name="v5_diagnostics_check_updates_title">Check for updates</string>
+    <string name="v5_diagnostics_checking_updates">Checking…</string>
+    <string name="v5_diagnostics_up_to_date">You’re up to date</string>
+    <string name="v5_diagnostics_crashes_header">Diagnostics</string>
+    <string name="v5_diagnostics_crashes_footer">Crash logs stay on this device and are never uploaded automatically.</string>
+    <string name="v5_diagnostics_crash_reports_title">Local crash reports</string>
+    <string name="v5_diagnostics_crashes_empty">No local crash reports recorded.</string>
+    <string name="v5_diagnostics_crashes_clear">Clear reports</string>
+    <string name="v5_diagnostics_crashes_cleared">Crash reports cleared</string>
+
     <!-- Wave 4 PR-W4.5 -->
     <string name="autofill_service_label">Vola Passwords</string>
     <string name="autofill_unlock_title">Unlock Vola Passwords</string>

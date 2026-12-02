@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.ui.theme.v5
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -80,6 +82,30 @@ object V5Type {
      * that would sit beside a field goes to its own line (system-v5.md 8).
      */
     const val LARGE_FONT_SCALE = 1.5f
+
+    /** Maximum effective scale for [V5Typography.largeTitle] so 34 sp headings stay readable at 200 % font. */
+    const val LARGE_TITLE_MAX_SCALE = 1.5f
+
+    /**
+     * Sp value to supply for a `largeTitle` base size [baseSp] at system [fontScale] so the
+     * rendered size never exceeds `baseSp * LARGE_TITLE_MAX_SCALE`.
+     */
+    fun cappedLargeTitleSizeSp(baseSp: Float, fontScale: Float): Float {
+        if (!fontScale.isFinite() || fontScale <= LARGE_TITLE_MAX_SCALE) return baseSp
+        return baseSp * (LARGE_TITLE_MAX_SCALE / fontScale)
+    }
+
+    /** Screen `largeTitle` capped at [LARGE_TITLE_MAX_SCALE] when system font scale exceeds 1.5x. */
+    @Composable
+    fun cappedLargeTitle(): TextStyle {
+        val base = V5Theme.type.largeTitle
+        val fontScale = LocalDensity.current.fontScale
+        if (!fontScale.isFinite() || fontScale <= LARGE_TITLE_MAX_SCALE) return base
+        return base.copy(
+            fontSize = cappedLargeTitleSizeSp(base.fontSize.value, fontScale).sp,
+            lineHeight = cappedLargeTitleSizeSp(base.lineHeight.value, fontScale).sp,
+        )
+    }
 
     /** Tabular figures, so a counter on the shield or a timer does not jump as it changes. */
     fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")

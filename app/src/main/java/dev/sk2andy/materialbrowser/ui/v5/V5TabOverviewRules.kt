@@ -18,6 +18,8 @@ data class V5OverviewTab(
     val title: String,
     val url: String,
     val isPrivate: Boolean,
+    val profileId: String? = null,
+    val profileName: String? = null,
 )
 
 data class V5OverviewCounts(val regular: Int, val private: Int)
@@ -38,12 +40,54 @@ enum class V5OverviewEmpty {
 }
 
 object V5TabOverviewRules {
+    /** Accessibility threshold where narrow screens drop from two tab cards to a single column. */
+    const val NARROW_LARGE_FONT_SCALE = 1.8f
+    const val NARROW_WIDTH_DP = 360f
+
     /**
      * Cards a row in [availableWidthPx]: two on a phone, more as the window widens, each at least
      * [minCardPx] wide with [gapPx] between them.
      */
     fun columns(availableWidthPx: Int, minCardPx: Int, gapPx: Int): Int =
         maxOf(V5Sizes.TAB_COLUMNS_PHONE, (availableWidthPx + gapPx) / (minCardPx + gapPx).coerceAtLeast(1))
+
+    /** Tablet & foldable-aware grid column count adapting cleanly across Compact/Medium/Expanded and large fonts. */
+    fun columnsForWindow(
+        availableWidthDp: Float,
+        windowWidthDp: Float,
+        minCardWidthDp: Float,
+        gapDp: Float,
+        fontScale: Float = 1f,
+    ): Int {
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && windowWidthDp < NARROW_WIDTH_DP) {
+            return 1
+        }
+        return V5TabletLayoutRules.overviewColumns(
+            availableWidthDp = availableWidthDp,
+            windowWidthDp = windowWidthDp,
+            minCardWidthDp = minCardWidthDp,
+            gapDp = gapDp,
+        )
+    }
+
+    /**
+     * Cards a row for [widthDp] at system [fontScale]: drops to a single column on narrow screens
+     * (< 360 dp) at 180%+ font scale so card titles and controls remain legible.
+     */
+    fun columns(
+        widthDp: Float,
+        fontScale: Float = 1f,
+        minCardDp: Float = V5Sizes.tabCardMinWidth.value,
+        gapDp: Float = V5Sizes.tabGridGap.value,
+    ): Int {
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && widthDp < NARROW_WIDTH_DP) {
+            return 1
+        }
+        return maxOf(
+            V5Sizes.TAB_COLUMNS_PHONE,
+            ((widthDp + gapDp) / (minCardDp + gapDp).coerceAtLeast(1f)).toInt(),
+        )
+    }
 
     /**
      * How many stagger steps a card at [index] waits on entering the overview (canvas
@@ -95,6 +139,44 @@ object V5TabOverviewRules {
         title = V5OverviewTab::title,
         url = V5OverviewTab::url,
     )
+
+    /**
+     * Searches tabs across all unlocked profiles when [query] is non-blank in the regular segment.
+     * Locked profiles are strictly excluded; active profile matches appear first.
+     */
+    fun crossProfileVisibleTabs(
+        allTabs: List<V5OverviewTab>,
+        activeProfileId: String,
+        unlockedProfileIds: Set<String>,
+        privateSegment: Boolean,
+        query: String,
+        hidden: (V5OverviewTab) -> Boolean,
+    ): List<V5OverviewTab> {
+        if (query.isBlank() || privateSegment) {
+            return visibleTabs(
+                tabs = allTabs.filter { it.profileId == null || it.profileId == activeProfileId },
+                privateSegment = privateSegment,
+                query = query,
+                hidden = hidden,
+            )
+        }
+        val activeMatches = visibleTabs(
+            tabs = allTabs.filter { it.profileId == null || it.profileId == activeProfileId },
+            privateSegment = false,
+            query = query,
+            hidden = hidden,
+        )
+        val otherMatches = visibleTabs(
+            tabs = allTabs.filter { tab ->
+                val pid = tab.profileId
+                pid != null && pid != activeProfileId && pid in unlockedProfileIds
+            },
+            privateSegment = false,
+            query = query,
+            hidden = hidden,
+        )
+        return activeMatches + otherMatches
+    }
 
     /**
      * The segment to open on: the selected tab's, so the overview starts where the user is. With

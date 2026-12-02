@@ -1,8 +1,5 @@
 package dev.sk2andy.materialbrowser
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.luminance
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
@@ -19,7 +16,9 @@ import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.browser.actions.BrowserDownloadManager
 import dev.sk2andy.materialbrowser.browser.actions.DownloadActionResult
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequest
+import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.update.AppReleaseChannel
+import dev.sk2andy.materialbrowser.update.AppUpdateRules
 import dev.sk2andy.materialbrowser.update.AvailableAppUpdate
 import dev.sk2andy.materialbrowser.update.GitHubAppUpdateChecker
 
@@ -44,7 +43,13 @@ internal fun AppUpdatePrompt(
 
     LaunchedEffect(updateCheckCompleted) {
         if (updateCheckCompleted) return@LaunchedEffect
-        if (BuildConfig.ENABLE_GITHUB_UPDATES) {
+        val autoUpdatesEnabled = BrowserSessionStore.getInstance(context).loadAutoUpdateChecksEnabled()
+        if (
+            AppUpdateRules.shouldCheckAutomatically(
+                buildUpdatesEnabled = BuildConfig.ENABLE_GITHUB_UPDATES,
+                autoUpdateChecksEnabled = autoUpdatesEnabled,
+            )
+        ) {
             val releaseChannel = AppReleaseChannel.forBuild(
                 systemWebViewOnly = BuildConfig.SYSTEM_WEBVIEW_ONLY,
                 trustsUserCertificates = BuildConfig.TRUST_USER_CERTIFICATES,
@@ -105,18 +110,14 @@ internal fun AppUpdateDialog(
     onOpenReleaseNotes: () -> Unit,
 ) {
     // V28, B14a: under v5 on a phone the question is the one v5 prompt sheet; «Close» is «Later».
-    VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < UPDATE_DARK_LUMINANCE) {
-        V5PromptSheet(
-            visible = true,
-            title = stringResource(R.string.update_available_title),
-            message = stringResource(R.string.update_available_message, update.versionName),
-            actions = listOf(
-                V5PromptAction(stringResource(R.string.action_download_update), onDownload, V5PromptRole.Primary),
-                V5PromptAction(stringResource(R.string.action_view_release_notes), onOpenReleaseNotes),
-            ),
-            onDismiss = onDismiss,
-        )
-    }
+    V5PromptSheet(
+        visible = true,
+        title = stringResource(R.string.update_available_title),
+        message = stringResource(R.string.update_available_message, update.versionName),
+        actions = listOf(
+            V5PromptAction(stringResource(R.string.action_download_update), onDownload, V5PromptRole.Primary),
+            V5PromptAction(stringResource(R.string.action_view_release_notes), onOpenReleaseNotes),
+        ),
+        onDismiss = onDismiss,
+    )
 }
-
-private const val UPDATE_DARK_LUMINANCE = 0.5f

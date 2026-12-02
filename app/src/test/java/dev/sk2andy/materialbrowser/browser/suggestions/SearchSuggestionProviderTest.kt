@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.suggestions
 
+import dev.sk2andy.materialbrowser.browser.SearchEngine
 import dev.sk2andy.materialbrowser.browser.SearxngSettings
 import java.io.StringReader
 import java.util.concurrent.CountDownLatch
@@ -57,8 +58,24 @@ class SearchSuggestionProviderTest {
     }
 
     @Test
-    fun `requests require provider three characters search input and regular tab`() {
-        assertFalse(request("ca"))
+    fun `forSearchEngine maps supported engines and disables unsupported ones`() {
+        assertEquals(SearchSuggestionProvider.Google, SearchSuggestionProvider.forSearchEngine(SearchEngine.Google))
+        assertEquals(SearchSuggestionProvider.DuckDuckGo, SearchSuggestionProvider.forSearchEngine(SearchEngine.DuckDuckGo))
+        assertEquals(SearchSuggestionProvider.Brave, SearchSuggestionProvider.forSearchEngine(SearchEngine.Brave))
+        assertEquals(SearchSuggestionProvider.Ecosia, SearchSuggestionProvider.forSearchEngine(SearchEngine.Ecosia))
+        assertEquals(SearchSuggestionProvider.Startpage, SearchSuggestionProvider.forSearchEngine(SearchEngine.Startpage))
+        assertEquals(SearchSuggestionProvider.Qwant, SearchSuggestionProvider.forSearchEngine(SearchEngine.Qwant))
+        assertEquals(SearchSuggestionProvider.Kagi, SearchSuggestionProvider.forSearchEngine(SearchEngine.Kagi))
+        assertEquals(SearchSuggestionProvider.SearXNG, SearchSuggestionProvider.forSearchEngine(SearchEngine.SearXNG))
+        assertEquals(SearchSuggestionProvider.None, SearchSuggestionProvider.forSearchEngine(SearchEngine.Bing))
+        assertEquals(SearchSuggestionProvider.None, SearchSuggestionProvider.forSearchEngine(SearchEngine.Perplexity))
+        assertEquals(SearchSuggestionProvider.None, SearchSuggestionProvider.forSearchEngine(SearchEngine.ChatGPT))
+    }
+
+    @Test
+    fun `requests require provider two characters search input and regular tab`() {
+        assertFalse(request("c"))
+        assertTrue(request("ca"))
         assertTrue(request("can"))
         assertTrue(request("candy browser"))
         assertFalse(request("example.com"))

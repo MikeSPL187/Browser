@@ -106,7 +106,14 @@ import dev.sk2andy.materialbrowser.browser.BrowserPullToRefreshRules
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewCommitResult
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewState
-import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTintSetting
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
 import eightbitlab.com.blurview.BlurTarget
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
@@ -148,7 +155,7 @@ internal fun ExternalLinkPreviewScreen(
             .onGloballyPositioned { coordinates ->
                 rootBottomInWindowPx = coordinates.boundsInWindow().bottom.roundToInt()
             }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         ExternalLinkPreviewViewport(
             controller = controller,
@@ -255,7 +262,7 @@ private fun ExternalLinkPreviewViewport(
         statusBarHeightPx = WindowInsets.statusBars.getTop(density),
         density = density.density,
     )
-    val statusBarTint = MaterialTheme.colorScheme.surface.toArgb()
+    val statusBarTint = V5Theme.colors.background.toArgb()
     val currentOnBlurTargetAttached by rememberUpdatedState(onBlurTargetAttached)
     val currentOnBlurTargetReleased by rememberUpdatedState(onBlurTargetReleased)
     key(browserContentBlurEnabled) {
@@ -285,7 +292,7 @@ private fun ExternalLinkPreviewViewport(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface),
+                .background(V5Theme.colors.background),
         )
     }
 }
@@ -311,9 +318,13 @@ internal fun BrowserViewport(
     onRetry: () -> Boolean,
     onBlurTargetAttached: (BlurTarget) -> Unit,
     onBlurTargetReleased: (BlurTarget) -> Unit,
+    topChromeCoversStatusBar: Boolean = false,
+    newTabTopInsetOverride: androidx.compose.ui.unit.Dp? = null,
+    overviewGestureProgress: FloatState? = null,
 ) {
     val density = LocalDensity.current
     val hapticView = LocalView.current
+    val viewportCornerSteps = remember { V5Shapes.smoothCornerSteps(V5Shapes.radiusXl) }
     val pictureInPictureAspectRatio = controller.pictureInPictureAspectRatio
     val dragDirection by remember(dragOffset) {
         derivedStateOf { dragOffset.floatValue.compareTo(0f) }
@@ -341,9 +352,51 @@ internal fun BrowserViewport(
     val webContentTopBarState = controller.selectedWebContentTopBarState
     val webContentStatusBarAppearance = webContentTopBarState?.statusBarAppearance
         ?: controller.selectedWebContentStatusBarBackdrop
-    val defaultStatusBarUsesDarkIcons = !controller.appearanceSettings.usesDarkColors(
-        isSystemInDarkTheme(),
-    )
+    val darkAppearance = selectedTab.isIncognito ||
+        controller.appearanceSettings.usesDarkColors(isSystemInDarkTheme())
+    val defaultStatusBarUsesDarkIcons = !darkAppearance
+    val v5Colors = if (
+        V5Theme.colors.isDark == darkAppearance &&
+        V5Theme.colors.isPrivate == selectedTab.isIncognito
+    ) {
+        V5Theme.colors
+    } else {
+        when {
+            selectedTab.isIncognito -> V5Colors.privateBrowsing()
+            darkAppearance -> V5Colors.dark(controller.v5Accent)
+            else -> V5Colors.light(controller.v5Accent)
+        }
+    }
+    val siteTintEnabled by rememberV5Preference(V5SiteTintSetting)
+    val siteColor = controller.selectedSiteThemeColor
+        ?.takeIf { siteTintEnabled }
+        ?.takeUnless {
+            selectedTab.isIncognito ||
+                selectedTab.url == BLANK_URL ||
+                selectedTab.error != null ||
+                selectedTab.failureKind != null
+        }
+    val siteTint = remember(siteColor, v5Colors.chrome, v5Colors.label) {
+        V5SiteTints.of(siteColor, v5Colors.chrome, v5Colors.label)
+    }
+    val statusBarResolution = remember(
+        siteTintEnabled,
+        siteTint,
+        webContentStatusBarAppearance,
+        webContentTopBarState,
+        controller.selectedWebContentStatusBarBackdrop,
+        v5Colors.background,
+    ) {
+        V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = siteTintEnabled,
+            siteTint = siteTint,
+            webContentColorArgb = webContentStatusBarAppearance?.colorArgb,
+            webContentUseDarkIcons = webContentStatusBarAppearance?.useDarkIcons,
+            hasSolidWebContentBackdrop = webContentTopBarState != null ||
+                controller.selectedWebContentStatusBarBackdrop != null,
+            fallbackBackgroundArgb = v5Colors.background.toArgb(),
+        )
+    }
     val pageErrorFeedbackHolder = remember(selectedTab.id) {
         pageErrorFeedbackByTab.getOrPut(selectedTab.id) {
             mutableStateOf(initialPageErrorFeedback)
@@ -413,34 +466,35 @@ internal fun BrowserViewport(
             .graphicsLayer {
                 if (webViewVideoOnlyPresentation) {
                     translationX = 0f
+                    translationY = 0f
                     scaleX = 1f
                     scaleY = 1f
                     clip = false
                     shadowElevation = 0f
                     return@graphicsLayer
                 }
-                val offset = dragOffset.floatValue
-                val travelProgress = (offset.absoluteValue / travelDistance).coerceIn(0f, 1f)
-                val cardProgress = if (adjacentTab != null) {
-                    (4f * travelProgress * (1f - travelProgress)).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val scale = 1f - 0.03f * cardProgress
-                translationX = offset
-                scaleX = scale
-                scaleY = scale
-                shape = RoundedCornerShape((32f * cardProgress).dp)
-                clip = cardProgress > 0f
-                shadowElevation = with(density) { (8f * cardProgress).dp.toPx() }
+                val gesture = composeViewportGestureTransform(
+                    dragOffsetPx = dragOffset.floatValue,
+                    travelDistancePx = travelDistance,
+                    hasAdjacentTab = adjacentTab != null,
+                    overviewProgress = overviewGestureProgress?.floatValue ?: 0f,
+                    viewportHeightPx = size.height,
+                )
+                translationX = gesture.translationX
+                translationY = gesture.translationY
+                scaleX = gesture.scale
+                scaleY = gesture.scale
+                shape = V5Shapes.stepShape(viewportCornerSteps, gesture.cornerFraction)
+                clip = gesture.cornerFraction > 0f
+                shadowElevation = with(density) { (V5Spacing.space2 * gesture.cornerFraction).toPx() }
             }
             .fullscreenVideoGestureTransform(fullscreenVideoGestureState)
             .fullscreenVideoGestures(fullscreenVideoGestureState)
             .background(
                 when {
                     fullscreenVideoGestureState != null -> Color.Black
-                    contentFramed -> VolaTheme.extendedColors.card
-                    else -> MaterialTheme.colorScheme.surface
+                    contentFramed -> V5Theme.colors.surface
+                    else -> V5Theme.colors.background
                 },
             ),
     ) {
@@ -461,18 +515,18 @@ internal fun BrowserViewport(
                     controller.findInPageState == null &&
                     pageErrorFeedback is PageErrorFeedbackState.Hidden &&
                     !dangerousSiteVisible,
-                // A framed card starts below the status bar, which then shows the aura.
+                // A framed card or top chrome covers the status bar with its own background.
                 showStatusBarOverlay = !contentFramed &&
+                    !topChromeCoversStatusBar &&
                     !videoOnlyPresentation &&
                     !tabOverviewVisible &&
                     controller.selectedFirefoxExtensionOptionsTitle == null,
-                statusBarTint = webContentStatusBarAppearance?.colorArgb
-                    ?: MaterialTheme.colorScheme.surface.toArgb(),
-                solidStatusBarOverlay = webContentTopBarState != null ||
-                    controller.selectedWebContentStatusBarBackdrop != null,
-                statusBarUsesDarkIcons = webContentStatusBarAppearance?.useDarkIcons,
+                statusBarTint = statusBarResolution.colorArgb,
+                solidStatusBarOverlay = statusBarResolution.solid,
+                statusBarUsesDarkIcons = statusBarResolution.useDarkIcons,
                 defaultStatusBarUsesDarkIcons = defaultStatusBarUsesDarkIcons,
-                refreshIndicatorBelowStatusBar = !contentFramed,
+                siteTintEnabled = siteTintEnabled,
+                refreshIndicatorBelowStatusBar = !contentFramed && !topChromeCoversStatusBar,
                 onRefresh = controller::reload,
                 onLiveFrame = onLiveFrame,
                 onBlurTargetAttached = onBlurTargetAttached,
@@ -496,14 +550,21 @@ internal fun BrowserViewport(
         // Read here, outside the blur target: its nested ComposeView gets no window insets, so a
         // new tab measured inside it ran under the status bar while the chrome was frosted.
         val newTabSafeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
+        val newTabTopPadding = newTabTopInsetOverride ?: newTabSafeDrawingPadding.calculateTopPadding()
         val newTabBottomPadding = NewTabLayoutRules.bottomContentPadding(
             addressBarDocked = controller.addressBar.isDocked && controller.addressBar.isDockingEnabled,
             addressBarHeight = addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
+            bottomBarPresent = !topChromeCoversStatusBar,
         )
+        val newTabFade = if (V5Motion.rememberAnimationsEnabled()) {
+            V5Motion.effects.spec<Float>()
+        } else {
+            V5Motion.reducedFade<Float>()
+        }
         AnimatedVisibility(
             visible = selectedTab.url == BLANK_URL,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(newTabFade),
+            exit = fadeOut(newTabFade),
         ) {
             BrowserContentBlurTarget(
                 enabled = selectedTab.url == BLANK_URL && !tabOverviewVisible,
@@ -523,7 +584,7 @@ internal fun BrowserViewport(
                         }
                     }
                     val newTabPadding = PaddingValues(
-                        top = newTabSafeDrawingPadding.calculateTopPadding(),
+                        top = newTabTopPadding,
                         bottom = newTabSafeDrawingPadding.calculateBottomPadding() + newTabBottomPadding,
                     )
                     // The regular new tab (V13a) or the private one (V14a).
@@ -542,6 +603,7 @@ internal fun BrowserViewport(
                         )
                     } else {
                         val profile = controller.profiles.firstOrNull { it.id == profileId }
+                        var newTabProfileSheet by remember { mutableStateOf(false) }
                         BrowserNewTabV5(
                             essentials = essentials.entriesFor(profileId),
                             essentialIcons = essentials.iconsByUrl,
@@ -571,6 +633,12 @@ internal fun BrowserViewport(
                             },
                             contentPadding = newTabPadding,
                             fresh = rememberNewTabFreshStart(controller, profileId, selectedTab.id),
+                            onProfiles = { newTabProfileSheet = true }.takeIf { controller.profilesEnabled },
+                        )
+                        BrowserProfileSheetV5(
+                            controller = controller,
+                            visible = newTabProfileSheet,
+                            onDismiss = { newTabProfileSheet = false },
                         )
                     }
                 }
@@ -579,7 +647,7 @@ internal fun BrowserViewport(
 
         val pageOverlayModifier = Modifier
             .fillMaxSize()
-            .then(if (contentFramed) Modifier else Modifier.statusBarsPadding())
+            .then(if (contentFramed || topChromeCoversStatusBar) Modifier else Modifier.statusBarsPadding())
             .bottomBarInsetLayout(
                 rootHeightPx = rootHeightPx,
                 bottomBarTopPx = bottomBarTopPx,
@@ -691,6 +759,7 @@ private fun ActiveBrowserEngineView(
     solidStatusBarOverlay: Boolean,
     statusBarUsesDarkIcons: Boolean?,
     defaultStatusBarUsesDarkIcons: Boolean,
+    siteTintEnabled: Boolean,
     refreshIndicatorBelowStatusBar: Boolean,
     onRefresh: () -> Unit,
     onLiveFrame: (String) -> Unit,
@@ -700,9 +769,9 @@ private fun ActiveBrowserEngineView(
 ) {
     val rootView = LocalView.current
     val useWebsiteStatusBarAppearance = showStatusBarOverlay &&
-        solidStatusBarOverlay &&
         visible &&
-        !contentObscured
+        !contentObscured &&
+        (solidStatusBarOverlay || statusBarUsesDarkIcons != null)
     val targetStatusBarDarkIcons = if (useWebsiteStatusBarAppearance) {
         statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
     } else {
@@ -823,7 +892,7 @@ private fun ActiveBrowserEngineView(
     }
     V5PullRefreshOverlay(
         state = pullV5State,
-        siteColorRgb = controller.selectedSiteThemeColor,
+        siteColorRgb = controller.selectedSiteThemeColor.takeIf { siteTintEnabled },
         privateBrowsing = controller.selectedTab.isIncognito,
         topInsetPx = refreshIndicatorTopInsetPx,
     )
@@ -931,7 +1000,7 @@ private fun TabHandoffOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { this.alpha = alpha }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         FullscreenTabPreviewContent(
             tab = handoff.tab,
@@ -975,7 +1044,7 @@ private fun TabSwitchPreview(
                 clip = cardProgress > 0f
                 shadowElevation = with(density) { (8f * cardProgress).dp.toPx() }
             }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         FullscreenTabPreviewContent(
             tab = tab,
@@ -1003,7 +1072,7 @@ internal fun FullscreenTabPreviewContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         when {
             tab.isIncognito -> IncognitoTabPlaceholder()
@@ -1180,3 +1249,41 @@ internal fun BlankTabPreview(
         }
     }
 }
+
+internal data class ViewportGestureTransform(
+    val scale: Float,
+    val translationX: Float,
+    val translationY: Float,
+    val cornerFraction: Float,
+)
+
+internal fun composeViewportGestureTransform(
+    dragOffsetPx: Float,
+    travelDistancePx: Float,
+    hasAdjacentTab: Boolean,
+    overviewProgress: Float,
+    viewportHeightPx: Float,
+): ViewportGestureTransform {
+    val travelProgress = if (travelDistancePx > 0f) {
+        (dragOffsetPx.absoluteValue / travelDistancePx).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val cardProgress = if (hasAdjacentTab) {
+        (4f * travelProgress * (1f - travelProgress)).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val overview = overviewProgress.coerceIn(0f, 1f)
+    val swipeScale = 1f - SWIPE_CARD_SCALE_DROP * cardProgress
+    val overviewScale = 1f - (1f - V5Motion.OVERVIEW_CARD_START_SCALE) * overview
+    return ViewportGestureTransform(
+        scale = swipeScale * overviewScale,
+        translationX = dragOffsetPx,
+        translationY = -viewportHeightPx * OVERVIEW_GESTURE_LIFT_FRACTION * overview,
+        cornerFraction = maxOf(cardProgress, overview),
+    )
+}
+
+private const val SWIPE_CARD_SCALE_DROP = 0.03f
+private const val OVERVIEW_GESTURE_LIFT_FRACTION = 0.04f

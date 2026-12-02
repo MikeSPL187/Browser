@@ -460,6 +460,7 @@ class BrowserSessionStoreInstrumentedTest {
             frostedTransparencyPercent = 70,
             frostedAddressBarTransparencyPercent = 50,
             frostedBlurPercent = 90,
+            v5BarPosition = V5BarPosition.Top,
         )
         store.saveAppearanceSettings(settings)
 

@@ -193,6 +193,10 @@ class ReaderLibraryStore(context: Context) {
             .put("title", document.title)
             .put("sourceUrl", document.sourceUrl)
             .put("siteName", document.siteName)
+            .apply {
+                document.byline?.let { put("byline", it) }
+                document.lang?.let { put("lang", it) }
+            }
             .put(
                 "blocks",
                 JSONArray().apply {
@@ -213,7 +217,27 @@ class ReaderLibraryStore(context: Context) {
                                             )
                                         }
                                     },
-                                ),
+                                )
+                                .apply {
+                                    if (block.spans.isNotEmpty()) {
+                                        put(
+                                            "spans",
+                                            JSONArray().apply {
+                                                block.spans.forEach { span ->
+                                                    put(
+                                                        JSONObject()
+                                                            .put("start", span.start)
+                                                            .put("end", span.end)
+                                                            .put("style", span.style.name.lowercase())
+                                                            .apply { span.url?.let { put("url", it) } },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+                                    block.imageUrl?.let { put("imageUrl", it) }
+                                    block.imageCaption?.let { put("imageCaption", it) }
+                                },
                         )
                     }
                 },
@@ -288,12 +312,29 @@ class ReaderLibraryStore(context: Context) {
                             )
                         }
                     }
+                    val spansJson = block.optJSONArray("spans") ?: JSONArray()
+                    val spans = buildList {
+                        for (spanIndex in 0 until minOf(spansJson.length(), 200)) {
+                            val span = spansJson.optJSONObject(spanIndex) ?: continue
+                            add(
+                                ReaderExtractionSpan(
+                                    start = span.optInt("start", -1),
+                                    end = span.optInt("end", -1),
+                                    style = span.optionalString("style"),
+                                    url = span.optionalString("url"),
+                                ),
+                            )
+                        }
+                    }
                     add(
                         ReaderExtractionBlock(
                             kind = block.optionalString("kind"),
                             text = block.optionalString("text"),
                             level = block.optInt("level", 0),
                             links = links,
+                            spans = spans,
+                            imageUrl = block.optionalString("imageUrl"),
+                            imageCaption = block.optionalString("imageCaption"),
                         ),
                     )
                 }
@@ -304,6 +345,8 @@ class ReaderLibraryStore(context: Context) {
                     sourceUrl = json.optionalString("sourceUrl"),
                     siteName = json.optionalString("siteName"),
                     blocks = blocks,
+                    byline = json.optionalString("byline"),
+                    lang = json.optionalString("lang"),
                 ),
             ) as? ReaderExtractionResult.Success)?.document
         }

@@ -52,11 +52,27 @@ enum class SearchSuggestionProvider(
             stableId: String?,
             fallback: SearchSuggestionProvider = DuckDuckGo,
         ): SearchSuggestionProvider = entries.firstOrNull { it.stableId == stableId } ?: fallback
+
+        /** Maps an active [SearchEngine] to its matching autocomplete provider (or [None] if unsupported). */
+        fun forSearchEngine(engine: SearchEngine): SearchSuggestionProvider = when (engine) {
+            SearchEngine.Google -> Google
+            SearchEngine.DuckDuckGo -> DuckDuckGo
+            SearchEngine.Brave -> Brave
+            SearchEngine.Ecosia -> Ecosia
+            SearchEngine.Startpage -> Startpage
+            SearchEngine.Qwant -> Qwant
+            SearchEngine.Kagi -> Kagi
+            SearchEngine.SearXNG -> SearXNG
+            SearchEngine.Bing,
+            SearchEngine.Perplexity,
+            SearchEngine.ChatGPT,
+            -> None
+        }
     }
 }
 
 object SearchSuggestionRules {
-    const val MIN_QUERY_LENGTH = 3
+    const val MIN_QUERY_LENGTH = 2
     const val MAX_QUERY_LENGTH = 256
     const val MAX_REMOTE_SUGGESTIONS = 4
     const val DEBOUNCE_MILLIS = 250L

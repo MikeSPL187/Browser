@@ -27,6 +27,7 @@ import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.data.BrowserChromeScrollDispatchMode
 import dev.sk2andy.materialbrowser.data.DeveloperSettings
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,7 +47,7 @@ class DeveloperOptionsSettingsPageInstrumentedTest {
         var unlocked by mutableStateOf(false)
         var destination by mutableStateOf<SettingsDestination?>(null)
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 SettingsHomePage(
                     state = SettingsHomeState(
                         appearance = AppearanceSettings(),

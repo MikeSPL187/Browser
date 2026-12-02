@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -7,8 +9,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -16,19 +16,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
-import dev.sk2andy.materialbrowser.ui.theme.v5.SmoothCornerShape
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
-import kotlin.math.roundToInt
+import dev.sk2andy.materialbrowser.ui.theme.v5.writeSmoothRectPath
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -55,10 +55,16 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.WorkspaceIcons
+import dev.sk2andy.materialbrowser.browser.AddressResolver
+import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import dev.sk2andy.materialbrowser.browser.integration.markedSensitive
+import dev.sk2andy.materialbrowser.browser.isSynced
 import dev.sk2andy.materialbrowser.data.TabDeletionRules
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.v5.V5OverviewPrivateLock
 import dev.sk2andy.materialbrowser.ui.v5.V5ProfileDots
 import dev.sk2andy.materialbrowser.ui.v5.V5ProfileDotsRules
@@ -67,7 +73,9 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5OverviewTab
+import dev.sk2andy.materialbrowser.ui.v5.V5RecentlyClosedSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5TabCard
+import dev.sk2andy.materialbrowser.ui.v5.V5TabCardActionsSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5TabOverview
 import dev.sk2andy.materialbrowser.ui.v5.V5TabOverviewRules
 
@@ -89,6 +97,7 @@ internal fun BrowserTabOverviewV5(
     onEntryHeroCompleted: () -> Unit,
     /** A new tab straight in private, never an ordinary one turned private (О-2, М-6). */
     onNewPrivateTab: () -> Unit = onNewTab,
+    modifier: Modifier = Modifier,
 ) {
     // The current bar waits for the overview's entry hero before it gets out of the way; the v5
     // hero is drawn inside the overview, above the page, so the bar can go at once.
@@ -112,6 +121,7 @@ internal fun BrowserTabOverviewV5(
             fadeIn(V5Motion.reducedFade<Float>())
         },
         exit = fadeOut(if (moves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()),
+        modifier = modifier,
     ) {
         OverviewContent(controller, visible, darkShell, heroOnEntry, onClose, onSelect, onNewTab, onNewPrivateTab)
     }
@@ -174,12 +184,22 @@ private fun OverviewContent(
         heroFades = false
     }
     val browserTabs = controller.activeTabs
-    val byId = browserTabs.associateBy { it.id }
-    val tabs = browserTabs.map { V5OverviewTab(it.id, it.title, it.url, it.isIncognito) }
-    val lockedIds = browserTabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
+    val allTabsById = controller.tabs.associateBy { it.id }
+    val profileNames = controller.profiles.associate { item ->
+        item.id to (item.name.ifBlank { null } ?: stringResource(R.string.v5_profile_untitled))
+    }
+    val unlockedProfiles = controller.profiles.filterNot { it.id in controller.lockedProfileIds }
+    val unlockedProfileIds = unlockedProfiles.mapTo(hashSetOf()) { it.id }
+    val activeTabsModel = browserTabs.map {
+        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    }
+    val allTabsModel = controller.tabs.map {
+        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    }
+    val lockedIds = controller.tabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
     val hidden: (V5OverviewTab) -> Boolean = { it.id in lockedIds }
-    val counts = V5TabOverviewRules.counts(tabs)
-    val lockedPrivate = V5TabOverviewRules.lockedPrivate(tabs, hidden)
+    val counts = V5TabOverviewRules.counts(activeTabsModel)
+    val lockedPrivate = V5TabOverviewRules.lockedPrivate(activeTabsModel, hidden)
     var query by rememberSaveable { mutableStateOf("") }
     var privateSegment by rememberSaveable {
         mutableStateOf(V5TabOverviewRules.initialSegmentIsPrivate(controller.selectedTab.isIncognito, counts))
@@ -190,8 +210,21 @@ private fun OverviewContent(
     }
     // The tabs «Close all» asked about: the ones on screen when it was chosen (О-1).
     var closeAllIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    val cards = V5TabOverviewRules.visibleTabs(tabs, privateSegment, query, hidden).mapNotNull { item ->
-        val tab = byId[item.id] ?: return@mapNotNull null
+    val visibleModel = if (controller.profilesEnabled) {
+        V5TabOverviewRules.crossProfileVisibleTabs(
+            allTabs = allTabsModel,
+            activeProfileId = controller.activeProfileId,
+            unlockedProfileIds = unlockedProfileIds,
+            privateSegment = privateSegment,
+            query = query,
+            hidden = hidden,
+        )
+    } else {
+        V5TabOverviewRules.visibleTabs(activeTabsModel, privateSegment, query, hidden)
+    }
+    val cards = visibleModel.mapNotNull { item ->
+        val tab = allTabsById[item.id] ?: return@mapNotNull null
+        val otherProfile = tab.profileId != controller.activeProfileId
         V5TabCard(
             id = tab.id,
             title = displayTabTitle(tab),
@@ -200,6 +233,7 @@ private fun OverviewContent(
             preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito || it.isRecycled }?.asImageBitmap(),
             favicon = controller.favicons[tab.id]?.takeUnless(Bitmap::isRecycled)?.asImageBitmap(),
             closable = TabDeletionRules.canDelete(tab),
+            profileBadge = item.profileName.takeIf { otherProfile },
         )
     }
     // Closed tabs and other segments leave no bounds behind for a hero to fly to.
@@ -208,6 +242,9 @@ private fun OverviewContent(
     // The profile's tab groups (V12a): the same groups the data keeps, in their order.
     val groups = controller.tabStackController.activeStacks.map { it.v5Group() }
     var groupSheet by remember { mutableStateOf<TabGroupSheetTarget?>(null) }
+    var cardActionsTabId by remember { mutableStateOf<String?>(null) }
+    var moveToProfileTabId by remember { mutableStateOf<String?>(null) }
+    var recentlyClosedVisible by remember { mutableStateOf(false) }
     var profileSheet by remember { mutableStateOf(false) }
     val profile = controller.profiles.firstOrNull { it.id == controller.activeProfileId }
     // The profiles the bar pages through, in the sheet's order (canvas «Overview»: dots on the chip).
@@ -248,6 +285,15 @@ private fun OverviewContent(
                 // the card grows back into the page.
                 onSelect = select@{ tabId ->
                     if (exiting) return@select
+                    val targetTab = allTabsById[tabId]
+                    if (targetTab != null && targetTab.profileId != controller.activeProfileId) {
+                        exiting = true
+                        if (controller.selectProfile(targetTab.profileId)) {
+                            onSelect(tabId)
+                        }
+                        onClose()
+                        return@select
+                    }
                     exiting = true
                     if (V5Motion.animationsEnabled && heroTabId == null &&
                         heroPreview(controller, tabId) != null && cardBounds[tabId] != null
@@ -294,9 +340,10 @@ private fun OverviewContent(
                 onCardBounds = { id, bounds -> if (cardBounds[id] != bounds) cardBounds[id] = bounds },
                 heroCardId = heroTabId,
                 onToggleGroup = { id -> if (!exiting) controller.tabStackController.toggleCollapsed(id) },
-                onCardLongPress = { id -> if (!exiting) groupSheet = TabGroupSheetTarget.Move(id) },
+                onCardLongPress = { id -> if (!exiting) cardActionsTabId = id },
                 onGroupLongPress = { id -> if (!exiting) groupSheet = TabGroupSheetTarget.Edit(id) },
                 onProfiles = { if (!exiting) profileSheet = true }.takeIf { controller.profilesEnabled },
+                onRecentlyClosed = { if (!exiting) recentlyClosedVisible = true },
             )
             val heroId = heroTabId
             val heroBitmap = heroId?.let { heroPreview(controller, it) }
@@ -305,9 +352,90 @@ private fun OverviewContent(
                     bitmap = heroBitmap,
                     from = overviewBounds,
                     to = if (heroFades) null else cardBounds[heroId],
-                    progress = hero.value,
+                    progress = { hero.value },
                 )
             }
+            val actionTab = cardActionsTabId?.let(allTabsById::get)
+            val canMoveActionTabToProfile = actionTab != null &&
+                controller.profilesEnabled &&
+                unlockedProfiles.any { candidate ->
+                    candidate.id != actionTab.profileId &&
+                        (!actionTab.isIncognito || !candidate.isSynced)
+                }
+            val actionTabInActiveProfile = actionTab?.profileId == controller.activeProfileId
+            val copyUrlLabel = stringResource(R.string.v5_tab_action_copy_url)
+            V5TabCardActionsSheet(
+                visible = actionTab != null,
+                title = if (actionTab != null) displayTabTitle(actionTab) else "",
+                subtitle = actionTab?.url?.takeUnless { it == BLANK_URL }?.let(AddressResolver::displayText),
+                isPinned = actionTab?.isPinned == true,
+                canMoveToGroup = actionTabInActiveProfile,
+                canPin = actionTab != null && actionTabInActiveProfile && !actionTab.isIncognito,
+                canMoveToProfile = canMoveActionTabToProfile,
+                canCopyUrl = actionTab != null && actionTab.url != BLANK_URL,
+                canDuplicate = actionTab != null && actionTab.url != BLANK_URL,
+                onMoveToGroup = {
+                    val id = actionTab?.id ?: return@V5TabCardActionsSheet
+                    groupSheet = TabGroupSheetTarget.Move(id)
+                },
+                onTogglePin = {
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
+                    if (controller.tabOrder.setPinned(tab.id, !tab.isPinned)) {
+                        rootView.performV5Haptic(V5Haptic.Confirm)
+                    }
+                },
+                onMoveToProfile = {
+                    val id = actionTab?.id ?: return@V5TabCardActionsSheet
+                    moveToProfileTabId = id
+                },
+                onCopyUrl = {
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(copyUrlLabel, tab.url).markedSensitive(tab.isIncognito))
+                    V5Feedback.show(context, R.string.v5_tab_url_copied)
+                },
+                onDuplicate = {
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
+                    if (tab.profileId != controller.activeProfileId && !controller.selectProfile(tab.profileId)) {
+                        return@V5TabCardActionsSheet
+                    }
+                    if (tab.id != controller.selectedTabId) {
+                        controller.selectTab(tab.id)
+                    }
+                    if (controller.selectedTabId == tab.id && controller.duplicateSelectedTab() != null) {
+                        rootView.performV5Haptic(V5Haptic.Confirm)
+                    }
+                },
+                onDismiss = { cardActionsTabId = null },
+            )
+            val moveProfileTab = moveToProfileTabId?.let(allTabsById::get)
+            if (moveProfileTab != null) {
+                MoveTabToProfileDialog(
+                    tab = moveProfileTab,
+                    profiles = unlockedProfiles,
+                    onMove = { destinationProfileId ->
+                        controller.moveTabToProfile(moveProfileTab.id, destinationProfileId)
+                        moveToProfileTabId = null
+                    },
+                    onDismiss = { moveToProfileTabId = null },
+                )
+            }
+            V5RecentlyClosedSheet(
+                visible = recentlyClosedVisible,
+                entries = controller.closedTabsHistory.entriesForProfile(controller.activeProfileId),
+                onReopen = { record ->
+                    val previousSelectedId = controller.selectedTabId
+                    val newTabId = controller.createTab(initialUrl = record.url, isIncognito = false)
+                    if (newTabId != previousSelectedId) {
+                        controller.closedTabsHistory.remove(record.id)
+                        exiting = true
+                        onSelect(newTabId)
+                        onClose()
+                    }
+                },
+                onClear = { controller.closedTabsHistory.clearProfile(controller.activeProfileId) },
+                onDismiss = { recentlyClosedVisible = false },
+            )
             BrowserTabGroupSheetsV5(controller, groupSheet, onTargetChange = { groupSheet = it })
             BrowserProfileSheetV5(controller, visible = profileSheet, onDismiss = { profileSheet = false })
         }
@@ -346,26 +474,75 @@ private fun OverviewContent(
  * overview itself, the page fills the overview and only fades with [progress].
  */
 @Composable
-private fun OverviewHero(bitmap: ImageBitmap, from: Rect, to: Rect?, progress: Float) {
-    val density = LocalDensity.current
-    val travel = progress.coerceIn(0f, 1f)
-    val placed = if (to != null && from != Rect.Zero) {
-        val rect = lerp(from, to, progress)
-        Modifier
-            .offset { IntOffset((rect.left - from.left).roundToInt(), (rect.top - from.top).roundToInt()) }
-            .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
-            .clip(SmoothCornerShape(V5Shapes.radiusM * travel))
-    } else {
-        Modifier.fillMaxSize().graphicsLayer { alpha = 1f - travel }
-    }
+private fun OverviewHero(
+    bitmap: ImageBitmap,
+    from: Rect,
+    to: Rect?,
+    progress: () -> Float,
+) {
+    val clipPath = remember { Path() }
+    val currentFrom by rememberUpdatedState(from)
+    val currentTo by rememberUpdatedState(to)
     Image(
         bitmap = bitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         alignment = Alignment.TopCenter,
-        modifier = placed,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val travel = progress().coerceIn(0f, 1f)
+                val source = currentFrom
+                val target = currentTo
+                if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f) {
+                    val currentWidth = source.width + (target.width - source.width) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = (target.left - source.left) * travel
+                    translationY = (target.top - source.top) * travel
+                    clip = false
+                    alpha = 1f
+                } else {
+                    transformOrigin = TransformOrigin.Center
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = 0f
+                    clip = false
+                    alpha = 1f - travel
+                }
+            }
+            .drawWithContent {
+                val travel = progress().coerceIn(0f, 1f)
+                val source = currentFrom
+                val target = currentTo
+                if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f && travel > 0f) {
+                    val currentWidth = source.width + (target.width - source.width) * travel
+                    val currentHeight = source.height + (target.height - source.height) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
+                    val visibleHeight = (currentHeight / scale).coerceIn(0f, size.height)
+                    val radiusPx = (V5Shapes.radiusM.toPx() * travel / scale).coerceAtLeast(0f)
+                    writeSmoothRectPath(
+                        path = clipPath,
+                        size = Size(size.width, visibleHeight),
+                        topLeft = radiusPx,
+                        topRight = radiusPx,
+                        bottomRight = radiusPx,
+                        bottomLeft = radiusPx,
+                    )
+                    clipPath(clipPath) {
+                        this@drawWithContent.drawContent()
+                    }
+                } else {
+                    drawContent()
+                }
+            },
     )
 }
+
+private const val MIN_HERO_SCALE = 0.001f
 
 /** How long the hero waits for its card to be laid out before the overview just shows. */
 private const val HERO_TARGET_WAIT_MILLIS = 300L

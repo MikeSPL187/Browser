@@ -23,6 +23,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.data.SnoozedTab
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +57,7 @@ class SnoozeScreensInstrumentedTest {
         val submitted = AtomicLong(0L)
         val calls = AtomicInteger()
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 SnoozeTabDialog(
                     tab = BrowserTab("tab", 1L, title = "Example"),
                     onSnooze = { wakeAt ->
@@ -82,7 +83,7 @@ class SnoozeScreensInstrumentedTest {
     @Test
     fun privateTabShowsPersistenceBoundaryAndDisablesChoices() {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 SnoozeTabDialog(
                     tab = BrowserTab("private", 1L, isIncognito = true),
                     onSnooze = { false },

@@ -49,6 +49,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 
 /*
  * Grouped lists of the v5 menu and settings (system-v5.md, sections 1.5 and 3.4; canvas screens «д»
@@ -90,10 +91,11 @@ fun V5ListGroup(
     header: String? = null,
     footer: String? = null,
     dividerInset: Dp = V5ListDefaults.dividerInsetWithIcon,
+    horizontalPadding: Dp = V5Spacing.marginPhone,
     content: @Composable () -> Unit,
 ) {
     val colors = V5Theme.colors
-    Column(modifier.fillMaxWidth().padding(horizontal = V5Spacing.marginPhone)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = horizontalPadding)) {
         if (header != null) {
             Text(
                 header,
@@ -284,13 +286,13 @@ fun V5ListRow(
                 VolaIcons.KeyboardArrowRight,
                 contentDescription = null,
                 tint = colors.labelTertiary,
-                modifier = Modifier.size(V5Sizes.iconSmall),
+                modifier = Modifier.size(v5IconSize(V5Sizes.iconSmall)),
             )
             V5RowTrailing.Check -> Icon(
                 VolaIcons.Check,
                 contentDescription = null,
                 tint = colors.accent,
-                modifier = Modifier.size(V5Sizes.iconSmall),
+                modifier = Modifier.size(v5IconSize(V5Sizes.iconSmall)),
             )
             is V5RowTrailing.Toggle -> V5Toggle(
                 checked = trailing.checked,
@@ -306,8 +308,9 @@ fun V5ListRow(
 private fun RowIcon(icon: V5RowIcon) {
     val tile = icon.tile
     if (tile == null) {
-        Box(Modifier.size(V5Sizes.rowTile), contentAlignment = Alignment.Center) {
-            Icon(icon.icon, contentDescription = null, tint = V5Theme.colors.label, modifier = Modifier.size(V5Sizes.icon))
+        val iconSize = v5IconSize(V5Sizes.icon)
+        Box(Modifier.size(maxOf(V5Sizes.rowTile, iconSize)), contentAlignment = Alignment.Center) {
+            Icon(icon.icon, contentDescription = null, tint = V5Theme.colors.label, modifier = Modifier.size(iconSize))
         }
     } else {
         Box(
@@ -317,7 +320,12 @@ private fun RowIcon(icon: V5RowIcon) {
                 .background(tile.color),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon.icon, contentDescription = null, tint = tile.glyph, modifier = Modifier.size(V5Sizes.iconSmall))
+            Icon(
+                icon.icon,
+                contentDescription = null,
+                tint = tile.glyph,
+                modifier = Modifier.size(v5IconSize(V5Sizes.iconSmall, max = V5Sizes.icon)),
+            )
         }
     }
 }

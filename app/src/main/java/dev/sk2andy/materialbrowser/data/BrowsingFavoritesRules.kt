@@ -148,6 +148,99 @@ internal object BrowsingFavoritesRules {
         )
     }
 
+    /**
+     * Deletes [folderId]. When [keepChildren] is true, direct children move up to the deleted
+     * folder's parent (preserving every bookmark and nested folder). When false, the folder and
+     * all of its descendants are removed.
+     */
+    fun deleteFolder(
+        library: FavoriteLibrary,
+        folderId: String,
+        keepChildren: Boolean = true,
+    ): FavoriteLibrary {
+        val normalized = normalizeLibrary(library)
+        val target = normalized.folders.firstOrNull { it.id == folderId } ?: return normalized
+        return if (keepChildren) {
+            normalizeLibrary(
+                normalized.copy(
+                    entries = normalized.entries.mapNotNull { entry ->
+                        when {
+                            entry.id == folderId -> null
+                            entry.parentFolderId == folderId -> entry.withParent(target.parentFolderId)
+                            else -> entry
+                        }
+                    },
+                ),
+            )
+        } else {
+            val removedFolderIds = hashSetOf(folderId)
+            var changed = true
+            while (changed) {
+                changed = false
+                normalized.folders.forEach { folder ->
+                    if (folder.parentFolderId in removedFolderIds && removedFolderIds.add(folder.id)) {
+                        changed = true
+                    }
+                }
+            }
+            normalizeLibrary(
+                normalized.copy(
+                    entries = normalized.entries.filterNot { entry ->
+                        entry.id in removedFolderIds || entry.parentFolderId in removedFolderIds
+                    },
+                ),
+            )
+        }
+    }
+
+    /**
+     * Edits an existing favorite's [title] and [url]. Rejects invalid URLs or URLs that collide
+     * with a different favorite in [library].
+     */
+    fun editFavorite(
+        library: FavoriteLibrary,
+        entryId: String,
+        title: String,
+        url: String,
+    ): FavoriteLibrary {
+        val normalized = normalizeLibrary(library)
+        val existing = normalized.favorites.firstOrNull { it.id == entryId } ?: return normalized
+        val trimmedUrl = url.trim()
+        val newKey = favoriteKey(trimmedUrl) ?: return normalized
+        val duplicate = normalized.favorites.any { candidate ->
+            candidate.id != existing.id && favoriteKey(candidate.url) == newKey
+        }
+        if (duplicate) return normalized
+        val safeTitle = title.trim().take(MAX_FOLDER_TITLE_CHARS).ifEmpty { displayHost(trimmedUrl) }
+        return normalizeLibrary(
+            normalized.copy(
+                entries = normalized.entries.map { entry ->
+                    if (entry is FavoriteEntry && entry.id == existing.id) {
+                        entry.copy(title = safeTitle, url = trimmedUrl)
+                    } else {
+                        entry
+                    }
+                },
+            ),
+        )
+    }
+
+    /** Folders that can legally become the parent of [entryId] (excluding self/descendants). */
+    fun validMoveDestinations(
+        library: FavoriteLibrary,
+        entryId: String,
+    ): List<FavoriteFolder> {
+        val normalized = normalizeLibrary(library)
+        val entry = normalized.entries.firstOrNull { it.id == entryId } ?: return emptyList()
+        return normalized.folders.filter { folder ->
+            entry !is FavoriteFolder ||
+                (folder.id != entry.id && !isFolderDescendant(normalized, folder.id, entry.id))
+        }
+    }
+
+    /** Whether [url] is an acceptable bookmark URL (valid http/https without control chars/userinfo). */
+    fun isValidFavoriteUrl(url: String): Boolean = favoriteKey(url) != null
+
     fun visibleEntries(
         favorites: List<FavoriteEntry>,
         query: String,

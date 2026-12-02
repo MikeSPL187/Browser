@@ -12,6 +12,7 @@ sealed interface ReaderSpeechEvent {
     data object InitializationFailed : ReaderSpeechEvent
     data object Play : ReaderSpeechEvent
     data class RangeStarted(val characterOffset: Int) : ReaderSpeechEvent
+    data class SeekTo(val characterOffset: Int) : ReaderSpeechEvent
     data object Pause : ReaderSpeechEvent
     data object Stop : ReaderSpeechEvent
     data object Completed : ReaderSpeechEvent
@@ -84,6 +85,16 @@ object ReaderSpeechRules {
             }
             is ReaderSpeechEvent.RangeStarted ->
                 if (state.status == ReaderSpeechStatus.Speaking) {
+                    state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength))
+                } else {
+                    state
+                }
+            is ReaderSpeechEvent.SeekTo ->
+                if (
+                    state.status == ReaderSpeechStatus.Ready ||
+                    state.status == ReaderSpeechStatus.Speaking ||
+                    state.status == ReaderSpeechStatus.Paused
+                ) {
                     state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength))
                 } else {
                     state

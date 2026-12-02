@@ -27,13 +27,14 @@ import dev.sk2andy.materialbrowser.data.FavoriteFolder
 import dev.sk2andy.materialbrowser.data.FavoriteFolderIcon
 import dev.sk2andy.materialbrowser.data.FavoriteFolderIconStore
 import dev.sk2andy.materialbrowser.data.FavoriteLibrary
+import dev.sk2andy.materialbrowser.data.FavoriteLibrarySignal
 import dev.sk2andy.materialbrowser.data.FavoriteMutation
 import dev.sk2andy.materialbrowser.data.FavoriteUndoRules
 import dev.sk2andy.materialbrowser.ui.FavoritesLibraryV5
 import dev.sk2andy.materialbrowser.ui.FavoritesSort
 import dev.sk2andy.materialbrowser.ui.LibrarySwitch
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySegment
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +146,7 @@ class FavoritesActivity : ComponentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(
+            V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
             ) {
@@ -159,6 +160,10 @@ class FavoritesActivity : ComponentActivity() {
                     onImport = ::importBookmarks,
                     onSwitch = ::switchLibrary,
                     onClose = ::finishWhenIdle,
+                    onRenameFolder = ::renameFolder,
+                    onDeleteFolder = ::deleteFolder,
+                    onMoveEntry = ::moveEntry,
+                    onEditFavorite = ::editFavorite,
                 )
             }
         }
@@ -261,6 +266,7 @@ class FavoritesActivity : ComponentActivity() {
                 val saved = withContext(Dispatchers.IO) { store.saveFavoriteLibraryCommitted(updated, before, profileId) }
                 if (saved) {
                     favoriteLibrary = updated
+                    FavoriteLibrarySignal.markChanged()
                     val retainedIconIds = updated.folders.filter { it.icon == FavoriteFolderIcon.Custom }.map(FavoriteFolder::id).toSet()
                     withContext(Dispatchers.IO) { folderIconStore.prune(keptFolderIconIds(updated)) }
                     folderIcons.filterKeys { it !in retainedIconIds }.values.forEach(retiredIcons::add)
@@ -293,6 +299,22 @@ class FavoritesActivity : ComponentActivity() {
 
     private fun createFolder(parentId: String?, title: String) = mutateLibrary { library ->
         BrowsingFavoritesRules.addFolder(library, FavoriteFolder(UUID.randomUUID().toString(), title, parentId))
+    }
+
+    private fun renameFolder(folderId: String, title: String) = mutateLibrary { library ->
+        BrowsingFavoritesRules.rename(library, folderId, title)
+    }
+
+    private fun deleteFolder(folderId: String, keepChildren: Boolean) = mutateLibrary { library ->
+        BrowsingFavoritesRules.deleteFolder(library, folderId, keepChildren = keepChildren)
+    }
+
+    private fun moveEntry(entryId: String, destinationFolderId: String?) = mutateLibrary { library ->
+        BrowsingFavoritesRules.move(library, entryId, destinationFolderId)
+    }
+
+    private fun editFavorite(entryId: String, title: String, url: String) = mutateLibrary { library ->
+        BrowsingFavoritesRules.editFavorite(library, entryId, title, url)
     }
 
     private fun importBookmarks() = whenIdle { chooseBookmarks.launch(FavoriteBookmarksImporter.MIME_TYPES) }

@@ -8,7 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,7 +21,7 @@ class UserscriptManagementScreenInstrumentedTest {
     @Test
     fun editorStartsFromTemplateAndDisplaysValidationFailure() {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 UserscriptManagementScreen(
                     scripts = emptyList(),
                     onToggle = { _, _, onResult -> onResult(null) },

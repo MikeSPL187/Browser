@@ -8,8 +8,8 @@ import dev.sk2andy.materialbrowser.blocking.CandyRuleAction
 import dev.sk2andy.materialbrowser.blocking.CandyRuleKind
 import dev.sk2andy.materialbrowser.blocking.CandyRuleOrigin
 import dev.sk2andy.materialbrowser.blocking.CandyRulePreview
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 
 /* Б12a: the filter studio under ui.v5. Preview-only sample hosts are not localized. */
@@ -43,7 +43,7 @@ private val previewRules = listOf(
 
 @Composable
 private fun StudioPreview(rules: List<CandyRule> = previewRules, selectedRuleId: String? = null) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         FilterStudioV5(
             rules = rules,
             subscriptionRules = rules,
@@ -90,7 +90,7 @@ private fun FilterRulePageV5Preview() {
 
 @Composable
 private fun RuleSheetPreview(rule: CandyRule?) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < 0.5f) {
             FilterRuleSheetV5(
                 initialRule = rule,
@@ -120,7 +120,7 @@ private fun FilterRuleCssSheetV5Preview() {
 
 @Composable
 private fun SheetPreview(content: @Composable () -> Unit) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < 0.5f) { content() }
     }
 }
