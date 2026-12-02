@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -82,6 +83,7 @@ internal fun V5DiagnosticsSection(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { BrowserSessionStore.getInstance(context) }
     val journal = remember(context) { CrashJournal(context) }
@@ -219,9 +221,9 @@ internal fun V5DiagnosticsSection(
                 )
                 val message = when (result) {
                     is DownloadActionResult.Enqueued ->
-                        context.getString(R.string.toast_download_started, result.fileName)
+                        resources.getString(R.string.toast_download_started, result.fileName)
                     is DownloadActionResult.HandedOff ->
-                        context.getString(R.string.toast_download_handed_off, result.appName)
+                        resources.getString(R.string.toast_download_handed_off, result.appName)
                     is DownloadActionResult.Failed -> result.message
                 }
                 V5Feedback.show(context, message)

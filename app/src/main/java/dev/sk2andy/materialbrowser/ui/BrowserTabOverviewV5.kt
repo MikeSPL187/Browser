@@ -363,6 +363,7 @@ private fun OverviewContent(
                         (!actionTab.isIncognito || !candidate.isSynced)
                 }
             val actionTabInActiveProfile = actionTab?.profileId == controller.activeProfileId
+            val copyUrlLabel = stringResource(R.string.v5_tab_action_copy_url)
             V5TabCardActionsSheet(
                 visible = actionTab != null,
                 title = if (actionTab != null) displayTabTitle(actionTab) else "",
@@ -390,8 +391,7 @@ private fun OverviewContent(
                 onCopyUrl = {
                     val tab = actionTab ?: return@V5TabCardActionsSheet
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    val label = context.getString(R.string.v5_tab_action_copy_url)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, tab.url).markedSensitive(tab.isIncognito))
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(copyUrlLabel, tab.url).markedSensitive(tab.isIncognito))
                     V5Feedback.show(context, R.string.v5_tab_url_copied)
                 },
                 onDuplicate = {
