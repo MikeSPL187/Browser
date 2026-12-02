@@ -134,7 +134,8 @@ internal fun rememberBrowserPageFrames(
         } else {
             with(density) { (addressBarHeight + ADDRESS_BAR_VERTICAL_MARGIN).toPx() }
         },
-    )
+        )
+    }
     val contentFrame = framedContent(
         addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
     )

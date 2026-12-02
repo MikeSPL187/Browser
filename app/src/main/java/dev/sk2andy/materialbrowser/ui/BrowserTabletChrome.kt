@@ -439,7 +439,7 @@ internal fun BrowserTabletWorkspace(
             }
             val scrimMoves = V5Motion.animationsEnabled
             val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = chromeLayout.tabletChromeVisible &&
                     !chromeLayout.dockSidebarBesideContent &&
                     tabletState.sidebarOpen,
