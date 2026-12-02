@@ -6,13 +6,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
+import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 /**
- * The v5 pull to refresh gesture over the engine view (V16). It only recognizes the pull, with the
- * same rules as the current interface's [BrowserPullToRefreshLayout] (from the top zone, downward,
- * while the page is at its top), and reports how far the finger went; the page's offset, the
- * indicator, the springs and the haptics are Compose's ([V5PullRefreshState]).
+ * The v5 pull to refresh gesture over the engine view (V16). It only recognizes the pull (from the
+ * top zone, downward, while the page is at its top), and reports how far the finger went; the
+ * page's offset, the indicator, the springs and the haptics are Compose's ([V5PullRefreshState]).
  */
 internal class V5PullGestureLayout(
     context: Context,
@@ -105,3 +105,45 @@ internal class V5PullGestureLayout(
         return true
     }
 }
+
+internal enum class BrowserPullGestureDirection {
+    Undecided,
+    Pull,
+    PassThrough,
+}
+
+internal object BrowserPullGestureRules {
+    fun canStartInTopZone(
+        touchY: Float,
+        topInsetPx: Int,
+        zoneHeightPx: Int,
+    ): Boolean =
+        touchY.isFinite() &&
+            touchY >= 0f &&
+            topInsetPx >= 0 &&
+            zoneHeightPx > 0 &&
+            touchY.toDouble() <= topInsetPx.toDouble() + zoneHeightPx
+
+    fun resolve(
+        current: BrowserPullGestureDirection,
+        deltaX: Float,
+        deltaY: Float,
+        touchSlop: Float,
+    ): BrowserPullGestureDirection {
+        if (current != BrowserPullGestureDirection.Undecided) return current
+        if (!deltaX.isFinite() || !deltaY.isFinite() || !touchSlop.isFinite() || touchSlop < 0f) {
+            return BrowserPullGestureDirection.PassThrough
+        }
+        if (deltaX.absoluteValue <= touchSlop && deltaY.absoluteValue <= touchSlop) {
+            return BrowserPullGestureDirection.Undecided
+        }
+        return if (deltaY > 0f && deltaY.absoluteValue > deltaX.absoluteValue) {
+            BrowserPullGestureDirection.Pull
+        } else {
+            BrowserPullGestureDirection.PassThrough
+        }
+    }
+}
+
+/** The pull starts only this far below the top inset: inner scrollers lower down keep their gestures. */
+internal const val PULL_ZONE_HEIGHT_DP = 160f
