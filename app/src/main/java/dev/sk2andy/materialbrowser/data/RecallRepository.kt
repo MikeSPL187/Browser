@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Handler
 import android.os.Looper
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.recall.RecallDocument
 import dev.sk2andy.materialbrowser.recall.RecallExtractionIdentity
 import dev.sk2andy.materialbrowser.recall.RecallExtractionParser
@@ -16,17 +17,16 @@ import dev.sk2andy.materialbrowser.recall.RecallRules
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 
-internal class RecallRepository private constructor(context: Context) {
+internal class RecallRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val appContext = context.applicationContext
     private val databaseFile = File(appContext.noBackupFilesDir, DATABASE_NAME)
     private val helper = RecallDatabaseHelper(appContext, databaseFile.absolutePath)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "recall-index-io")
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cleanupEpoch = AtomicLong()
 
@@ -204,17 +204,15 @@ internal class RecallRepository private constructor(context: Context) {
         clear()
     }
 
-    internal fun awaitIdleForTesting(): Boolean = runCatching {
-        executor.submit<Boolean> { true }.get()
-    }.getOrDefault(false)
+    internal fun awaitIdleForTesting(): Boolean = executor.awaitIdle()
 
     internal fun corruptStorageForTesting(): Boolean = runCatching {
-        executor.submit<Boolean> {
+        executor.executeBlocking {
             helper.close()
             SQLiteDatabase.deleteDatabase(databaseFile)
             databaseFile.writeText("not a sqlite database")
             true
-        }.get()
+        }
     }.getOrDefault(false)
 
     internal fun storageExistsForTesting(): Boolean = databaseFiles().any(File::exists)
@@ -344,7 +342,7 @@ internal class RecallRepository private constructor(context: Context) {
     }
 
     private fun runCleanupSerialized(operation: () -> Boolean): Boolean = runCatching {
-        executor.submit<Boolean> { runCleanup(operation) }.get()
+        executor.executeBlocking { runCleanup(operation) }
     }.getOrDefault(false)
 
     private fun runCleanup(operation: () -> Boolean): Boolean = runCatching(operation)

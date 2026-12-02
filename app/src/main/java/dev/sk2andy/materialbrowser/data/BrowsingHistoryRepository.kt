@@ -1,9 +1,9 @@
 package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 
 internal enum class HistoryRecordingMode(val storedId: String) {
     Enabled("enabled"),
@@ -34,7 +34,7 @@ internal data class HistoryRecordResult(
 internal class BrowsingHistoryRepository private constructor(
     context: Context,
     /** Saves a visit after it is shown: every visit wrote the whole history on the main thread (V-07). */
-    private val background: Executor = Executors.newSingleThreadExecutor { task -> Thread(task, "Vola-history") },
+    private val background: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
 ) {
     private val appContext = context.applicationContext
     private val store = BrowserSessionStore.getInstance(appContext)

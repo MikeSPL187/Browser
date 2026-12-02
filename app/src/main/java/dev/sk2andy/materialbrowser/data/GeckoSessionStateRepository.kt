@@ -3,10 +3,10 @@ package dev.sk2andy.materialbrowser.data
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshot
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshotRules
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
 internal data class TabStateRevisionToken(
     val epoch: Long,
@@ -96,11 +96,11 @@ internal class SessionStateRevisionCache<T : Any>(
 /**
  * Serialized off-main-thread repository for [GeckoSessionStateStore] with bounded in-memory caching.
  */
-internal class GeckoSessionStateRepository private constructor(context: Context) {
+internal class GeckoSessionStateRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val store = GeckoSessionStateStore(context.applicationContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "gecko-session-state-io")
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cache = SessionStateRevisionCache<GeckoSessionStateSnapshot>()
 
@@ -156,10 +156,7 @@ internal class GeckoSessionStateRepository private constructor(context: Context)
         executor.execute(store::clear)
     }
 
-    fun flush(): Boolean = runCatching {
-        executor.submit {}.get()
-        true
-    }.getOrDefault(false)
+    fun flush(): Boolean = executor.awaitIdle()
 
     companion object {
         @Volatile

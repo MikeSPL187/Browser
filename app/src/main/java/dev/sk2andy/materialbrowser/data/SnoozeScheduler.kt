@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import dev.sk2andy.materialbrowser.AppDataTransferContract
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.MAX_TABS
@@ -87,14 +88,14 @@ class SnoozeAlarmReceiver : BroadcastReceiver() {
         // Reading and writing the session (tens of kilobytes) stays off the main thread (M-07).
         val appContext = context.applicationContext
         val result = goAsync()
-        Thread({
+        BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()).execute {
             try {
                 if (!restoredByApp) SnoozeRestoreCoordinator.restoreDue(appContext, nowMillis)
                 SnoozeScheduler(appContext).schedule(SnoozedTabStore(appContext).load(), nowMillis)
             } finally {
                 result.finish()
             }
-        }, "Vola-snooze").start()
+        }
     }
 }
 

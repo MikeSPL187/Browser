@@ -2,14 +2,14 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
+import java.util.concurrent.Executor
 
-class TabPreviewRepository private constructor(context: Context) {
+class TabPreviewRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val store = TabPreviewStore(context.applicationContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "tab-preview-io")
-    }
 
     fun restore(validTabIds: Set<String>, onLoaded: (String, Bitmap) -> Unit) {
         executor.execute {

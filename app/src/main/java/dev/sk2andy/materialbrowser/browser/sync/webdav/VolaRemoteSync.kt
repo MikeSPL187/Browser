@@ -45,6 +45,9 @@ import kotlinx.coroutines.withContext
 internal object VolaRemoteSync {
     @Volatile
     private var instance: WebDavRemoteSync? = null
+    @Volatile
+    private var attachedLibrary: ControllerLibrary? = null
+
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var observing = false
 
@@ -60,13 +63,13 @@ internal object VolaRemoteSync {
     fun attach(context: Context, controller: BrowserController) {
         val appContext = context.applicationContext
         val port = port(appContext)
-        port.attach(
-            ControllerLibrary(
+        val library = attachedLibrary?.takeIf { it.matches(controller) }
+            ?: ControllerLibrary(
                 host = BrowserControllerHost(WeakReference(controller)),
                 context = appContext,
                 postMain = { task -> mainHandler.post(task) },
-            ),
-        )
+            ).also { attachedLibrary = it }
+        port.attach(library)
         if (observing) return
         observing = true
         ProcessLifecycleOwner.get().lifecycle.addObserver(
@@ -76,6 +79,14 @@ internal object VolaRemoteSync {
                 override fun onStop(owner: LifecycleOwner) = onAppLeft(appContext, port)
             },
         )
+    }
+
+    /** Detaches [controller] if it is still the active controller, without clobbering a newer one. */
+    fun detach(controller: BrowserController) {
+        val current = attachedLibrary ?: return
+        if (!current.matches(controller)) return
+        attachedLibrary = null
+        instance?.detach(current)
     }
 
     internal fun onAppLeft(context: Context, port: WebDavRemoteSync = port(context)) {
@@ -152,23 +163,30 @@ internal object VolaRemoteSync {
         val activeProfileId: String
         val activeTabs: List<BrowserTab>
         fun reloadFavorites()
+        fun matches(controller: BrowserController): Boolean = false
     }
 
-    private class BrowserControllerHost(
+    internal class BrowserControllerHost(
         private val controllerReference: WeakReference<BrowserController>,
     ) : LibraryHost {
+        private fun activeController(): BrowserController? =
+            controllerReference.get()?.takeUnless(BrowserController::isDestroyed)
+
         override val store: BrowserSessionStore?
-            get() = controllerReference.get()?.store
+            get() = activeController()?.store
 
         override val activeProfileId: String
-            get() = controllerReference.get()?.activeProfileId.orEmpty()
+            get() = activeController()?.activeProfileId.orEmpty()
 
         override val activeTabs: List<BrowserTab>
-            get() = controllerReference.get()?.activeTabs.orEmpty()
+            get() = activeController()?.activeTabs.orEmpty()
 
         override fun reloadFavorites() {
-            controllerReference.get()?.reloadFavorites()
+            activeController()?.reloadFavorites()
         }
+
+        override fun matches(controller: BrowserController): Boolean =
+            controllerReference.get() === controller
     }
 
     /**
@@ -222,6 +240,8 @@ internal object VolaRemoteSync {
         /** The bookmarks the last [local] handed out, to notice an edit made while the sync ran. */
         @Volatile
         private var snapshot: List<LocalTransferBookmark>? = null
+
+        fun matches(controller: BrowserController): Boolean = host.matches(controller)
 
         override fun currentScope(): String = host.activeProfileId
 

@@ -4,21 +4,21 @@ import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
+import java.util.concurrent.Executor
 
-class TabWebViewStateRepository private constructor(context: Context) {
+class TabWebViewStateRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val store = TabWebViewStateStore(context.applicationContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "tab-webview-state-io")
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val revisionLock = Any()
     private val tabRevisions = mutableMapOf<String, Long>()
     private var epoch = 0L
 
     fun load(tabId: String): Bundle? = runCatching {
-        executor.submit<Bundle?> { store.load(tabId) }.get()
+        executor.executeBlocking { store.load(tabId) }
     }.getOrNull()
 
     fun loadAsync(tabId: String, onLoaded: (Bundle?) -> Unit) {
@@ -56,10 +56,7 @@ class TabWebViewStateRepository private constructor(context: Context) {
         executor.execute(store::clear)
     }
 
-    fun flush(): Boolean = runCatching {
-        executor.submit {}.get()
-        true
-    }.getOrDefault(false)
+    fun flush(): Boolean = executor.awaitIdle()
 
     private fun currentRevision(tabId: String): Pair<Long, Long> = synchronized(revisionLock) {
         epoch to tabRevisions.getOrDefault(tabId, 0L)

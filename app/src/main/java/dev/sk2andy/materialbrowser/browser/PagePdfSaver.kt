@@ -9,7 +9,6 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import java.io.InputStream
-import java.util.concurrent.Executors
 
 /**
  * Writes a page the engine rendered to a PDF (`BrowserEngineViewPort.savePageAsPdf`) into
@@ -54,7 +53,7 @@ internal class PagePdfSaver(context: Context) {
         const val TAG = "VolaPagePdf"
 
         /** One writer for the whole app: two saves never interleave their files. */
-        val io = Executors.newSingleThreadExecutor()
+        val io = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
     }
 }
 

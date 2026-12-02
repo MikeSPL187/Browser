@@ -2,21 +2,21 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import android.util.Log
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptDependencyResolution
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptDependencyResolver
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
 
-internal class UserScriptRepository private constructor(context: Context) {
+internal class UserScriptRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val store = UserScriptStore(context.applicationContext)
     private val dependencyResolver = UserScriptDependencyResolver(UserScriptDependencyClient())
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "userscript-io")
-    }
 
     fun load(): List<UserScript> = runCatching {
-        executor.submit<List<UserScript>>(store::load).get()
+        executor.executeBlocking(store::load)
     }.getOrElse { error ->
         Log.e(TAG, "Userscript snapshot could not be loaded", error)
         emptyList()

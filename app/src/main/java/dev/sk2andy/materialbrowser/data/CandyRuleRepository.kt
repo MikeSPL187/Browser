@@ -3,14 +3,14 @@ package dev.sk2andy.materialbrowser.data
 import android.content.Context
 import android.util.Log
 import dev.sk2andy.materialbrowser.blocking.CandyRule
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
+import java.util.concurrent.Executor
 
-class CandyRuleRepository private constructor(context: Context) {
+class CandyRuleRepository private constructor(
+    context: Context,
+    private val executor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
+) {
     private val store = CandyRuleStore(context.applicationContext)
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "candy-filter-io")
-    }
 
     fun load(): List<CandyRule> = store.load()
 

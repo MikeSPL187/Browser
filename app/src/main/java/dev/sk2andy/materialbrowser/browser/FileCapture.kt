@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 
 /** A photo or video the camera takes for a site's file field: a pending MediaStore row. */
@@ -46,9 +47,10 @@ internal class FileCaptureStore(context: Context) {
     }
 
     /** Runs [settle] on [executor], falling back synchronously if the executor is already shut down. */
-    fun settleAsync(executor: ExecutorService, output: FileCaptureOutput?, keep: Boolean) {
+    fun settleAsync(executor: Executor, output: FileCaptureOutput?, keep: Boolean) {
         output ?: return
-        if (executor.isShutdown || runCatching { executor.execute { settle(output, keep) } }.isFailure) {
+        val isShutdown = (executor as? ExecutorService)?.isShutdown == true
+        if (isShutdown || runCatching { executor.execute { settle(output, keep) } }.isFailure) {
             settle(output, keep)
         }
     }

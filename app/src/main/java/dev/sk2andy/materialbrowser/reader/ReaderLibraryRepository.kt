@@ -2,17 +2,17 @@ package dev.sk2andy.materialbrowser.reader
 
 import android.content.Context
 import android.util.Log
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ReaderLibraryRepository private constructor(context: Context) : ReaderLibraryDataSource {
     private val store = ReaderLibraryStore(context.applicationContext)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = BrowserDispatchers.newIoScope(BrowserDispatchers.exceptionHandler(TAG))
     private val operations = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
@@ -114,7 +114,12 @@ class ReaderLibraryRepository private constructor(context: Context) : ReaderLibr
     }
 
     private suspend fun onMain(block: () -> Unit) {
-        withContext(Dispatchers.Main.immediate) { block() }
+        withContext(BrowserDispatchers.mainImmediate) { block() }
+    }
+
+    internal fun close() {
+        operations.close()
+        scope.cancel()
     }
 
     companion object {

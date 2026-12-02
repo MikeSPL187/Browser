@@ -7,8 +7,8 @@ import dev.sk2andy.materialbrowser.data.TabPreviewCaptureRules
 import dev.sk2andy.materialbrowser.data.TabPreviewQuality
 import dev.sk2andy.materialbrowser.data.TabPreviewRepository
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 internal object TabPreviewCacheRules {
@@ -312,8 +312,13 @@ internal class TabPreviewCacheCoordinator<B : Any>(
                 override fun delete(tabId: String) = repository.delete(tabId)
                 override fun clear() = repository.clear()
             }
-            val executor = Executors.newSingleThreadExecutor { task ->
-                Thread(task, "tab-preview-quality")
+            val released = AtomicBoolean(false)
+            val lane = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
+            val executor = Executor { task ->
+                if (released.get()) {
+                    throw RejectedExecutionException("TabPreviewCacheCoordinator released")
+                }
+                lane.execute(task)
             }
             return TabPreviewCacheCoordinator(
                 images = images,
@@ -326,7 +331,7 @@ internal class TabPreviewCacheCoordinator<B : Any>(
                 isDestroyed = isDestroyed,
                 postToMainThread = postToMainThread,
                 qualityExecutor = executor,
-                shutdownExecutor = executor::shutdownNow,
+                shutdownExecutor = { released.set(true) },
             )
         }
     }

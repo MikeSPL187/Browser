@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -134,7 +135,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.safety.BackToSafety
 import dev.sk2andy.materialbrowser.browser.safety.DangerousSiteGuard
 import dev.sk2andy.materialbrowser.browser.safety.ota.SignedListOtaScheduler
-import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPictureInPictureRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
@@ -160,6 +160,13 @@ import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationPolicy
 import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationRollbackRules
 import dev.sk2andy.materialbrowser.browser.integration.ExternalPreviewDownloadGrantRules
 import dev.sk2andy.materialbrowser.browser.integration.PageShareLauncher
+import dev.sk2andy.materialbrowser.browser.coordinators.DownloadsPermissionsCoordinator
+import dev.sk2andy.materialbrowser.browser.coordinators.ExtensionHostCoordinator
+import dev.sk2andy.materialbrowser.browser.coordinators.InlineMediaPlayerLabels
+import dev.sk2andy.materialbrowser.browser.coordinators.MediaPipCastCoordinator
+import dev.sk2andy.materialbrowser.browser.coordinators.PrivacyProtectionCoordinator
+import dev.sk2andy.materialbrowser.browser.coordinators.ProtectionRequestContext
+import dev.sk2andy.materialbrowser.browser.coordinators.SplitViewSessionCoordinator
 import dev.sk2andy.materialbrowser.browser.integration.markedSensitive
 import dev.sk2andy.materialbrowser.browser.integration.PageShareRequest
 import dev.sk2andy.materialbrowser.browser.integration.PageShareResult
@@ -264,11 +271,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.cancel
 import dev.sk2andy.materialbrowser.browser.engine.engineFlavor
 
 class BrowserController(
@@ -294,8 +298,9 @@ class BrowserController(
     ) -> Unit = { _, onResult -> onResult(false) },
     private val externalApps: ExternalAppLauncher = ExternalAppLauncher(activity),
     private val startupBackgroundExecutor: Executor =
-        Executors.newSingleThreadExecutor { task -> Thread(task, "browser-startup-io") },
+        BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
 ) {
+    private val controllerScope = BrowserDispatchers.newControllerScope()
     private val closeAllPrivateTabsCallback: () -> Int = ::closeAllPrivateTabs
 
     val browserEngineKind: AndroidBrowserEngineKind =
@@ -348,7 +353,7 @@ class BrowserController(
         ProfileFavorites(
             storage = ProfileFavoritesStore(store),
             ownerOf = { id -> id.takeIf { localProfiles.any { it.id == id } } ?: localProfiles.firstOrNull()?.id ?: id },
-            runInBackground = { task -> if (!destroyed) favoriteMutationExecutor.execute { task() } },
+            runInBackground = { task -> if (!destroyed) favoriteMutationExecutor.executeIfRunning { task() } },
             post = { task -> mainHandler.post { task() } },
             isDestroyed = { destroyed },
             pruneIcons = { urls, folderIds ->
@@ -364,22 +369,22 @@ class BrowserController(
     val snoozedTabs = mutableStateListOf<SnoozedTab>()
     internal val userScripts = mutableStateListOf<UserScript>()
     internal val toppingCatalogResult: ToppingCatalogRefreshResult?
-        get() = toppingCatalog.result
+        get() = extensionCoordinator.toppingCatalogResult
     internal val isToppingCatalogLoading: Boolean
-        get() = toppingCatalog.isLoading
+        get() = extensionCoordinator.isToppingCatalogLoading
     internal val busyToppingIds: List<String>
-        get() = toppingCatalog.busyIds
+        get() = extensionCoordinator.busyToppingIds
     val contentActions = WebContentActionState()
-    internal val firefoxExtensionActions = mutableStateListOf<GeckoExtensionActionState>()
+    internal val firefoxExtensionActions: SnapshotStateList<GeckoExtensionActionState>
+        get() = extensionCoordinator.firefoxExtensionActions
     internal val selectedFirefoxExtensionOptionsTitle: String?
-        get() = firefoxExtensionOptionsTabs[selectedTabId]
-            ?.takeIf { chrome -> chrome.owns(selectedTab.url) }
-            ?.title
-    internal var firefoxExtensionPopupView by mutableStateOf<View?>(null)
-        private set
-    internal var firefoxExtensionPopupIdentity: GeckoExtensionPopupIdentity? = null
+        get() = extensionCoordinator.selectedFirefoxExtensionOptionsTitle
+    internal val firefoxExtensionPopupView: View?
+        get() = extensionCoordinator.firefoxExtensionPopupView
+    internal val firefoxExtensionPopupIdentity: GeckoExtensionPopupIdentity?
+        get() = extensionCoordinator.firefoxExtensionPopupIdentity
     val externalDownloadManagers: List<ExternalDownloadManagerApp>
-        get() = downloadRouter.managers
+        get() = downloadsCoordinator.externalDownloadManagers
     val activeProfileWallpaperBitmap: Bitmap?
         get() = profileWallpapers.newTab
     val activeProfileTabSwitcherWallpaperBitmap: Bitmap?
@@ -392,12 +397,7 @@ class BrowserController(
             if (selectedTabIdState == value) return
             if (findInPageState?.tabId != value) closeFindInPage()
             selectedTabIdState = value
-            geckoMediaPresentation
-                ?.takeIf { presentation ->
-                    presentation.tabId != value &&
-                        tabs.firstOrNull { it.id == presentation.tabId }?.isIncognito == true
-                }
-                ?.let { clearGeckoMediaPresentation() }
+            mediaCoordinator.clearPresentationIfPrivateTabDeselected(value)
         }
     var activeProfileId: String
         get() = activeProfileIdState
@@ -447,7 +447,7 @@ class BrowserController(
     var residentTabLimit by mutableIntStateOf(BrowserSessionResidencyRules.DEFAULT_LIMIT)
         private set
     private val memoryPressure = BrowserMemoryPressure(
-        context = activity,
+        context = activity.applicationContext,
         limit = { residentTabLimit },
         trim = ::trimResidentSessions,
         trimVisualCaches = ::trimVisualCachesOnMemoryPressure,
@@ -517,9 +517,6 @@ class BrowserController(
         private set
     val isInlineMediaPlayerEnabled: Boolean
         get() = InlineMediaPlayerModeRules.supportsInlinePresentation(inlineMediaPlayerMode)
-    private var inlineMediaPlayerOpenPending by mutableStateOf(false)
-    private var inlineMediaPlayerOpenGeneration = 0L
-    private var inlineMediaPlayerOpenSession: AndroidBrowserEngineSessionPort? = null
     var webRtcProtectionMode by mutableStateOf(WebRtcProtectionMode.Default)
         private set
     var privacySignalSettings by mutableStateOf(PrivacySignalSettings.Default)
@@ -549,8 +546,10 @@ class BrowserController(
         BrowserInputDiagnostics.isSessionEnabled,
     )
         private set
-    val pendingDownloadChoice: PendingDownloadChoice? get() = downloadRouter.choices.pending
-    val downloadSafety: DownloadSafetyGate get() = downloadRouter.safety
+    val pendingDownloadChoice: PendingDownloadChoice?
+        get() = downloadsCoordinator.pendingDownloadChoice
+    val downloadSafety: DownloadSafetyGate
+        get() = downloadsCoordinator.downloadSafety
     var isDefaultBrowser by mutableStateOf(false)
         private set
     var isOnline by mutableStateOf(true)
@@ -562,15 +561,15 @@ class BrowserController(
     var engineViewRevision by mutableIntStateOf(0)
         private set
     val permissionPrompt: PermissionPrompt?
-        get() = permissionAccess.prompt
-    var httpAuthPrompt by mutableStateOf<HttpAuthPrompt?>(null)
-        private set
-    var webPrompt by mutableStateOf<BrowserWebPrompt?>(null)
-        private set
-    internal var fullscreenVideoState by mutableStateOf<FullscreenVideoState?>(null)
-        private set
-    internal var castMediaCandidate by mutableStateOf<CastMediaCandidate?>(null)
-        private set
+        get() = downloadsCoordinator.permissionPrompt
+    val httpAuthPrompt: HttpAuthPrompt?
+        get() = downloadsCoordinator.httpAuthPrompt
+    val webPrompt: BrowserWebPrompt?
+        get() = downloadsCoordinator.webPrompt
+    internal val fullscreenVideoState: FullscreenVideoState?
+        get() = mediaCoordinator.fullscreenVideoState
+    internal val castMediaCandidate: CastMediaCandidate?
+        get() = mediaCoordinator.castMediaCandidate
     val isProfileIsolationSupported: Boolean
         get() = isProfileIsolationSupportedState
     private var isProfileIsolationSupportedState by mutableStateOf(true)
@@ -610,86 +609,39 @@ class BrowserController(
     internal val selectedReaderAvailable: Boolean get() = pageSignals.readerAvailable(selectedTabId)
 
     internal val canMinimizeFullscreenVideo: Boolean
-        get() = presentationIsPrivate() == false
+        get() = mediaCoordinator.canMinimizeFullscreenVideo
 
     internal val isInlineMediaPlayerPresented: Boolean
-        get() = geckoMediaStates[selectedTabId]?.isInlineVideoPresented == true
+        get() = mediaCoordinator.isInlineMediaPlayerPresented
 
     internal val isSelectedWebContentFullscreen: Boolean
-        get() = selectedTabId in browserEngineContentFullscreenTabIds
+        get() = mediaCoordinator.isSelectedWebContentFullscreen
 
     internal val isSelectedLandscapeWebContentVideo: Boolean
-        get() {
-            if (usesGeckoEngine || !isSelectedWebContentFullscreen) return false
-            val media = geckoMediaStates[selectedTabId] ?: return false
-            return media.isActive &&
-                media.isFullscreen &&
-                media.videoTrackCount > 0 &&
-                media.videoWidth > media.videoHeight
-        }
+        get() = mediaCoordinator.isSelectedLandscapeWebContentVideo
 
     internal val isPictureInPictureEligible: Boolean
-        get() = usesGeckoEngine && GeckoPictureInPictureRules.isEligible(
-            state = geckoMediaStates[selectedTabId],
-            isPrivate = selectedTab.isIncognito,
-            isSelectedTab = true,
-        )
-
-    private val canStartInlineMediaPlayer: Boolean
-        get() {
-            val presentation = geckoMediaPresentation
-            val compatibleFullscreenPresentation = presentation != null &&
-                presentation.tabId == selectedTabId &&
-                presentation.inlineVideoIdentity == null &&
-                selectedTabId in browserEngineContentFullscreenTabIds
-            return isInlineMediaPlayerSupported &&
-                !inlineMediaPlayerOpenPending &&
-                (presentation == null || compatibleFullscreenPresentation) &&
-                isActivityResumed &&
-                externalLinkPreviewState == null &&
-                !isActiveProfileLocked &&
-                !selectedTab.isIncognito &&
-                geckoMediaStates[selectedTabId]?.isInlineVideoPresented != true
-        }
+        get() = mediaCoordinator.isPictureInPictureEligible
 
     internal val canOpenInlineMediaPlayer: Boolean
-        get() = canStartInlineMediaPlayer &&
-            selectedTabId in inlineMediaPlayerReadyTabIds
+        get() = mediaCoordinator.canOpenInlineMediaPlayer
 
     internal val pictureInPictureAspectRatio: FullscreenVideoAspectRatio
-        get() {
-            val mediaTabId = pictureInPictureOwnerTabId ?: selectedTabId
-            val state = geckoMediaStates[mediaTabId]
-            val usesFullscreenMetadata = GeckoPictureInPictureRules.isFullscreenVideo(state)
-            return FullscreenVideoRules.pictureInPictureAspectRatio(
-                videoWidth = if (usesFullscreenMetadata) {
-                    state?.videoWidth ?: 0
-                } else {
-                    state?.inlineVideoWidth ?: 0
-                },
-                videoHeight = if (usesFullscreenMetadata) {
-                    state?.videoHeight ?: 0
-                } else {
-                    state?.inlineVideoHeight ?: 0
-                },
-            )
-        }
+        get() = mediaCoordinator.pictureInPictureAspectRatio
 
     internal val systemMediaState: BrowserMediaState?
-        get() = geckoSystemMediaState()?.takeUnless { media ->
-            tabs.firstOrNull { tab -> tab.id == media.tabId }
-                ?.profileId
-                ?.let(lockedProfileIds::contains) == true
-        }
+        get() = mediaCoordinator.systemMediaState
 
     /** The page that owns the system media controls now, as Media3 publishes it. */
     internal fun media3Publication(
         traceSource: String = "BrowserController.media3Publication",
-    ): GeckoMediaPlaybackPublication? = media3Ownership.publication(traceSource)
+    ): GeckoMediaPlaybackPublication? = mediaCoordinator.media3Publication(traceSource)
 
-    internal fun consumeMedia3PictureInPictureRestore(): Boolean = media3Ownership.consumePictureInPictureRestore()
+    internal fun consumeMedia3PictureInPictureRestore(): Boolean =
+        mediaCoordinator.consumeMedia3PictureInPictureRestore()
 
-    internal fun consumeMedia3NavigationReplace(): Boolean = media3Ownership.consumeNavigationReplace()
+    internal fun consumeMedia3NavigationReplace(): Boolean =
+        mediaCoordinator.consumeMedia3NavigationReplace()
 
     internal val mayStartMedia3Service: Boolean
         get() = isActivityResumed && !destroyed
@@ -698,39 +650,7 @@ class BrowserController(
     internal fun executeMedia3Command(
         owner: GeckoMediaPlaybackOwner,
         command: GeckoMediaPlaybackCommand,
-    ) {
-        if (!media3Ownership.acceptsCommand(owner)) return
-        val state = geckoMediaStates[owner.tabId]?.takeIf(GeckoMediaSessionState::isActive) ?: return
-        val session = browserEngineSessions[owner.tabId] ?: return
-        when (command) {
-            GeckoMediaPlaybackCommand.Play -> {
-                if (pictureInPictureOwnerTabId == owner.tabId && isInPictureInPicture) {
-                    pictureInPicturePlaybackExpected = true
-                    resumePictureInPicturePlayback()
-                } else {
-                    session.executeMediaCommand(GeckoMediaCommand.Play)
-                }
-            }
-
-            GeckoMediaPlaybackCommand.Pause -> {
-                pictureInPicturePlaybackExpected = false
-                pictureInPicturePlaybackRetryGeneration++
-                session.setPictureInPicturePlaybackExpected(false)
-                session.executeMediaCommand(GeckoMediaCommand.Pause)
-            }
-
-            GeckoMediaPlaybackCommand.Stop -> {
-                pictureInPicturePlaybackExpected = false
-                pictureInPicturePlaybackRetryGeneration++
-                session.setPictureInPicturePlaybackExpected(false)
-                session.executeMediaCommand(GeckoMediaCommand.Stop)
-            }
-
-            is GeckoMediaPlaybackCommand.Seek -> state.durationMillis?.let { duration ->
-                session.seekMedia(command.positionMillis.coerceIn(0L, duration))
-            }
-        }
-    }
+    ) = mediaCoordinator.executeMedia3Command(owner, command)
 
     @VisibleForTesting
     internal fun reportSelectedGeckoMediaStateForTesting(state: GeckoMediaSessionState) {
@@ -757,14 +677,8 @@ class BrowserController(
     }
 
     @VisibleForTesting
-    internal fun geckoFullscreenDebugStateForTesting(tabId: String): String {
-        val media = geckoMediaStates[tabId]
-        return "mediaActive=${media?.isActive}, mediaPlaying=${media?.isPlaying}, " +
-            "mediaFullscreen=${media?.isFullscreen}, videoTracks=${media?.videoTrackCount}, " +
-            "videoSize=${media?.videoWidth}x${media?.videoHeight}, " +
-            "contentFullscreen=${tabId in browserEngineContentFullscreenTabIds}, " +
-            "presentation=${geckoMediaPresentation?.tabId}, selected=$selectedTabId"
-    }
+    internal fun geckoFullscreenDebugStateForTesting(tabId: String): String =
+        mediaCoordinator.fullscreenDebugStateForTesting(tabId)
 
     @VisibleForTesting
     fun selectedGeckoViewForTesting(): View? = geckoViewBindings.values
@@ -793,41 +707,20 @@ class BrowserController(
     }
 
     @VisibleForTesting
-    fun hasPendingFileChooserForTesting(): Boolean = pendingFileChooser != null
+    fun hasPendingFileChooserForTesting(): Boolean =
+        downloadsCoordinator.hasPendingFileChooserForTesting()
 
     @VisibleForTesting
-    fun detectFederatedLoginForTesting(requestUrl: String) {
-        val context = protectionRequestContexts[selectedTabId] ?: return
-        federatedLoginOffers.onSubresourceRequest(
-            selectedTabId,
-            requestUrl,
-            context.pageHost,
-            context.profileId,
-            context.navigationGeneration,
-        )
-    }
+    fun detectFederatedLoginForTesting(requestUrl: String) =
+        privacyCoordinator.detectFederatedLoginForTesting(requestUrl)
 
     @VisibleForTesting
-    fun detectCaptchaForTesting(requestUrl: String) {
-        val context = protectionRequestContexts[selectedTabId] ?: return
-        captchaOffers.onSubresourceRequest(
-            selectedTabId,
-            requestUrl,
-            context.pageHost,
-            context.profileId,
-            context.navigationGeneration,
-        )
-    }
+    fun detectCaptchaForTesting(requestUrl: String) =
+        privacyCoordinator.detectCaptchaForTesting(requestUrl)
 
     @VisibleForTesting
-    fun acceptsThirdPartyCookiesForTesting(tabId: String = selectedTabId): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        return PrivacyPolicyRules.acceptsThirdPartyCookies(
-            blockThirdPartyCookies = workerSettings.blockThirdPartyCookies,
-            sitePaused = isSiteProtectionPaused(tabId, tab.url),
-        ) || isFederatedLoginCompatibilityEnabled(tab, tab.url) ||
-            isCaptchaCompatibilityEnabled(tab, tab.url)
-    }
+    fun acceptsThirdPartyCookiesForTesting(tabId: String = selectedTabId): Boolean =
+        privacyCoordinator.acceptsThirdPartyCookiesForTesting(tabId)
 
     @VisibleForTesting
     val pendingPopupCountForTesting: Int
@@ -930,25 +823,6 @@ class BrowserController(
     private val crashedTabs = TabCrashState()
     private val pendingInitialBrowserEngineNavigations =
         mutableMapOf<String, PendingInitialBrowserEngineNavigation>()
-    private val browserEngineMediaSessionIds = GeckoMediaSessionIdentityRegistry()
-    private val media3Ownership = Media3Ownership(
-        object : Media3Ownership.Host {
-            override val pictureInPictureTabId: String?
-                get() = pictureInPictureOwnerTabId
-                    ?.takeIf { isInPictureInPicture || pictureInPictureTransitionPending }
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val lockedProfileIds: Set<String> get() = this@BrowserController.lockedProfileIds
-            override val isAppDataTransferActive: Boolean get() = AppDataTransferLock.isActive(activity)
-            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { tab -> tab.id == tabId }
-            override fun ownerFor(tabId: String): GeckoMediaPlaybackOwner? = media3OwnerFor(tabId)
-            override fun activeMediaState(tabId: String): GeckoMediaSessionState? =
-                geckoMediaStates[tabId]?.takeIf(GeckoMediaSessionState::isActive)
-            override fun systemMediaState(tabId: String, state: GeckoMediaSessionState): BrowserMediaState? =
-                geckoMediaStateForSystem(tabId, state)
-            override fun notifyMediaStateChanged() = this@BrowserController.notifyMediaStateChanged()
-        },
-    )
-    private val transientEngineSessionStates = mutableMapOf<String, EngineSessionState>()
     private val geckoViewBindings = mutableMapOf<FrameLayout, GeckoViewBinding>()
     private val geckoViewMutationHosts = mutableSetOf<FrameLayout>()
     private val geckoViewSessionsBeingReleased = mutableSetOf<AndroidBrowserEngineSessionPort>()
@@ -961,56 +835,12 @@ class BrowserController(
         factory
     }
     private val browserEngineSessionFactory: AndroidBrowserEngineFactory by browserEngineSessionFactoryLazy
-    private var residentSessionTrimScheduled = false
-    private var fullscreenVideoSourceRevision = 0
-    private var geckoMediaPresentation: GeckoMediaPresentation? = null
-    private var fullscreenVideoInsideSafeDrawingHost = false
-    private var pictureInPictureTransitionPending = false
-    private var pictureInPictureTransitionGeneration = 0
-    private var pictureInPicturePlaybackRetryGeneration = 0
-    private var pictureInPictureOwnerTabId: String? = null
-    private var pictureInPictureCompositorSession: AndroidBrowserEngineSessionPort? = null
-    private var pictureInPicturePlaybackExpected = false
-    private var isInPictureInPicture = false
-    private var inlineVideoGestureHapticOwner: InlineVideoGestureHapticOwner? = null
-    private val mediaLayout = MediaLayoutRestorer(
-        object : MediaLayoutRestorer.Frames<View> {
-            override fun requestApplyInsets(view: View) = ViewCompat.requestApplyInsets(view)
-            override fun requestLayout(view: View) {
-                ViewCompat.requestApplyInsets(view)
-                view.requestLayout()
-                view.invalidate()
-                (view.parent as? View)?.requestLayout()
-            }
-            override fun postOnAnimation(view: View, block: () -> Unit) = view.postOnAnimation(block)
-            override fun postOnWindowAnimation(block: () -> Unit) = activity.window.decorView.postOnAnimation(block)
-            override fun isInsetReady(view: View): Boolean {
-                val insets = ViewCompat.getRootWindowInsets(view) ?: lastWindowInsets ?: return false
-                return FullscreenVideoRules.isMediaLayoutRestorationInsetReady(
-                    isImeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()),
-                    isStatusBarVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()),
-                    statusBarTopInset = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top,
-                )
-            }
-            override fun postDelayed(task: Runnable, delayMillis: Long) {
-                mainHandler.postDelayed(task, delayMillis)
-            }
-            override fun removeCallbacks(task: Runnable) = mainHandler.removeCallbacks(task)
-        },
-    )
-    private val pendingMediaLayoutRestoration: PendingMediaLayoutRestoration<View>?
-        get() = mediaLayout.pending
     internal val isMediaLayoutRestorationPending: Boolean
-        get() = mediaLayout.isPending
-    private val geckoMediaStates = mutableMapOf<String, GeckoMediaSessionState>()
-    private val inlineMediaPlayerReadyTabIds = mutableStateMapOf<String, Unit>()
-    private val browserEngineContentFullscreenTabIds = mutableStateMapOf<String, Unit>()
+        get() = mediaCoordinator.isMediaLayoutRestorationPending
     private val geckoLinkPeekBindings = mutableMapOf<View, GeckoLinkPeekBinding>()
     private var nextGeckoLinkPeekId = 0L
     private var externalLinkPreviewRuntime: ExternalLinkPreviewRuntime? = null
     private var nextExternalLinkPreviewSessionId = 0L
-    private var privacySignalRevision = PRIVACY_SIGNAL_REVISIONS.incrementAndGet()
-    private var animationPolicyRevision = ANIMATION_POLICY_REVISIONS.incrementAndGet()
     private val navigationGenerations = mutableMapOf<String, Int>()
     private val autoDeAmp = AutoDeAmpTracker()
     private val pendingBrowserEngineLoadRequests = mutableMapOf<String, Long>()
@@ -1018,8 +848,6 @@ class BrowserController(
     private val automaticNativeTopSafeAreaTabIds = mutableSetOf<String>()
     private val webContentTopBarStates = mutableStateMapOf<String, WebContentTopBarState>()
     private val pageSignals = WebContentPageSignals()
-    private val firefoxExtensionOptionsTabs =
-        mutableMapOf<String, FirefoxExtensionOptionsTabChrome>()
     private val externalNavigationGrants = mutableMapOf<String, ExternalNavigationGrant>()
     private val pendingInitialExternalNavigationGrants =
         mutableMapOf<String, ExternalNavigationGrant>()
@@ -1030,7 +858,6 @@ class BrowserController(
     private val navigationSourceTabs = mutableMapOf<String, BrowserTab>()
     private val externalAppNavigationRecoveries =
         mutableMapOf<String, ExternalAppNavigationRecovery>()
-    private var userScriptMutationPending = false
     private val pendingConsentCssUrls = mutableMapOf<String, String?>()
     private val pendingPopupNavigations = mutableMapOf<String, PendingPopupNavigation>()
     private val geckoPopupFilter by lazy { dev.sk2andy.materialbrowser.blocking.PopupListFilter.fromAssets(activity.assets) }
@@ -1039,54 +866,12 @@ class BrowserController(
     private var blockedPopupSequence = 0L
     internal var blockedPopupOffer by mutableStateOf<BlockedPopupOffer?>(null)
         private set
-    private val popupPromptOffers = PopupPromptOffers(::popupPromptContext, geckoPopupFilter::decidePopup)
-    internal val popupPromptOffer: PopupPromptOffer? get() = popupPromptOffers.offer
-    private val federatedLoginOffers = FederatedLoginOffers(
-        object : FederatedLoginOffers.Host {
-            override val isDestroyed: Boolean get() = destroyed
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val blocksThirdPartyCookies: Boolean get() = workerSettings.blockThirdPartyCookies
-            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { it.id == tabId }
-            override fun pageUrl(tabId: String): String? = pageUrls[tabId]
-            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
-            override fun isAllowed(tab: BrowserTab, pageUrl: String?): Boolean =
-                isFederatedLoginCompatibilityEnabled(tab, pageUrl)
-            override fun postToMainThread(task: () -> Unit) {
-                mainHandler.post(task)
-            }
-            override fun allow(tabId: String, persistently: Boolean) {
-                updateSitePrivacyOverrides(tabId = tabId, persistently = persistently) { current, _ ->
-                    current.copy(thirdPartyLoginAllowed = true)
-                }
-            }
-        },
-    )
+    internal val popupPromptOffer: PopupPromptOffer?
+        get() = privacyCoordinator.popupPromptOffer
     internal val federatedLoginOffer: FederatedLoginOffer?
-        get() = federatedLoginOffers.offer
-    private val captchaOffers = CaptchaCompatibilityOffers(
-        object : CaptchaCompatibilityOffers.Host {
-            override val isDestroyed: Boolean get() = destroyed
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val blocksThirdPartyCookies: Boolean get() = workerSettings.blockThirdPartyCookies
-            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { it.id == tabId }
-            override fun pageUrl(tabId: String): String? = pageUrls[tabId]
-            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
-            override fun isRelaxed(tab: BrowserTab, pageUrl: String): Boolean =
-                isSiteProtectionPaused(tab.id, pageUrl) ||
-                    isFederatedLoginCompatibilityEnabled(tab, pageUrl) ||
-                    isCaptchaCompatibilityEnabled(tab, pageUrl)
-            override fun postToMainThread(task: () -> Unit) {
-                mainHandler.post(task)
-            }
-            override fun allow(tabId: String, persistently: Boolean) {
-                updateSitePrivacyOverrides(tabId = tabId, persistently = persistently) { current, _ ->
-                    current.copy(captchaCompatibilityAllowed = true)
-                }
-            }
-        },
-    )
+        get() = privacyCoordinator.federatedLoginOffer
     internal val captchaCompatibilityOffer: CaptchaCompatibilityOffer?
-        get() = captchaOffers.offer
+        get() = privacyCoordinator.captchaCompatibilityOffer
     private val pageTranslation = PageTranslationRecovery(
         object : PageTranslationRecovery.Host<AndroidBrowserEngineSessionPort> {
             override val isDestroyed: Boolean get() = destroyed
@@ -1117,86 +902,24 @@ class BrowserController(
     )
     private var hasResumedOnce = false
     private var deferredStaleTabPrunePending = false
-    private val residentSessionAccess = BrowserSessionIdleUnload(
-        postDelayed = { tick, delayMillis -> mainHandler.postDelayed(tick, delayMillis) },
-        removeCallbacks = mainHandler::removeCallbacks,
-        check = ::scheduleResidentSessionTrim,
-    )
     private val findInPage = FindInPageController(
         host = ::isFindInPageSessionCurrent,
         postDelayed = { runnable, delayMillis -> mainHandler.postDelayed(runnable, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
     )
-    private val fileChooserValidationExecutor = Executors.newSingleThreadExecutor()
-    private val externalAppLookupExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "external-app-lookup")
-    }
+    private val fileChooserValidationExecutor = BrowserDispatchers.scopedExecutor(controllerScope)
+    private val externalAppLookupExecutor = BrowserDispatchers.scopedExecutor(controllerScope)
     private var automaticExternalAppRequestId = 0L
-    private val geckoFileUploadStager = GeckoFileUploadStager(activity.applicationContext)
-    private val fileCaptures = FileCaptureStore(activity)
-    private val profileWallpaperExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "profile-wallpaper")
-    }
-    private val historyMutationExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "browser-history-mutation")
-    }
-    private val favoriteMutationExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "browser-favorite-mutation")
-    }
-    private val pendingBlockedCounts = ConcurrentHashMap<String, AtomicInteger>()
-    private val pendingPrivacyTabs = ConcurrentHashMap.newKeySet<String>()
-    private val reportedAllowedDecisions = ConcurrentHashMap<String, MutableSet<String>>()
-    private val blockerFlushScheduled = AtomicBoolean(false)
-    private val privacyXRayRepository = PrivacyXRayRepository()
-    private val privacyEventLock = Any()
-    internal val temporarySiteExceptions = ConcurrentHashMap<String, Set<String>>()
-    private val temporarySitePrivacyOverrides = TemporarySitePrivacyOverrides(::pushFingerprintingExceptions)
-    private val permissionStore = PermissionRadarStore(activity)
-    private val permissionRepository = PermissionRadarRepository(permissionStore)
-    private val permissionAccess = SitePermissionAccess(
-        repository = permissionRepository,
-        host = object : SitePermissionAccess.Host {
-            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val isActivityResumed: Boolean get() = this@BrowserController.isActivityResumed
-            override val isActivityStarted: Boolean get() = this@BrowserController.isActivityStarted
-            override val isDestroyed: Boolean get() = destroyed
-            override fun pageUrl(tabId: String): String? = pageUrls[tabId]
-            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
-            override fun hasEngineSession(tabId: String): Boolean = browserEngineSessions[tabId] != null
-            override fun setNotificationPermission(
-                tabId: String,
-                origin: String,
-                decision: SitePermissionDecision,
-                onComplete: (() -> Unit)?,
-            ): Boolean {
-                val session = browserEngineSessions[tabId] ?: return false
-                session.setNotificationPermission(origin, decision, onComplete)
-                return true
-            }
-            override fun reload(tabId: String) {
-                browserEngineSessions[tabId]?.execute(BrowserEngineCommands.reload())
-            }
-            override fun hasRuntimePermission(permission: String): Boolean =
-                this@BrowserController.hasRuntimePermission(permission)
-            override fun requestRuntimePermissions(permissions: Set<String>) = this@BrowserController.requestRuntimePermissions(permissions)
-            override fun clearExternalNavigationAuthorization(tabId: String) =
-                this@BrowserController.clearExternalNavigationAuthorization(tabId)
-            override fun scheduleResidentSessionTrim() = this@BrowserController.scheduleResidentSessionTrim()
-        },
-    )
-    private var pendingGeckoAndroidPermissionRequest: PendingGeckoAndroidPermissionRequest? = null
-    private var pendingFileChooser: PendingFileChooser? = null
-    private var pendingHttpAuthChallenge: PendingHttpAuthChallenge? = null
-    private var httpAuthPromptSequence = 0L
-    private var pendingWebPrompt: PendingWebPrompt? = null
-    private var webPromptSequence = 0L
-    private val protectionRequestContexts = ConcurrentHashMap<String, ProtectionRequestContext>()
+    private val profileWallpaperExecutor = BrowserDispatchers.scopedExecutor(controllerScope)
+    private val historyMutationExecutor = BrowserDispatchers.scopedExecutor(controllerScope)
+    private val favoriteMutationExecutor = BrowserDispatchers.scopedExecutor(controllerScope)
     private var isActivityResumed = false
     private var isActivityStarted = false
     private var browsingDataClearPending = false
     @Volatile
     private var destroyed = false
+    internal val isDestroyed: Boolean
+        get() = destroyed
     private var previewContentBottomInWindowPx: Int? = null
     private var selectedBrowserBackdropBlurRegion: BrowserBackdropBlurRegion? = null
     private val pendingGeckoPreviewCaptures = mutableMapOf<String, PendingGeckoPreviewCapture>()
@@ -1218,13 +941,7 @@ class BrowserController(
     var workspaceDeletionFailures by mutableIntStateOf(0)
         private set
     private val pendingProfileIsolationChanges = mutableSetOf<String>()
-    internal val store = BrowserSessionStore.getInstance(activity)
-    val splitView = SplitViewController { tabId ->
-        // The tab left Split View: it is in the background again, unless it is the selected one.
-        if (tabId != selectedTabId) browserEngineSessions[tabId]?.setActive(false)
-    }
-    private var splitCompanionFrame = BrowserContentFrame.None
-    private var splitCompanionContainer: FrameLayout? = null
+    internal val store = BrowserSessionStore.getInstance(activity.applicationContext)
     val addressBar = AddressBarController(
         store = store,
         host = object : AddressBarController.Host {
@@ -1268,20 +985,27 @@ class BrowserController(
         removeCallbacks = mainHandler::removeCallbacks,
     )
     val essentials = androidEssentialsController(
-        context = activity,
+        context = activity.applicationContext,
         handler = mainHandler,
         localProfileIds = { localProfiles.map(BrowserProfile::id) },
         favoriteLibrary = { favoriteLibrary },
     )
-    val dangerousSites = DangerousSiteGuard(activity) {
+    val dangerousSites = DangerousSiteGuard(activity.applicationContext) {
         favorites.map(FavoriteEntry::url) +
             localProfiles.flatMap { profile -> essentials.entriesFor(profile.id).map { it.url } }
     }
-    val protectionReport = androidProtectionReportController(activity, mainHandler)
-    internal val hiddenDistractions = androidHiddenDistractionsController(activity, mainHandler, { browserEngineSessions[it]?.pageDistractions() }, ::refreshGeckoContentTopInsetPolicies)
-    internal val onDeviceTranslation = androidOnDeviceTranslationController(activity) { browserEngineSessionFactory.translationModels }
-    private val historyRepository = BrowsingHistoryRepository.get(activity)
-    private val recallRepository = RecallRepository.get(activity)
+    val protectionReport = androidProtectionReportController(activity.applicationContext, mainHandler)
+    internal val hiddenDistractions = androidHiddenDistractionsController(
+        activity.applicationContext,
+        mainHandler,
+        { browserEngineSessions[it]?.pageDistractions() },
+        ::refreshGeckoContentTopInsetPolicies,
+    )
+    internal val onDeviceTranslation = androidOnDeviceTranslationController(activity.applicationContext) {
+        browserEngineSessionFactory.translationModels
+    }
+    private val historyRepository = BrowsingHistoryRepository.get(activity.applicationContext)
+    private val recallRepository = RecallRepository.get(activity.applicationContext)
     private val recall = RecallAccess(
         saveEnabled = store::saveRecallEnabled,
         search = recallRepository::search,
@@ -1300,8 +1024,8 @@ class BrowserController(
             override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { tab -> tab.id == tabId }
         },
     )
-    private val snoozedTabStore = SnoozedTabStore(activity)
-    private val snoozeScheduler = SnoozeScheduler(activity)
+    private val snoozedTabStore = SnoozedTabStore(activity.applicationContext)
+    private val snoozeScheduler = SnoozeScheduler(activity.applicationContext)
     val inactiveTabArchive = InactiveTabArchive(store, snoozedTabStore, snoozedTabs) { tab ->
         !isSyncedProfile(tab.profileId) && !isSessionEphemeralTab(tab.id)
     }
@@ -1336,7 +1060,7 @@ class BrowserController(
     private val alwaysBlockPopupDomains =
         ProfileSiteDomains(store::loadAlwaysBlockPopupDomains, store::saveAlwaysBlockPopupDomains)
     private val siteDomainSettings = listOf(mutedDomains, desktopViewDomains, alwaysBlockPopupDomains)
-    private val previewRepository = TabPreviewRepository.get(activity)
+    private val previewRepository = TabPreviewRepository.get(activity.applicationContext)
     private val previewCache = TabPreviewCacheCoordinator.forBitmaps(
         images = previews,
         repository = previewRepository,
@@ -1347,7 +1071,7 @@ class BrowserController(
         isDestroyed = { destroyed },
         postToMainThread = { task -> mainHandler.post(task) },
     )
-    private val faviconRepository = FaviconRepository.get(activity)
+    private val faviconRepository = FaviconRepository.get(activity.applicationContext)
     private val tabFavicons = faviconRepository.let { repository ->
         TabFavicons(
             images = favicons,
@@ -1375,10 +1099,8 @@ class BrowserController(
             },
         )
     }
-    private val favoriteFaviconRepository = FavoriteFaviconRepository.get(activity)
+    private val favoriteFaviconRepository = FavoriteFaviconRepository.get(activity.applicationContext)
     private val favoriteFolderIconStore = FavoriteFolderIconStore(activity.applicationContext)
-    private val geckoSessionStateStore = GeckoSessionStateRepository.get(activity.applicationContext)
-    private val webViewStateRepository = TabWebViewStateRepository.get(activity)
     private val profileWallpaperStore = ProfileWallpaperStore(activity.applicationContext)
     private val profileWallpapers = ProfileWallpaperLoader(
         background = profileWallpaperExecutor,
@@ -1403,43 +1125,8 @@ class BrowserController(
             }
         },
     )
-    private val candyRuleRepository = CandyRuleRepository.get(activity)
-    private val userScriptRepository = UserScriptRepository.get(activity)
-    private val userScriptCommandsByTab = mutableStateMapOf<String, List<UserScriptMenuCommand>>()
-    private val toppingCatalog = ToppingCatalogRepository.get(activity).let { repository ->
-        ToppingCatalogInstaller(
-            fetchCatalog = repository::refresh,
-            downloadTopping = repository::download,
-            host = object : ToppingCatalogInstaller.Host {
-                override val isDestroyed: Boolean get() = destroyed
-                override val userScripts: List<UserScript> get() = this@BrowserController.userScripts
-                override fun setUserScriptEnabled(id: String, enabled: Boolean, onComplete: (Boolean) -> Unit) =
-                    this@BrowserController.setUserScriptEnabled(id, enabled, onComplete)
-                override fun resolveDependencies(
-                    script: UserScript,
-                    onComplete: (UserScriptDependencyResolution) -> Unit,
-                ) = userScriptRepository.resolveDependencies(script) { resolution ->
-                    mainHandler.post { onComplete(resolution) }
-                }
-                override fun commitUserScripts(scripts: List<UserScript>, onComplete: (Boolean) -> Unit) =
-                    this@BrowserController.commitUserScripts(scripts, onComplete = onComplete)
-            },
-        )
-    }
-    private val bundledSitePrivacyDefaults = BundledSitePrivacyDefaults.load(activity)
-    private val downloadManager = BrowserDownloadManager(activity)
-    private val externalDownloadManager = ExternalDownloadManager(activity)
-    private val downloadRouter = DownloadRouter(
-        host = object : DownloadRouter.Host {
-            override val settings: BrowserDownloadSettings get() = downloadSettings
-            override fun isIncognito(tabId: String): Boolean = tabs.any { it.id == tabId && it.isIncognito }
-            override fun isDangerousDownloadUrl(url: String): Boolean = dangerousSites.isDangerousDownload(url)
-            override fun requestNotificationPermission() = requestDownloadNotificationPermission()
-            override fun report(result: DownloadActionResult) = showDownloadResult(result)
-        },
-        enqueueBuiltIn = downloadManager::enqueue, launchExternal = externalDownloadManager::launch,
-        discover = { externalDownloadDiscoveryForTesting?.invoke(it) ?: externalDownloadManager.discover(it) },
-    )
+    private val candyRuleRepository = CandyRuleRepository.get(activity.applicationContext)
+    private val userScriptRepository = UserScriptRepository.get(activity.applicationContext)
 
     @VisibleForTesting
     internal var externalDownloadDiscoveryForTesting: ((BrowserDownloadRequest?) -> List<ExternalDownloadManagerApp>)? = null
@@ -1480,14 +1167,368 @@ class BrowserController(
     )
 
     @Volatile
-    internal var permanentSiteExceptions = store.loadPermanentSiteExceptions()
-    private var permanentSitePrivacyOverrides = store.loadSitePrivacyOverrides()
-        set(value) { field = value; pushFingerprintingExceptions() }
-    internal var siteExceptionRevision by mutableIntStateOf(0)
-    internal val siteProtection = BrowserSiteProtection(this)
-
-    @Volatile
     private var workerSettings = store.loadBlockerSettings()
+
+    private val mediaCoordinator = MediaPipCastCoordinator(
+        host = object : MediaPipCastCoordinator.Host {
+            override val selectedTabId: String get() = this@BrowserController.selectedTabId
+            override val selectedTab: BrowserTab get() = this@BrowserController.selectedTab
+            override val lockedProfileIds: Set<String> get() = this@BrowserController.lockedProfileIds
+            override val isActivityResumed: Boolean get() = this@BrowserController.isActivityResumed
+            override val isActivityStarted: Boolean get() = this@BrowserController.isActivityStarted
+            override val isDestroyed: Boolean get() = destroyed
+            override val isAppDataTransferActive: Boolean get() = AppDataTransferLock.isActive(activity.applicationContext)
+            override val hasExternalLinkPreview: Boolean get() = externalLinkPreviewState != null
+            override val isActiveProfileLocked: Boolean get() = this@BrowserController.isActiveProfileLocked
+            override val usesGeckoEngine: Boolean get() = this@BrowserController.usesGeckoEngine
+            override val isInlineMediaPlayerSupported: Boolean get() = this@BrowserController.isInlineMediaPlayerSupported
+            override val inlineMediaPlayerMode: InlineMediaPlayerMode get() = this@BrowserController.inlineMediaPlayerMode
+            override val isWindowInPictureInPictureMode: Boolean get() = activity.isInPictureInPictureMode
+            override val lastWindowInsets: WindowInsetsCompat? get() = this@BrowserController.lastWindowInsets
+            override val geckoViewBindings: MutableMap<FrameLayout, GeckoViewBinding> get() = this@BrowserController.geckoViewBindings
+
+            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { candidate -> candidate.id == tabId }
+            override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = browserEngineSessions[tabId]
+            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
+            override fun selectTab(tabId: String) = this@BrowserController.selectTab(tabId)
+            override fun requestProfileSelection(profileId: String, onComplete: (Boolean) -> Unit) {
+                this@BrowserController.requestProfileSelection(profileId, onComplete)
+            }
+            override fun releaseGeckoView(session: AndroidBrowserEngineSessionPort, view: View) =
+                this@BrowserController.releaseGeckoView(session, view)
+            override fun dispatchCurrentWindowInsets(view: View, tabId: String, isInsideSafeDrawingHost: Boolean) =
+                this@BrowserController.dispatchCurrentWindowInsets(view, tabId, isInsideSafeDrawingHost)
+            override fun applyWindowInsetsForTab(tabId: String, safeDrawingPresentationView: View?) {
+                lastWindowInsets?.let { insets ->
+                    geckoViewBindings.values
+                        .filter { binding -> binding.tabId == tabId }
+                        .forEach { binding ->
+                            applyGeckoWindowInsets(
+                                view = binding.view,
+                                tabId = binding.tabId,
+                                insets = insets,
+                                isInsideSafeDrawingHost = binding.view === safeDrawingPresentationView ||
+                                    isFullscreenVideoInsideSafeDrawingHost(binding.view),
+                            )
+                        }
+                }
+            }
+            override fun updatePrivacyPolicy(
+                tabId: String,
+                session: AndroidBrowserEngineSessionPort,
+                onReady: () -> Unit,
+            ) {
+                geckoPrivacyPolicyFor(tabId)?.let { policy ->
+                    session.updatePrivacyPolicy(policy, onReady = onReady)
+                } ?: onReady()
+            }
+            override fun onWebContentFullscreenChanged(fullscreen: Boolean) =
+                this@BrowserController.onWebContentFullscreenChanged(fullscreen)
+            override fun onMediaStateChanged() = this@BrowserController.onMediaStateChanged()
+            override fun onInlineVideoGestureHaptic(feedback: BrowserGestureHapticFeedback) =
+                this@BrowserController.onInlineVideoGestureHaptic(feedback)
+            override fun scheduleResidentSessionTrim() = this@BrowserController.scheduleResidentSessionTrim()
+            override fun postOnWindowAnimation(block: () -> Unit) {
+                activity.window.decorView.postOnAnimation(block)
+            }
+            override fun postDelayed(runnable: Runnable, delayMillis: Long) {
+                mainHandler.postDelayed(runnable, delayMillis)
+            }
+            override fun removeCallbacks(runnable: Runnable) = mainHandler.removeCallbacks(runnable)
+            override fun bumpEngineViewRevision() {
+                engineViewRevision++
+            }
+        },
+    )
+
+    private val extensionCoordinator = ExtensionHostCoordinator(
+        appContext = activity.applicationContext,
+        userScriptRepository = userScriptRepository,
+        toppingCatalogRepository = ToppingCatalogRepository.get(activity.applicationContext),
+        host = object : ExtensionHostCoordinator.Host {
+            override val isDestroyed: Boolean get() = destroyed
+            override val usesGeckoEngine: Boolean get() = this@BrowserController.usesGeckoEngine
+            override val selectedTabId: String get() = this@BrowserController.selectedTabId
+            override val selectedTab: BrowserTab get() = this@BrowserController.selectedTab
+            override val activeProfileId: String get() = this@BrowserController.activeProfileId
+            override val automaticTabSortingEnabled: Boolean get() = this@BrowserController.automaticTabSortingEnabled
+            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
+            override val userScripts: MutableList<UserScript> get() = this@BrowserController.userScripts
+            override val tabOrder: TabOrderController get() = this@BrowserController.tabOrder
+            override val isEngineFactoryInitialized: Boolean get() = browserEngineSessionFactoryLazy.isInitialized()
+            override val engineFactory: AndroidBrowserEngineFactory get() = browserEngineSessionFactory
+
+            override fun popupHostContext(): Context = activity
+            override fun hasEngineSession(tabId: String): Boolean = browserEngineSessions.containsKey(tabId)
+            override fun ensureEngineSession(tabId: String): AndroidBrowserEngineSessionPort = browserEngineSessionFor(tabId)
+            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { candidate -> candidate.id == tabId }
+            override fun createTab(isIncognito: Boolean, openerTabId: String?): String =
+                this@BrowserController.createTab(isIncognito = isIncognito, openerTabId = openerTabId)
+            override fun createUrlTab(url: String, isIncognito: Boolean, openerTabId: String?): String =
+                this@BrowserController.createTab(initialUrl = url, isIncognito = isIncognito, openerTabId = openerTabId)
+            override fun createBackgroundTab(
+                initialUrl: String,
+                openerTabId: String?,
+                isIncognito: Boolean,
+                transientPopup: Boolean,
+            ): String? = this@BrowserController.createBackgroundTab(
+                initialUrl = initialUrl,
+                openerTabId = openerTabId,
+                isIncognito = isIncognito,
+                transientPopup = transientPopup,
+            )
+            override fun removeTransientPopupMark(tabId: String) {
+                transientPopupTabIds.remove(tabId)
+            }
+            override fun selectTab(tabId: String) = this@BrowserController.selectTab(tabId)
+            override fun closeTab(tabId: String) {
+                this@BrowserController.closeTab(tabId)
+            }
+            override fun setExtensionTabMuted(tabId: String, muted: Boolean): Boolean =
+                this@BrowserController.setExtensionTabMuted(tabId, muted)
+            override fun updateEngineUserScripts(scripts: List<UserScript>) =
+                startupCoordinator.updateUserScripts(scripts)
+            override fun onUserScriptSupportChanged(supported: Boolean) {
+                isUserScriptSupportedState = supported
+            }
+            override fun postToMainThread(task: () -> Unit) {
+                mainHandler.post(task)
+            }
+        },
+    )
+
+    private val privacyCoordinator = PrivacyProtectionCoordinator(
+        bundledSitePrivacyDefaults = BundledSitePrivacyDefaults.load(activity.applicationContext),
+        decidePopup = { targetUrl, openerUrl -> geckoPopupFilter.decidePopup(targetUrl, openerUrl) },
+        preloadPopupFilter = { geckoPopupFilter.preload() },
+        initialPermanentSiteExceptions = store.loadPermanentSiteExceptions(),
+        initialPermanentSitePrivacyOverrides = store.loadSitePrivacyOverrides(),
+        host = object : PrivacyProtectionCoordinator.Host {
+            override val isDestroyed: Boolean get() = destroyed
+            override val usesGeckoEngine: Boolean get() = this@BrowserController.usesGeckoEngine
+            override val selectedTabId: String get() = this@BrowserController.selectedTabId
+            override val selectedTab: BrowserTab get() = this@BrowserController.selectedTab
+            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
+            override val filterRules: MutableList<CandyRule> get() = this@BrowserController.filterRules
+            override val privacySnapshots: MutableMap<String, PrivacyXRaySnapshot> get() = this@BrowserController.privacySnapshots
+            override val workerSettings: BlockerSettings get() = this@BrowserController.workerSettings
+            override val privacySignalSettings: PrivacySignalSettings get() = this@BrowserController.privacySignalSettings
+            override val appearanceSettings: AppearanceSettings get() = this@BrowserController.appearanceSettings
+            override val developerSettings: DeveloperSettings get() = this@BrowserController.developerSettings
+            override val isScrollBarEnabled: Boolean get() = this@BrowserController.isScrollBarEnabled
+            override val isInlineMediaPlayerSupported: Boolean get() = this@BrowserController.isInlineMediaPlayerSupported
+            override val inlineMediaPlayerMode: InlineMediaPlayerMode get() = this@BrowserController.inlineMediaPlayerMode
+            override val filterBook: FilterRuleBook get() = this@BrowserController.filterBook
+            override val protectionReport: ProtectionReportController get() = this@BrowserController.protectionReport
+            override val hiddenDistractions: HiddenDistractionsController get() = this@BrowserController.hiddenDistractions
+
+            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { candidate -> candidate.id == tabId }
+            override fun pageUrl(tabId: String): String? = pageUrls[tabId]
+            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
+            override fun isProfileProtected(profileId: String): Boolean = profileForId(profileId)?.protection != null
+            override fun isSessionEphemeralTab(tabId: String): Boolean = this@BrowserController.isSessionEphemeralTab(tabId)
+            override fun isAlwaysBlockPopupsEnabled(tab: BrowserTab, pageUrl: String?): Boolean =
+                this@BrowserController.isAlwaysBlockPopupsEnabled(tab, pageUrl)
+            override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = browserEngineSessions[tabId]
+            override fun ensureEngineSession(tabId: String): AndroidBrowserEngineSessionPort = browserEngineSessionFor(tabId)
+            override fun activeEngineSessions(): Map<String, AndroidBrowserEngineSessionPort> = browserEngineSessions
+            override fun contentTopInsetPx(tabId: String): Int = geckoContentTopInsetPx(tabId)
+            override fun applyWindowInsetsForTab(tabId: String) {
+                lastWindowInsets?.let { insets ->
+                    geckoViewBindings.values
+                        .filter { binding -> binding.tabId == tabId }
+                        .forEach { binding ->
+                            applyGeckoWindowInsets(binding.view, binding.tabId, insets)
+                        }
+                }
+            }
+            override fun updateTabBlockedCount(tabId: String, blockedCount: Int) =
+                updateTab(tabId) { it.copy(blockedCount = blockedCount) }
+            override fun currentTabBlockedCount(tabId: String): Int =
+                tabs.firstOrNull { candidate -> candidate.id == tabId }?.blockedCount ?: 0
+            override fun isEngineRendererCurrent(
+                tabId: String,
+                session: AndroidBrowserEngineSessionPort,
+                navigationGeneration: Int?,
+                requireSelected: Boolean,
+            ): Boolean = isGeckoRendererCurrent(tabId, session, navigationGeneration, requireSelected)
+            override fun supportsFingerprintingException(host: String): Boolean =
+                this@BrowserController.supportsFingerprintingException(host)
+            override fun updateFingerprintingExceptions(hosts: Set<String>) =
+                startupCoordinator.updateFingerprintingProtectionExceptions(hosts)
+            override fun updateBlockerState(settings: BlockerSettings) {
+                this@BrowserController.blockerSettings = settings
+                this@BrowserController.workerSettings = settings
+                store.saveBlockerSettings(settings)
+            }
+            override fun updatePrivacySignalState(settings: PrivacySignalSettings) {
+                this@BrowserController.privacySignalSettings = settings
+                store.savePrivacySignalSettings(settings)
+            }
+            override fun updateStartupBlockThirdPartyCookies(blocked: Boolean) =
+                startupCoordinator.updateBlockThirdPartyCookies(blocked)
+            override fun updateStartupGlobalPrivacyControl(enabled: Boolean) =
+                startupCoordinator.updateGlobalPrivacyControl(enabled)
+            override fun savePermanentSiteExceptions(exceptions: Map<String, Set<String>>) =
+                store.savePermanentSiteExceptions(exceptions)
+            override fun saveSitePrivacyOverrides(overrides: Map<String, Map<String, SitePrivacyOverrides>>) =
+                store.saveSitePrivacyOverrides(overrides)
+            override fun refreshAuxiliaryPoliciesForBlocker() =
+                this@BrowserController.refreshAuxiliaryPoliciesForBlocker()
+            override fun refreshAuxiliaryPoliciesForPrivacySignals(revision: Long, isCurrentRevision: () -> Boolean) =
+                this@BrowserController.refreshAuxiliaryPoliciesForPrivacySignals(isCurrentRevision)
+            override fun builtinFilterRuleLabel(): String = activity.getString(R.string.filter_rule_builtin)
+            override fun inlineMediaPlayerLabels(): InlineMediaPlayerLabels = InlineMediaPlayerLabels(
+                actionLabel = activity.getString(R.string.action_open_candy_player),
+                playLabel = activity.getString(R.string.action_candy_player_play),
+                pauseLabel = activity.getString(R.string.action_candy_player_pause),
+                seekLabel = activity.getString(R.string.action_candy_player_seek),
+                enterFullscreenLabel = activity.getString(R.string.cd_expand_fullscreen_video),
+                exitFullscreenLabel = activity.getString(R.string.cd_minimize_fullscreen_video),
+                closeLabel = activity.getString(R.string.cd_close_fullscreen_video),
+                showControlsLabel = activity.getString(R.string.action_candy_player_show_controls),
+                hideControlsLabel = activity.getString(R.string.action_candy_player_hide_controls),
+            )
+            override fun postToMainThread(task: () -> Unit) {
+                mainHandler.post(task)
+            }
+            override fun postDelayed(runnable: Runnable, delayMillis: Long) {
+                mainHandler.postDelayed(runnable, delayMillis)
+            }
+            override fun removeCallbacks(runnable: Runnable) = mainHandler.removeCallbacks(runnable)
+        },
+    )
+
+    private val downloadsCoordinator = DownloadsPermissionsCoordinator(
+        appContext = activity.applicationContext,
+        fileChooserValidationExecutor = fileChooserValidationExecutor,
+        host = object : DownloadsPermissionsCoordinator.Host {
+            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
+            override val selectedTabId: String get() = this@BrowserController.selectedTabId
+            override val isActivityResumed: Boolean get() = this@BrowserController.isActivityResumed
+            override val isActivityStarted: Boolean get() = this@BrowserController.isActivityStarted
+            override val isDestroyed: Boolean get() = destroyed
+            override val usesGeckoEngine: Boolean get() = this@BrowserController.usesGeckoEngine
+            override val downloadSettings: BrowserDownloadSettings get() = this@BrowserController.downloadSettings
+            override val externalDownloadDiscoveryForTesting: ((BrowserDownloadRequest?) -> List<ExternalDownloadManagerApp>)?
+                get() = this@BrowserController.externalDownloadDiscoveryForTesting
+
+            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { candidate -> candidate.id == tabId }
+            override fun pageUrl(tabId: String): String? = pageUrls[tabId]
+            override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
+            override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = browserEngineSessions[tabId]
+            override fun referrerFor(tabId: String): String? = this@BrowserController.referrerFor(tabId)
+            override fun isDangerousDownloadUrl(url: String): Boolean = dangerousSites.isDangerousDownload(url)
+            override fun isEngineRendererCurrent(
+                tabId: String,
+                session: AndroidBrowserEngineSessionPort,
+                navigationGeneration: Int?,
+                requireSelected: Boolean,
+            ): Boolean = isGeckoRendererCurrent(tabId, session, navigationGeneration, requireSelected)
+            override fun requestDownloadNotificationPermission() =
+                this@BrowserController.requestDownloadNotificationPermission()
+            override fun requestRuntimePermissions(permissions: Set<String>) =
+                this@BrowserController.requestRuntimePermissions(permissions)
+            override fun launchFileChooser(intent: Intent) = this@BrowserController.launchFileChooser(intent)
+            override fun hasRuntimePermission(permission: String): Boolean =
+                this@BrowserController.hasRuntimePermission(permission)
+            override fun isSafeFileChooserResult(
+                uri: Uri,
+                acceptTypes: Array<String>,
+                allowedCaptureUri: Uri?,
+            ): Boolean = this@BrowserController.isSafeFileChooserResult(uri, acceptTypes, allowedCaptureUri)
+            override fun launchWebShare(shareUri: String?, title: String?, message: String?): Boolean =
+                PageShareRequest.createWebShare(shareUri, title, message)
+                    ?.let(pageShare::launch) == PageShareResult.Launched
+            override fun clearExternalNavigationAuthorization(tabId: String) =
+                this@BrowserController.clearExternalNavigationAuthorization(tabId)
+            override fun scheduleResidentSessionTrim() = this@BrowserController.scheduleResidentSessionTrim()
+            override fun dismissPopupPromptsFor(tabId: String) =
+                privacyCoordinator.popupPromptOffers.dismissFor(tabId)
+            override fun onPopupPrompt(
+                tabId: String,
+                session: AndroidBrowserEngineSessionPort,
+                generation: Int?,
+                request: BrowserEngineWebPromptRequest,
+            ) = privacyCoordinator.popupPromptOffers.onPrompt(tabId, session, generation, request)
+            override fun showDownloadResult(result: DownloadActionResult) =
+                this@BrowserController.showDownloadResult(result)
+            override fun downloadStartFailedMessage(): String =
+                activity.getString(R.string.error_download_start_failed)
+            override fun postToMainThread(task: () -> Unit) {
+                mainHandler.post(task)
+            }
+        },
+    )
+
+    private val splitSessionCoordinator = SplitViewSessionCoordinator(
+        appContext = activity.applicationContext,
+        host = object : SplitViewSessionCoordinator.Host {
+            override val isDestroyed: Boolean get() = destroyed
+            override val usesGeckoEngine: Boolean get() = this@BrowserController.usesGeckoEngine
+            override val isActivityResumed: Boolean get() = this@BrowserController.isActivityResumed
+            override val browsingDataClearPending: Boolean get() = this@BrowserController.browsingDataClearPending
+            override val isActiveProfileLocked: Boolean get() = this@BrowserController.isActiveProfileLocked
+            override val selectedTabId: String get() = this@BrowserController.selectedTabId
+            override val activeTabs: List<BrowserTab> get() = this@BrowserController.activeTabs
+            override val residentTabLimit: Int get() = this@BrowserController.residentTabLimit
+            override val activeEngineSessionIds: Set<String> get() = browserEngineSessions.keys
+
+            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { candidate -> candidate.id == tabId }
+            override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = browserEngineSessions[tabId]
+            override fun isSyncedProfile(profileId: String): Boolean = this@BrowserController.isSyncedProfile(profileId)
+            override fun isSessionEphemeralTab(tabId: String): Boolean = this@BrowserController.isSessionEphemeralTab(tabId)
+            override fun isTabHiddenByPrivateLock(tab: BrowserTab?): Boolean = privateTabsLock.hides(tab)
+            override fun selectTab(tabId: String) = this@BrowserController.selectTab(tabId)
+            override fun touchTab(tabId: String, nowMillis: Long) = this@BrowserController.touchTab(tabId, nowMillis)
+            override fun detachBrowserEngineView(container: FrameLayout) =
+                this@BrowserController.detachBrowserEngineView(container)
+            override fun attachSplitCompanionGeckoView(
+                container: FrameLayout,
+                onContentPresented: (String) -> Unit,
+            ): View? = attachSelectedGeckoView(
+                container = container,
+                onContentPresented = onContentPresented,
+                backdropCaptureEnabled = false,
+                companion = true,
+            )
+            override fun dispatchWindowInsets() {
+                lastWindowInsets?.let(::dispatchWindowInsetsToAttachedEngineViews)
+            }
+            override fun closeEngineSession(tabId: String) = closeBrowserEngineSession(tabId)
+            override fun ensureEngineSession(tabId: String): AndroidBrowserEngineSessionPort = browserEngineSessionFor(tabId)
+            override fun markTabStoppedLoading(tabId: String) = updateTab(tabId) { it.copy(isLoading = false) }
+            override fun bumpEngineViewRevision() {
+                engineViewRevision++
+            }
+            override fun extraProtectedResidentTabIds(): Set<String> =
+                this@BrowserController.extraProtectedResidentTabIds()
+            override fun postToMainThread(task: () -> Unit) {
+                mainHandler.post(task)
+            }
+            override fun postDelayed(task: Runnable, delayMillis: Long) {
+                mainHandler.postDelayed(task, delayMillis)
+            }
+            override fun removeCallbacks(task: Runnable) = mainHandler.removeCallbacks(task)
+        },
+        nowElapsedRealtime = SystemClock::elapsedRealtime,
+    )
+
+    val splitView: SplitViewController
+        get() = splitSessionCoordinator.splitView
+    internal val temporarySiteExceptions
+        get() = privacyCoordinator.temporarySiteExceptions
+    internal var permanentSiteExceptions: Map<String, Set<String>>
+        get() = privacyCoordinator.permanentSiteExceptions
+        set(value) {
+            privacyCoordinator.permanentSiteExceptions = value
+        }
+    internal var siteExceptionRevision: Int
+        get() = privacyCoordinator.siteExceptionRevision
+        set(value) {
+            privacyCoordinator.siteExceptionRevision = value
+        }
+    internal val siteProtection = BrowserSiteProtection(this)
 
     val selectedTab: BrowserTab
         get() = tabs.firstOrNull { it.id == selectedTabId }
@@ -1495,12 +1536,10 @@ class BrowserController(
             ?: tabs.first()
 
     internal val selectedUserScriptMenuCommands: List<UserScriptMenuCommand>
-        get() = userScriptCommandsByTab[selectedTabId].orEmpty()
+        get() = extensionCoordinator.selectedUserScriptMenuCommands
 
-    internal fun invokeUserScriptMenuCommand(command: UserScriptMenuCommand) {
-        if (command.tabId != selectedTabId) return
-        browserEngineSessionFactory.invokeToppingMenuCommand(command)
-    }
+    internal fun invokeUserScriptMenuCommand(command: UserScriptMenuCommand) =
+        extensionCoordinator.invokeUserScriptMenuCommand(command)
 
     val activeTabs: List<BrowserTab>
         get() = tabs.filter { tab ->
@@ -1586,152 +1625,46 @@ class BrowserController(
     fun permissionRadarSnapshot(
         tabId: String = selectedTabId,
         requestedOrigin: String? = null,
-    ): PermissionRadarSnapshot = permissionAccess.radarSnapshot(tabId, requestedOrigin)
+    ): PermissionRadarSnapshot = downloadsCoordinator.permissionRadarSnapshot(tabId, requestedOrigin)
 
-    fun hasPermissionActivity(tabId: String = selectedTabId): Boolean = permissionAccess.hasActivity(tabId)
+    fun hasPermissionActivity(tabId: String = selectedTabId): Boolean =
+        downloadsCoordinator.hasPermissionActivity(tabId)
 
     fun setSitePermissionDecision(
         tabId: String,
         origin: String,
         permission: SitePermission,
         decision: SitePermissionDecision,
-    ): Boolean = permissionAccess.setDecision(tabId, origin, permission, decision)
+    ): Boolean = downloadsCoordinator.setSitePermissionDecision(tabId, origin, permission, decision)
 
-    fun resetSitePermissions(tabId: String, origin: String): Boolean = permissionAccess.resetSite(tabId, origin)
+    fun resetSitePermissions(tabId: String, origin: String): Boolean =
+        downloadsCoordinator.resetSitePermissions(tabId, origin)
 
     fun respondToPermissionPrompt(promptId: Long, choice: PermissionPromptChoice) =
-        permissionAccess.respondToPrompt(promptId, choice)
+        downloadsCoordinator.respondToPermissionPrompt(promptId, choice)
 
-    fun onPermissionPromptShown(promptId: Long) = permissionAccess.onPromptShown(promptId)
+    fun onPermissionPromptShown(promptId: Long) =
+        downloadsCoordinator.onPermissionPromptShown(promptId)
 
-    fun respondToHttpAuthPrompt(promptId: Long, username: String, password: String) {
-        val pending = pendingHttpAuthChallenge?.takeIf { it.promptId == promptId } ?: return
-        if (!isHttpAuthChallengeCurrent(pending)) {
-            cancelPendingHttpAuthChallenge()
-            return
-        }
-        pendingHttpAuthChallenge = null
-        httpAuthPrompt = null
-        runCatching { pending.confirm(username, password) }
-            .onFailure { runCatching(pending.dismiss) }
-        scheduleResidentSessionTrim()
-    }
+    fun respondToHttpAuthPrompt(promptId: Long, username: String, password: String) =
+        downloadsCoordinator.respondToHttpAuthPrompt(promptId, username, password)
 
-    fun cancelHttpAuthPrompt(promptId: Long) {
-        if (pendingHttpAuthChallenge?.promptId != promptId) return
-        cancelPendingHttpAuthChallenge()
-    }
+    fun cancelHttpAuthPrompt(promptId: Long) =
+        downloadsCoordinator.cancelHttpAuthPrompt(promptId)
 
-    fun confirmWebPrompt(promptId: Long, value: String? = null) {
-        val pending = pendingWebPrompt?.takeIf { it.promptId == promptId } ?: return
-        if (!isWebPromptCurrent(pending)) {
-            cancelPendingWebPrompt()
-            return
-        }
-        val prompt = webPrompt
-        pendingWebPrompt = null
-        webPrompt = null
-        val shareLaunched = if (prompt?.kind == BrowserWebPromptKind.Share) {
-            PageShareRequest.createWebShare(prompt.shareUri, prompt.title, prompt.message)
-                ?.let(PageShareLauncher(activity)::launch) == PageShareResult.Launched
-        } else true
-        val responseValue = if (prompt?.kind == BrowserWebPromptKind.Share) null else value?.take(BrowserWebPromptRules.MAX_INPUT_LENGTH)
-        runCatching { if (shareLaunched) pending.response.confirm(responseValue) else pending.response.dismiss() }
-            .onFailure { runCatching(pending.response::dismiss) }
-    }
+    fun confirmWebPrompt(promptId: Long, value: String? = null) =
+        downloadsCoordinator.confirmWebPrompt(promptId, value)
 
-    fun cancelWebPrompt(promptId: Long) {
-        if (pendingWebPrompt?.promptId != promptId) return
-        cancelPendingWebPrompt()
-    }
+    fun cancelWebPrompt(promptId: Long) = downloadsCoordinator.cancelWebPrompt(promptId)
 
-    fun onRuntimePermissionResult(results: Map<String, Boolean>) {
-        pendingGeckoAndroidPermissionRequest?.let { pending ->
-            pendingGeckoAndroidPermissionRequest = null
-            val isCurrent = isGeckoRendererCurrent(
-                tabId = pending.tabId,
-                session = pending.session,
-                navigationGeneration = pending.navigationGeneration,
-                requireSelected = true,
-            )
-            pending.request.response.complete(
-                isCurrent && pending.request.permissions.all { permission ->
-                    results[permission] == true || hasRuntimePermission(permission)
-                },
-            )
-            return
-        }
-        permissionAccess.onRuntimePermissionResult(results)
-    }
+    fun onRuntimePermissionResult(results: Map<String, Boolean>) =
+        downloadsCoordinator.onRuntimePermissionResult(results)
 
-    fun onFileChooserResult(resultCode: Int, data: Intent?) {
-        val pending = pendingFileChooser ?: return
-        if (!isFileChooserCurrent(pending.identity)) {
-            pendingFileChooser = null
-            fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
-            pending.delivery.complete(null)
-            scheduleResidentSessionTrim()
-            return
-        }
-        val parsed = if (resultCode == Activity.RESULT_OK) {
-            buildList {
-                pending.captureOutput?.let { output -> add(output.uri.toString()) }
-                data?.data?.let { add(it.toString()) }
-                data?.clipData?.let { clip ->
-                    repeat(clip.itemCount) { index -> add(clip.getItemAt(index).uri.toString()) }
-                }
-            }
-        } else {
-            emptyList()
-        }
-        val shouldStageForGecko = usesGeckoEngine
-        runCatching {
-            fileChooserValidationExecutor.executeIfRunning {
-                val safeUris = FileChooserRules.sanitizedUris(parsed, pending.allowMultiple)
-                    .map(Uri::parse)
-                    .filter { uri -> isSafeFileChooserResult(uri, pending.acceptTypes, pending.captureOutput?.uri) }
-                    .toTypedArray()
-                    .takeIf(Array<Uri>::isNotEmpty)
-                val stagedUpload = if (shouldStageForGecko && safeUris != null) {
-                    geckoFileUploadStager.stage(safeUris)
-                } else {
-                    null
-                }
-                val deliverUris = if (shouldStageForGecko) stagedUpload?.uris else safeUris
-                mainHandler.post {
-                    if (
-                        pendingFileChooser !== pending ||
-                        !isFileChooserCurrent(pending.identity)
-                    ) {
-                        if (pendingFileChooser === pending) pendingFileChooser = null
-                        stagedUpload?.delete()
-                        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
-                        pending.delivery.complete(null)
-                        scheduleResidentSessionTrim()
-                    } else {
-                        pendingFileChooser = null
-                        if (stagedUpload != null) {
-                            geckoFileUploadStager.retain(pending.identity.tabId, stagedUpload)
-                        }
-                        val privateTab = tabs.firstOrNull { it.id == pending.identity.tabId }
-                            ?.isIncognito != false
-                        val keepCapture = FileChooserRules.keepsCapture(deliverUris != null, stagedUpload != null, privateTab)
-                        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keepCapture)
-                        pending.delivery.complete(deliverUris)
-                        scheduleResidentSessionTrim()
-                    }
-                }
-            }
-        }.onFailure {
-            if (pendingFileChooser === pending) pendingFileChooser = null
-            fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
-            pending.delivery.complete(null)
-            scheduleResidentSessionTrim()
-        }
-    }
+    fun onFileChooserResult(resultCode: Int, data: Intent?) =
+        downloadsCoordinator.onFileChooserResult(resultCode, data)
 
     fun privacySnapshot(tabId: String): PrivacyXRaySnapshot =
-        privacySnapshots[tabId] ?: PrivacyXRaySnapshot.Empty
+        privacyCoordinator.privacySnapshot(tabId)
 
     fun siteCertificate(tabId: String): SiteCertificate? = browserEngineSessions[tabId]?.siteCertificate()
 
@@ -1762,32 +1695,8 @@ class BrowserController(
         )
     }
 
-    fun siteProtectionState(tabId: String): SiteProtectionState {
-        siteExceptionRevision
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return SiteProtectionState()
-        val host = PrivacyRequestSanitizer.webHost(pageUrls[tabId] ?: tab.url)
-            ?: return SiteProtectionState(canPersist = SiteExceptionRules.mayPersist(tab.isIncognito))
-        val temporaryPaused = SiteExceptionRules.isPaused(
-            pageHost = host,
-            exceptions = temporarySiteExceptions[tabId].orEmpty(),
-        )
-        val persistentPaused = !tab.isIncognito && SiteExceptionRules.isPaused(
-            pageHost = host,
-            exceptions = permanentSiteExceptions[tab.profileId].orEmpty(),
-        )
-        return SiteProtectionState(
-            host = host,
-            isPaused = temporaryPaused || persistentPaused,
-            isPersistent = persistentPaused,
-            canPersist = SiteExceptionRules.mayPersist(tab.isIncognito),
-            cookieBannerRemovalDisabled = isCookieBannerRemovalDisabled(tab, host),
-            forceVerticalScrolling = isForcedVerticalScrolling(tab, host),
-            forcePageZooming = isPageZoomingForced(tab, host),
-            forceSafeArea = isSafeAreaForced(tab, host),
-            thirdPartyLoginAllowed = isFederatedLoginCompatibilityEnabled(tab, pageUrls[tabId]),
-            captchaCompatibilityAllowed = isCaptchaCompatibilityEnabled(tab, pageUrls[tabId]),
-        )
-    }
+    fun siteProtectionState(tabId: String): SiteProtectionState =
+        privacyCoordinator.siteProtectionState(tabId)
 
     fun addFilterRuleFromXRay(
         tabId: String,
@@ -1861,7 +1770,7 @@ class BrowserController(
 
     internal fun onFirstFrameRendered() {
         startupCoordinator.onFirstFrameRendered(::persist) { browserEngineSessionFactory }
-        SignedListOtaScheduler.scheduleIfNeeded(activity)
+        SignedListOtaScheduler.scheduleIfNeeded(activity.applicationContext)
     }
 
     private fun retainedSessionStateTabIds(): Set<String> =
@@ -1870,103 +1779,13 @@ class BrowserController(
             .mapTo(linkedSetOf(), BrowserTab::id)
 
     private fun attachEngineFactory(factory: AndroidBrowserEngineFactory) {
-        if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
-            factory.setExtensionChromeHost(
-                object : GeckoExtensionChromeHost {
-                    override fun currentSessionIdentity(): GeckoExtensionSessionIdentity? =
-                        factory.extensionSessionIdentity(selectedTabId)
-                            ?.takeIf { browserEngineSessions.containsKey(it.tabId) }
-
-                    override fun isCurrentSession(identity: GeckoExtensionSessionIdentity): Boolean =
-                        browserEngineSessions.containsKey(identity.tabId) &&
-                            factory.extensionSessionIdentity(identity.tabId) == identity
-
-                    override fun createTab(request: GeckoExtensionCreateTabRequest, session: BrowserEnginePreparedSession): String? {
-                        val existingTabIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
-                        val source = request.source
-                        val tabId = if (request.active) {
-                            this@BrowserController.createTab(isIncognito = source?.isPrivate == true, openerTabId = source?.tabId)
-                        } else {
-                            this@BrowserController.createBackgroundTab(BLANK_URL, openerTabId = source?.tabId, isIncognito = source?.isPrivate == true) ?: return null
-                        }
-                        if (tabId in existingTabIds) return null
-                        if (request.pinned) this@BrowserController.tabOrder.setPinned(tabId, true)
-                        if (!this@BrowserController.automaticTabSortingEnabled &&
-                            request.index?.let { index -> !this@BrowserController.tabOrder.positionCreatedTab(tabId, index) } == true
-                        ) {
-                            this@BrowserController.closeTab(tabId)
-                            return null
-                        }
-                        if (!factory.prepareSession(tabId, session)) {
-                            this@BrowserController.closeTab(tabId)
-                            return null
-                        }
-                        this@BrowserController.browserEngineSessionFor(tabId)
-                        return tabId
-                    }
-
-                    override fun updateTab(request: GeckoExtensionUpdateTabRequest): Boolean {
-                        if (!isCurrentSession(request.target)) return false
-                        request.pinned?.let { pinned -> this@BrowserController.tabOrder.setPinned(request.target.tabId, pinned) }
-                        request.muted?.let { muted ->
-                            if (!this@BrowserController.setExtensionTabMuted(request.target.tabId, muted)) return false
-                        }
-                        if (request.active == true) this@BrowserController.selectTab(request.target.tabId)
-                        return true
-                    }
-
-                    override fun closeTab(target: GeckoExtensionSessionIdentity): Boolean {
-                        if (!isCurrentSession(target)) return false
-                        val before = tabs.size
-                        this@BrowserController.closeTab(target.tabId)
-                        return tabs.size < before
-                    }
-
-                    override fun openPopup(popup: GeckoExtensionPopupIdentity, session: BrowserEnginePreparedSession, toggle: Boolean): Boolean {
-                        if (!isCurrentSession(popup.owner)) return false
-                        this@BrowserController.releaseFirefoxExtensionPopupView()
-                        val view = factory.createExtensionPopupView(activity, session) ?: return false
-                        firefoxExtensionPopupIdentity = popup
-                        firefoxExtensionPopupView = view
-                        return true
-                    }
-
-                    override fun closePopup(popup: GeckoExtensionPopupIdentity) {
-                        if (firefoxExtensionPopupIdentity == popup) this@BrowserController.releaseFirefoxExtensionPopupView()
-                    }
-
-                    override fun openOptionsPage(extensionId: String, title: String, owner: GeckoExtensionSessionIdentity, url: String, openInTab: Boolean): String? =
-                        openFirefoxExtensionOptionsPage(owner, title, url)
-
-                    override fun onActionsChanged(actions: List<GeckoExtensionActionState>) {
-                        firefoxExtensionActions.clear()
-                        firefoxExtensionActions.addAll(actions)
-                    }
-                },
-            )
-        }
-        factory.setToppingInteractionDelegate(
-            object : GeckoToppingInteractionDelegate {
-                override fun onMenuCommandsChanged(tabId: String, commands: List<UserScriptMenuCommand>) {
-                    if (commands.isEmpty()) userScriptCommandsByTab.remove(tabId) else userScriptCommandsByTab[tabId] = commands
-                }
-
-                override fun onOpenTab(request: UserScriptOpenTabRequest) = openUserScriptTab(request)
-            },
-        )
-        factory.setToppingHostStateListener { state -> isUserScriptSupportedState = state == GeckoToppingHostState.Ready }
+        extensionCoordinator.attachExtensionHost(factory)
         startupCoordinator.attachEngine(factory.asPolicyTarget())
     }
 
     init {
-        fileChooserValidationExecutor.executeIfRunning { geckoFileUploadStager.clearOrphans(); fileCaptures.clearOrphans() }
-        userScriptRepository.loadAsync { loaded ->
-            mainHandler.post {
-                if (destroyed || userScriptMutationPending || userScripts.isNotEmpty() || loaded.isEmpty()) return@post
-                userScripts += loaded
-                startupCoordinator.updateUserScripts(loaded)
-            }
-        }
+        downloadsCoordinator.clearOrphansAsync()
+        extensionCoordinator.loadInitialUserScripts()
         webRtcProtectionMode = store.loadWebRtcProtectionMode()
         privacySignalSettings = store.loadPrivacySignalSettings()
         isAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
@@ -2015,7 +1834,7 @@ class BrowserController(
             isVideoAutoplayBlockingSupported && store.loadVideoAutoplayBlocked()
         appearanceSettings = store.loadAppearanceSettings()
         downloadSettings = store.loadDownloadSettings()
-        downloadRouter.refreshManagers()
+        downloadsCoordinator.refreshManagers()
         store.clearLegacyWebContentEdgeToEdgePreference()
         profilesEnabled = store.loadProfilesEnabled()
         isDefaultBrowser = DefaultBrowserRole.isHeld(activity)
@@ -2025,18 +1844,7 @@ class BrowserController(
         profileLock.restore()
         val restoredProfileIds = profiles.mapTo(mutableSetOf(), BrowserProfile::id)
         if (!storedProfiles.hasUnreadableEntries) {
-            val prunedExceptions = permanentSiteExceptions.filterKeys(restoredProfileIds::contains).mapValues { (_, hosts) ->
-                hosts.mapNotNull(SiteExceptionRules::normalizedException).take(SiteExceptionRules.MAX_PER_PROFILE).toSet()
-            }
-            if (prunedExceptions != permanentSiteExceptions) {
-                permanentSiteExceptions = prunedExceptions
-                store.savePermanentSiteExceptions(prunedExceptions)
-            }
-            val prunedOverrides = permanentSitePrivacyOverrides.filterKeys(restoredProfileIds::contains)
-            if (prunedOverrides != permanentSitePrivacyOverrides) {
-                permanentSitePrivacyOverrides = prunedOverrides
-                store.saveSitePrivacyOverrides(prunedOverrides)
-            }
+            privacyCoordinator.pruneForRestoredProfiles(restoredProfileIds)
         }
         siteDomainSettings.forEach { it.keepProfiles(restoredProfileIds, storedProfiles.hasUnreadableEntries) }
         startupCoordinator.seedInitialEnginePolicies(
@@ -2045,7 +1853,7 @@ class BrowserController(
             dnsOverHttpsSettings = dnsOverHttpsSettings,
             httpsOnlyMode = httpsOnlyMode,
             globalPrivacyControlEnabled = privacySignalSettings.globalPrivacyControlEnabled,
-            fingerprintingExceptions = fingerprintingExceptionHosts(),
+            fingerprintingExceptions = privacyCoordinator.fingerprintingExceptionHosts(),
             webContentColorScheme = appearanceSettings.appearanceMode.toEngineColorScheme(),
             forceDarkWebsites = appearanceSettings.forceDarkWebsites,
             webContentFontSizeFactor = appearanceSettings.webContentFontSizePercent / 100f,
@@ -2136,8 +1944,8 @@ class BrowserController(
                     restoreDueSnoozedTabs(System.currentTimeMillis())
                 }
             },
-            pruneGeckoSessionStates = { geckoSessionStateStore.prune(retainedSessionStateTabIds()) },
-            pruneWebViewSessionStates = { webViewStateRepository.prune(retainedSessionStateTabIds()) },
+            pruneGeckoSessionStates = { splitSessionCoordinator.pruneGeckoStates(retainedSessionStateTabIds()) },
+            pruneWebViewSessionStates = { splitSessionCoordinator.pruneWebViewStates(retainedSessionStateTabIds()) },
             onSnoozedSettled = {
                 if (deferredStaleTabPrunePending) {
                     deferredStaleTabPrunePending = false
@@ -2158,46 +1966,26 @@ class BrowserController(
     fun attachSplitCompanionView(
         container: FrameLayout,
         onContentPresented: (String) -> Unit,
-    ): View? {
-        if (browsingDataClearPending || isActiveProfileLocked || isSplitCompanionLocked) {
-            detachBrowserEngineView(container)
-            return null
-        }
-        splitCompanionContainer = container
-        return attachSelectedGeckoView(
-            container = container,
-            onContentPresented = onContentPresented,
-            backdropCaptureEnabled = false,
-            companion = true,
-        )?.also { setSplitCompanionActive(isActivityResumed) }
-    }
+    ): View? = splitSessionCoordinator.attachSplitCompanionView(container, onContentPresented)
 
     /** Follows the screen: the companion pane plays while the activity is in front. */
-    fun setSplitCompanionActive(active: Boolean) {
-        splitView.companionTabId?.let { tabId -> browserEngineSessions[tabId] }
-            ?.setActive(active && !isSplitCompanionLocked)
-    }
+    fun setSplitCompanionActive(active: Boolean) =
+        splitSessionCoordinator.setSplitCompanionActive(active)
 
     private val isSplitCompanionLocked: Boolean
-        get() = privateTabsLock.hides(tabs.firstOrNull { it.id == splitView.companionTabId })
+        get() = splitSessionCoordinator.isSplitCompanionLocked
 
     /** Opens Split View next to [companionTabId], or the most recent other page. */
-    fun openSplitView(companionTabId: String? = null): Boolean {
-        val companion = SplitViewRules.companionFor(activeTabs, selectedTabId, companionTabId)
-            ?: return false
-        residentSessionAccess.markAccess(companion)
-        touchTab(companion, System.currentTimeMillis())
-        splitView.open(companion)
-        return true
-    }
+    fun openSplitView(companionTabId: String? = null): Boolean =
+        splitSessionCoordinator.openSplitView(companionTabId)
 
-    fun activateSplitCompanion() = splitView.activateCompanion(selectedTabId, ::selectTab)
+    fun restoreSplitView(companionTabId: String?): Boolean =
+        splitSessionCoordinator.restoreSplitView(companionTabId)
 
-    fun updateSplitCompanionFrame(frame: BrowserContentFrame) {
-        if (splitCompanionFrame == frame) return
-        splitCompanionFrame = frame
-        lastWindowInsets?.let(::dispatchWindowInsetsToAttachedEngineViews)
-    }
+    fun activateSplitCompanion() = splitSessionCoordinator.activateSplitCompanion()
+
+    fun updateSplitCompanionFrame(frame: BrowserContentFrame) =
+        splitSessionCoordinator.updateSplitCompanionFrame(frame)
 
     private fun backdropBlurRegionFor(tabId: String): BrowserBackdropBlurRegion? =
         selectedBrowserBackdropBlurRegion.takeIf { tabId == selectedTabId }
@@ -2318,7 +2106,7 @@ class BrowserController(
                     container = container,
                     onContentPresented = request.onContentPresented,
                     backdropCaptureEnabled = request.backdropCaptureEnabled,
-                    companion = container === splitCompanionContainer,
+                    companion = container === splitSessionCoordinator.splitCompanionContainer,
                 )
             }
         }
@@ -2358,7 +2146,7 @@ class BrowserController(
             awaitContent(current)
             return current.view
         }
-        val presentation = geckoMediaPresentation
+        val presentation = mediaCoordinator.geckoMediaPresentation
         val presentationHost = fullscreenVideoState?.host
         if (
             current?.view === presentation?.view &&
@@ -2426,7 +2214,7 @@ class BrowserController(
             host !== container &&
                 binding.tabId == tabId &&
                 binding.session === engineSession &&
-                binding.view !== geckoMediaPresentation?.view
+                binding.view !== mediaCoordinator.geckoMediaPresentation?.view
         }
         if (transferable != null) {
             val sourceContainer = transferable.key
@@ -2440,7 +2228,7 @@ class BrowserController(
             awaitContent(binding)
             return binding.view
         }
-        val mediaPresentationOwnsRenderer = geckoMediaPresentation?.let { presentation ->
+        val mediaPresentationOwnsRenderer = mediaCoordinator.geckoMediaPresentation?.let { presentation ->
             presentation.tabId == tabId &&
                 presentation.session === engineSession &&
                 geckoViewBindings.values.any { binding ->
@@ -2581,7 +2369,7 @@ class BrowserController(
                     .top,
             )
         ) {
-            mediaLayout.start()
+            mediaCoordinator.startMediaLayoutRestoration()
         }
     }
 
@@ -2634,7 +2422,7 @@ class BrowserController(
     }
 
     private fun applyDynamicContentFrame(view: View) {
-        val framed = view !== geckoMediaPresentation?.view
+        val framed = view !== mediaCoordinator.geckoMediaPresentation?.view
         (view as? BrowserDynamicToolbarHost)?.updateDynamicToolbar(
             maxHeightPx = if (framed) contentFrameDynamicBottomPx else 0,
             coveredPx = if (framed) contentFrameCoveredBottomPx else 0,
@@ -2648,7 +2436,7 @@ class BrowserController(
                     view = binding.view,
                     tabId = binding.tabId,
                     insets = insets,
-                    isInsideSafeDrawingHost = isFullscreenVideoInsideSafeDrawingHost(binding.view),
+                    isInsideSafeDrawingHost = mediaCoordinator.isFullscreenVideoInsideSafeDrawingHost(binding.view),
                 )
             }
         }
@@ -2679,7 +2467,7 @@ class BrowserController(
         geckoViewMutationHosts += container
         try {
             val binding = geckoViewBindings[container]
-            if (binding?.view === geckoMediaPresentation?.view) {
+            if (binding?.view === mediaCoordinator.geckoMediaPresentation?.view) {
                 container.removeAllViews()
                 return
             }
@@ -2695,639 +2483,40 @@ class BrowserController(
 
     internal fun fullscreenVideoPlacement(
         videoOnlyPresentation: Boolean,
-    ): FullscreenVideoPlacement? = FullscreenVideoRules.placement(
-        sessionTabId = fullscreenVideoState?.tabId,
-        selectedTabId = selectedTabId,
-        minimizedByUser = fullscreenVideoState?.minimizedByUser == true,
-        videoOnlyPresentation = videoOnlyPresentation,
-    )
+    ): FullscreenVideoPlacement? = mediaCoordinator.fullscreenVideoPlacement(videoOnlyPresentation)
 
     internal fun attachFullscreenVideoView(
         container: FrameLayout,
         isInsideSafeDrawingHost: Boolean = false,
-    ) {
-        val presentation = geckoMediaPresentation ?: return
-        val bindingEntry = geckoViewBindings.entries.firstOrNull { (_, binding) ->
-            binding.tabId == presentation.tabId &&
-                binding.session === presentation.session &&
-                binding.view === presentation.view
-        }
-        if (
-            browserEngineSessions[presentation.tabId] !== presentation.session ||
-            bindingEntry == null
-        ) {
-            clearGeckoMediaPresentation()
-            return
-        }
-        fullscreenVideoInsideSafeDrawingHost = isInsideSafeDrawingHost
-        val videoView = presentation.view
-        if (videoView.parent === container && container.childCount == 1) {
-            dispatchCurrentWindowInsets(
-                view = videoView,
-                tabId = presentation.tabId,
-                isInsideSafeDrawingHost = isInsideSafeDrawingHost,
-            )
-            return
-        }
-        videoView.removeFromParentWithoutFocusHandoff()
-        geckoViewBindings.remove(bindingEntry.key)
-        container.removeAllViews()
-        container.addView(
-            videoView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        geckoViewBindings[container] = bindingEntry.value
-        engineViewRevision++
-        dispatchCurrentWindowInsets(
-            view = videoView,
-            tabId = presentation.tabId,
-            isInsideSafeDrawingHost = isInsideSafeDrawingHost,
-        )
-    }
+    ) = mediaCoordinator.attachFullscreenVideoView(container, isInsideSafeDrawingHost)
 
-    internal fun detachFullscreenVideoView(container: FrameLayout) {
-        container.removeAllViews()
-        if (geckoViewBindings[container]?.view === geckoMediaPresentation?.view) {
-            engineViewRevision++
-        }
-    }
+    internal fun detachFullscreenVideoView(container: FrameLayout) =
+        mediaCoordinator.detachFullscreenVideoView(container)
 
-    internal fun minimizeFullscreenVideo() {
-        if (presentationIsPrivate() != false) return
-        geckoMediaPresentation?.let { presentation ->
-            presentation.minimizedByUser = true
-            fullscreenVideoInsideSafeDrawingHost = true
-        }
-        publishFullscreenVideoState()
-    }
+    internal fun minimizeFullscreenVideo() = mediaCoordinator.minimizeFullscreenVideo()
 
-    internal fun expandFullscreenVideo() {
-        val tabId = presentationTabId() ?: return
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return clearGeckoMediaPresentation()
-        geckoMediaPresentation?.minimizedByUser = false
-        fullscreenVideoInsideSafeDrawingHost = false
-        if (tab.profileId != activeProfileId || tab.profileId in lockedProfileIds) {
-            requestProfileSelection(tab.profileId) { selected ->
-                if (selected) expandFullscreenVideo()
-            }
-            return
-        }
-        selectTab(tab.id)
-        publishFullscreenVideoState()
-    }
+    internal fun expandFullscreenVideo() = mediaCoordinator.expandFullscreenVideo()
 
-    internal fun exitFullscreenVideo() {
-        val presentation = geckoMediaPresentation
-        notifyGeckoPictureInPictureModeChanged(false)
-        pictureInPicturePlaybackRetryGeneration++
-        pictureInPictureOwnerTabId = null
-        pictureInPicturePlaybackExpected = false
-        if (
-            presentation?.inlineVideoIdentity != null &&
-            presentation.tabId in browserEngineContentFullscreenTabIds
-        ) {
-            presentation.session.exitFullscreen()
-            return
-        }
-        if (presentation?.inlineVideoIdentity == null) {
-            browserEngineSessions[presentationTabId()]?.exitFullscreen()
-        }
-        clearGeckoMediaPresentation()
-    }
+    internal fun exitFullscreenVideo() = mediaCoordinator.exitFullscreenVideo()
 
-    internal fun exitSelectedWebContentFullscreen(): Boolean {
-        val tabId = selectedTabId
-        if (tabId !in browserEngineContentFullscreenTabIds) return false
-        val session = browserEngineSessions[tabId] ?: return false
-        if (!isInPictureInPicture && pictureInPictureOwnerTabId == tabId) {
-            session.setPictureInPicturePlaybackExpected(false)
-            pictureInPictureTransitionGeneration++
-            pictureInPicturePlaybackRetryGeneration++
-            pictureInPictureTransitionPending = false
-            pictureInPictureOwnerTabId = null
-            pictureInPicturePlaybackExpected = false
-        }
-        session.exitFullscreen()
-        return true
-    }
+    internal fun exitSelectedWebContentFullscreen(): Boolean =
+        mediaCoordinator.exitSelectedWebContentFullscreen()
 
-    internal fun openInlineMediaPlayer(requestedIdentity: GeckoInlineVideoIdentity? = null) {
-        if (
-            !canStartInlineMediaPlayer ||
-            (requestedIdentity == null && !canOpenInlineMediaPlayer)
-        ) {
-            return
-        }
-        val tab = selectedTab
-        val session = browserEngineSessions[tab.id] ?: return
-        val identity = requestedIdentity ?: geckoMediaStates[tab.id]?.inlineVideoIdentity() ?: return
-        val navigationGeneration = navigationGenerations[tab.id] ?: return
-        inlineMediaPlayerOpenGeneration += 1
-        val openGeneration = inlineMediaPlayerOpenGeneration
-        inlineMediaPlayerOpenPending = true
-        inlineMediaPlayerOpenSession = session
-        session.setInlineVideoPresentation(
-            identity = identity,
-            expected = true,
-        ) { accepted ->
-            if (inlineMediaPlayerOpenGeneration != openGeneration) {
-                return@setInlineVideoPresentation
-            }
-            inlineMediaPlayerOpenPending = false
-            inlineMediaPlayerOpenSession = null
-            val presentation = geckoMediaPresentation
-            val compatibleFullscreenPresentation = presentation != null &&
-                presentation.tabId == tab.id &&
-                presentation.inlineVideoIdentity == null &&
-                tab.id in browserEngineContentFullscreenTabIds
-            val compatibleInlinePresentation = presentation != null &&
-                presentation.tabId == tab.id &&
-                presentation.session === session &&
-                presentation.inlineVideoIdentity == identity
-            val stillCurrent = accepted &&
-                selectedTabId == tab.id &&
-                browserEngineSessions[tab.id] === session &&
-                navigationGenerations[tab.id] == navigationGeneration &&
-                isInlineMediaPlayerSupported &&
-                (
-                    presentation == null ||
-                        compatibleFullscreenPresentation ||
-                        compatibleInlinePresentation
-                    ) &&
-                isActivityResumed &&
-                externalLinkPreviewState == null &&
-                !isActiveProfileLocked &&
-                !tab.isIncognito
-            if (!stillCurrent) {
-                session.setInlineVideoPresentation(
-                    identity = null,
-                    expected = false,
-                    onResult = {},
-                )
-                return@setInlineVideoPresentation
-            }
-        }
-    }
-
-    private fun cancelPendingInlineMediaPlayerOpen(
-        session: AndroidBrowserEngineSessionPort? = null,
-    ) {
-        if (!inlineMediaPlayerOpenPending) return
-        val pendingSession = inlineMediaPlayerOpenSession ?: return
-        if (session != null && pendingSession !== session) return
-        inlineMediaPlayerOpenGeneration += 1
-        inlineMediaPlayerOpenPending = false
-        inlineMediaPlayerOpenSession = null
-        pendingSession.setInlineVideoPresentation(
-            identity = null,
-            expected = false,
-            onResult = {},
-        )
-    }
+    internal fun openInlineMediaPlayer(requestedIdentity: GeckoInlineVideoIdentity? = null) =
+        mediaCoordinator.openInlineMediaPlayer(requestedIdentity)
 
     internal fun prepareForPictureInPicture(
         onPrepared: ((FullscreenVideoBounds?) -> Unit)? = null,
-    ) = prepareGeckoPictureInPicture(onPrepared)
+    ) = mediaCoordinator.prepareForPictureInPicture(onPrepared)
 
-    private fun prepareGeckoPictureInPicture(
-        onPrepared: ((FullscreenVideoBounds?) -> Unit)? = null,
-    ) {
-        fun rejectPreparation() {
-            onPrepared?.invoke(null)
-        }
-        if (!usesGeckoEngine) return rejectPreparation()
-        val tab = tabs.firstOrNull { candidate -> candidate.id == selectedTabId }
-            ?: return rejectPreparation()
-        val mediaState = geckoMediaStates[tab.id]
-        if (
-            !GeckoPictureInPictureRules.isEligible(
-                state = mediaState,
-                isPrivate = tab.isIncognito,
-                isSelectedTab = true,
-            )
-        ) return rejectPreparation()
-        val session = browserEngineSessions[tab.id] ?: return rejectPreparation()
-        val binding = geckoViewBindings.values.firstOrNull { candidate ->
-            candidate.tabId == tab.id && candidate.session === session
-        } ?: return rejectPreparation()
-        val current = geckoMediaPresentation
-        if (current == null) {
-            val inlineVideoIdentity = mediaState
-                ?.takeIf { state ->
-                    state.isInlineVideoPresented &&
-                        !GeckoPictureInPictureRules.isFullscreenVideo(state)
-                }
-                ?.inlineVideoIdentity()
-            fullscreenVideoInsideSafeDrawingHost = false
-            geckoMediaPresentation = GeckoMediaPresentation(
-                tabId = tab.id,
-                session = session,
-                view = binding.view,
-                inlineVideoIdentity = inlineVideoIdentity,
-                minimizedByUser = false,
-            )
-            publishFullscreenVideoState()
-        } else if (
-            current.tabId != tab.id ||
-            current.session !== session ||
-            current.view !== binding.view
-        ) {
-            return rejectPreparation()
-        }
-        val presentation = geckoMediaPresentation ?: return rejectPreparation()
-        mediaLayout.cancel()
-        if (!pictureInPictureTransitionPending && !isInPictureInPicture) {
-            pictureInPictureTransitionGeneration++
-        }
-        pictureInPicturePlaybackExpected =
-            GeckoPictureInPictureRules.playbackExpectedDuringTransition(
-                currentExpected = pictureInPicturePlaybackExpected,
-                transitionPending = pictureInPictureTransitionPending,
-                inPictureInPicture = isInPictureInPicture,
-                mediaIsPlaying = if (presentation.inlineVideoIdentity != null) {
-                    mediaState?.isInlineVideoPlaying == true
-                } else {
-                    mediaState?.isPlaying == true
-                },
-            )
-        pictureInPictureTransitionPending = true
-        pictureInPictureOwnerTabId = tab.id
-        session.setPictureInPicturePlaybackExpected(pictureInPicturePlaybackExpected)
-        val callback = onPrepared ?: return
-        val inlineIdentity = presentation.inlineVideoIdentity
-        val navigationGeneration = navigationGenerations[tab.id]
-        fun preparationIsCurrent(): Boolean =
-            selectedTabId == tab.id &&
-                !tab.isIncognito &&
-                navigationGenerations[tab.id] == navigationGeneration &&
-                browserEngineSessions[tab.id] === session &&
-                currentPictureInPicturePresentation() === presentation
-        if (inlineIdentity == null) {
-            callback(
-                if (preparationIsCurrent()) {
-                    pictureInPictureSourceBounds(
-                        view = binding.view,
-                        viewportRect = BrowserViewportRect(0f, 0f, 1f, 1f),
-                    )
-                } else {
-                    null
-                },
-            )
-            return
-        }
-        session.preparePictureInPicturePlayback(inlineIdentity) { preparation ->
-            val stillCurrent = preparation?.identity == inlineIdentity &&
-                preparationIsCurrent() &&
-                geckoMediaStates[tab.id]?.inlineVideoIdentity() == inlineIdentity
-            callback(
-                preparation
-                    ?.takeIf { stillCurrent }
-                    ?.let { ready ->
-                        pictureInPictureSourceBounds(
-                            view = binding.view,
-                            viewportRect = ready.videoRect,
-                        )
-                    },
-            )
-        }
-    }
+    fun cancelPictureInPictureTransition(onPresentationRestored: () -> Unit = {}) =
+        mediaCoordinator.cancelPictureInPictureTransition(onPresentationRestored)
 
-    private fun pictureInPictureSourceBounds(
-        view: View,
-        viewportRect: BrowserViewportRect,
-    ): FullscreenVideoBounds? {
-        val globalBounds = Rect()
-        if (!view.getGlobalVisibleRect(globalBounds) || globalBounds.isEmpty) return null
-        val videoBounds = FullscreenVideoRules.viewportRectBounds(
-            viewportBounds = FullscreenVideoBounds(
-                left = globalBounds.left,
-                top = globalBounds.top,
-                right = globalBounds.right,
-                bottom = globalBounds.bottom,
-            ),
-            rect = viewportRect,
-        ) ?: return null
-        val aspectRatio = pictureInPictureAspectRatio
-        return FullscreenVideoRules.pictureInPictureSourceBounds(
-            windowBounds = videoBounds,
-            aspectWidth = aspectRatio.width,
-            aspectHeight = aspectRatio.height,
-        )
-    }
+    fun onPictureInPictureModeChanged(inPictureInPicture: Boolean) =
+        mediaCoordinator.onPictureInPictureModeChanged(inPictureInPicture)
 
-    private fun clearGeckoMediaPresentation(
-        preserveInlinePresentation: Boolean = false,
-    ) {
-        stopInlineVideoGestureHaptic()
-        val presentation = geckoMediaPresentation ?: return
-        presentation.session.setPictureInPicturePlaybackExpected(false)
-        if (presentation.inlineVideoIdentity != null && !preserveInlinePresentation) {
-            presentation.session.setInlineVideoPresentation(
-                identity = null,
-                expected = false,
-                onResult = {},
-            )
-        }
-        if (pictureInPictureCompositorSession === presentation.session) {
-            notifyGeckoPictureInPictureModeChanged(false)
-        }
-        fullscreenVideoInsideSafeDrawingHost = false
-        geckoMediaPresentation = null
-        if (presentation.tabId != selectedTabId) {
-            presentation.session.setActive(false)
-            geckoViewBindings.entries.firstOrNull { (_, binding) ->
-                binding.session === presentation.session && binding.view === presentation.view
-            }?.let { entry ->
-                geckoViewBindings.remove(entry.key)
-                releaseGeckoView(presentation.session, presentation.view)
-                (presentation.view.parent as? ViewGroup)?.removeView(presentation.view)
-            }
-        }
-        publishFullscreenVideoState()
-    }
-
-    fun cancelPictureInPictureTransition(onPresentationRestored: () -> Unit = {}) {
-        if (isInPictureInPicture) {
-            onPresentationRestored()
-            return
-        }
-        val presentation = currentPictureInPicturePresentation()
-        val ownerSession = activeMediaCommandSession()
-        if (presentation == null) {
-            ownerSession?.setPictureInPicturePlaybackExpected(false)
-        }
-        notifyGeckoPictureInPictureModeChanged(
-            inPictureInPicture = false,
-            clearPlaybackExpectation = presentation == null,
-        )
-        pictureInPictureTransitionGeneration++
-        pictureInPicturePlaybackRetryGeneration++
-        pictureInPicturePlaybackExpected = false
-        fun finishCancellation() {
-            if (isInPictureInPicture) {
-                onPresentationRestored()
-                return
-            }
-            pictureInPictureTransitionPending = false
-            pictureInPictureOwnerTabId = null
-            notifyMediaStateChanged()
-            if (!isActivityResumed) ownerSession?.setActive(false)
-            if (geckoMediaPresentation?.inlineVideoIdentity != null) {
-                clearGeckoMediaPresentation(preserveInlinePresentation = true)
-            }
-            scheduleResidentSessionTrim()
-            onPresentationRestored()
-        }
-        if (presentation == null) {
-            finishCancellation()
-            return
-        }
-        mediaLayout.schedule(
-            view = presentation.view,
-            onCancelled = onPresentationRestored,
-        ) { acceptCompletion ->
-            presentation.session.restorePictureInPicturePresentation restorationResult@{ restored ->
-                if (!acceptCompletion()) return@restorationResult
-                if (!restored) {
-                    presentation.session.setPictureInPicturePlaybackExpected(false)
-                }
-                if (
-                    currentPictureInPicturePresentation() === presentation &&
-                    !isInPictureInPicture
-                ) {
-                    requestMediaHostLayout(presentation)
-                }
-                finishCancellation()
-            }
-        }
-    }
-
-    fun onPictureInPictureModeChanged(inPictureInPicture: Boolean) {
-        isInPictureInPicture = inPictureInPicture
-        if (inPictureInPicture) {
-            mediaLayout.cancel()
-            prepareGeckoPictureInPicture()
-            pictureInPictureTransitionPending = false
-            currentPictureInPicturePresentation()?.session?.setActive(true)
-            notifyGeckoPictureInPictureModeChanged(true)
-            resumePictureInPicturePlayback()
-        } else {
-            // Gecko needs the confirmed compositor mode change now. The content bridge must
-            // keep its video-only layout until normal insets and the restore ACK are ready.
-            notifyGeckoPictureInPictureModeChanged(
-                inPictureInPicture = false,
-                clearPlaybackExpectation = false,
-            )
-            pictureInPictureTransitionGeneration++
-            pictureInPicturePlaybackRetryGeneration++
-            pictureInPictureTransitionPending = true
-        }
-        notifyMediaStateChanged()
-        scheduleResidentSessionTrim()
-    }
-
-    private fun notifyGeckoPictureInPictureModeChanged(
-        inPictureInPicture: Boolean,
-        clearPlaybackExpectation: Boolean = true,
-    ) {
-        if (!inPictureInPicture) {
-            pictureInPictureCompositorSession?.let { session ->
-                if (clearPlaybackExpectation) {
-                    session.setPictureInPicturePlaybackExpected(false)
-                }
-                session.notifyPictureInPictureModeChanged(false)
-            }
-            pictureInPictureCompositorSession = null
-            return
-        }
-        val presentation = currentPictureInPicturePresentation() ?: return
-        if (pictureInPictureCompositorSession === presentation.session) {
-            return
-        }
-        pictureInPictureCompositorSession
-            ?.notifyPictureInPictureModeChanged(false)
-        presentation.session.notifyPictureInPictureModeChanged(true)
-        pictureInPictureCompositorSession = presentation.session
-    }
-
-    private fun resumePictureInPicturePlayback() {
-        if (!pictureInPicturePlaybackExpected) return
-        val presentation = currentPictureInPicturePresentation() ?: return
-        presentation.session.setPictureInPicturePlaybackExpected(true)
-        presentation.session.executeMediaCommand(GeckoMediaCommand.Play)
-        val retryGeneration = ++pictureInPicturePlaybackRetryGeneration
-        PICTURE_IN_PICTURE_PLAY_RETRY_DELAYS_MILLIS.forEach { delayMillis ->
-            mainHandler.postDelayed(
-                {
-                    if (
-                        retryGeneration != pictureInPicturePlaybackRetryGeneration ||
-                        !isInPictureInPicture ||
-                        !pictureInPicturePlaybackExpected ||
-                        currentPictureInPicturePresentation() !== presentation
-                    ) {
-                        return@postDelayed
-                    }
-                    presentation.session.executeMediaCommand(GeckoMediaCommand.Play)
-                },
-                delayMillis,
-            )
-        }
-    }
-
-    private fun currentPictureInPicturePresentation(): GeckoMediaPresentation? {
-        val presentation = geckoMediaPresentation ?: return null
-        if (
-            presentation.tabId != pictureInPictureOwnerTabId ||
-            browserEngineSessions[presentation.tabId] !== presentation.session ||
-            geckoViewBindings.values.none { binding ->
-                binding.tabId == presentation.tabId &&
-                    binding.session === presentation.session &&
-                    binding.view === presentation.view
-            }
-        ) {
-            return null
-        }
-        return presentation
-    }
-
-    fun completePictureInPictureReturn(onPresentationRestored: () -> Unit = {}) {
-        if (isInPictureInPicture || !pictureInPictureTransitionPending) {
-            onPresentationRestored()
-            return
-        }
-        val presentation = currentPictureInPicturePresentation()
-        if (pictureInPicturePlaybackExpected) {
-            presentation?.session?.executeMediaCommand(GeckoMediaCommand.Play)
-        }
-        pictureInPicturePlaybackRetryGeneration++
-        pictureInPicturePlaybackExpected = false
-        var completionDelivered = false
-        var returnTimeout: Runnable? = null
-        fun completeReturn() {
-            if (completionDelivered) return
-            completionDelivered = true
-            returnTimeout?.let(mainHandler::removeCallbacks)
-            onPresentationRestored()
-        }
-        fun finishReturn() {
-            if (!pictureInPictureTransitionPending || isInPictureInPicture) {
-                completeReturn()
-                return
-            }
-            pictureInPictureTransitionPending = false
-            pictureInPictureOwnerTabId = null
-            notifyMediaStateChanged()
-            if (presentation?.inlineVideoIdentity != null) {
-                clearGeckoMediaPresentation(preserveInlinePresentation = true)
-            } else if (
-                presentation != null &&
-                (
-                    presentation.tabId !in browserEngineContentFullscreenTabIds ||
-                        !GeckoPictureInPictureRules.isFullscreenVideo(
-                            geckoMediaStates[presentation.tabId],
-                        )
-                    )
-            ) {
-                clearGeckoMediaPresentation()
-            }
-            scheduleResidentSessionTrim()
-            completeReturn()
-        }
-        if (presentation == null) {
-            finishReturn()
-            return
-        }
-        val navigationGeneration = navigationGenerations[presentation.tabId]
-        fun isCurrentReturn(): Boolean = !destroyed &&
-            !isInPictureInPicture && pictureInPictureTransitionPending &&
-            currentPictureInPicturePresentation() === presentation &&
-            navigationGenerations[presentation.tabId] == navigationGeneration
-        var restoration: PendingMediaLayoutRestoration<View>? = null
-        mediaLayout.schedule(
-            view = presentation.view,
-            onCancelled = ::completeReturn,
-        ) { acceptCompletion ->
-            if (restoration == null || pendingMediaLayoutRestoration !== restoration) {
-                return@schedule
-            }
-            val timeout = Runnable {
-                if (pendingMediaLayoutRestoration !== restoration) return@Runnable
-                if (isCurrentReturn()) {
-                    presentation.session.setPictureInPicturePlaybackExpected(false)
-                    finishReturn()
-                }
-                if (pendingMediaLayoutRestoration === restoration) mediaLayout.cancel()
-            }
-            returnTimeout = timeout
-            mainHandler.postDelayed(timeout, MEDIA_LAYOUT_RESTORATION_POLICY_TIMEOUT_MILLIS)
-            lateinit var requestRestoration: () -> Unit
-            val restoreAfterPolicy: () -> Unit = restore@{
-                if (pendingMediaLayoutRestoration !== restoration) return@restore
-                if (!isCurrentReturn()) {
-                    mediaLayout.cancel()
-                    return@restore
-                }
-                presentation.session.restorePictureInPicturePresentation restorationResult@{ restored ->
-                    if (pendingMediaLayoutRestoration !== restoration) return@restorationResult
-                    if (!isCurrentReturn()) {
-                        mediaLayout.cancel()
-                        return@restorationResult
-                    }
-                    if (!restored) {
-                        // Another inset policy cancels the in-flight restore. Retry its current
-                        // revision after layout, without extending this return's deadline.
-                        mediaLayout.requestLayoutBeforeRestore(presentation.view, requestRestoration)
-                        return@restorationResult
-                    }
-                    mainHandler.removeCallbacks(timeout)
-                    if (!acceptCompletion()) return@restorationResult
-                    requestMediaHostLayout(presentation)
-                    finishReturn()
-                }
-            }
-            // PiP return can publish a new inset policy after the old revision was acknowledged.
-            // Keep this return covered until the policy for its normal host layout is ready.
-            requestRestoration = request@{
-                if (pendingMediaLayoutRestoration !== restoration) return@request
-                if (!isCurrentReturn()) {
-                    restoreAfterPolicy()
-                } else {
-                    val policy = geckoPrivacyPolicyFor(presentation.tabId)
-                    if (policy != null) {
-                        presentation.session.updatePrivacyPolicy(policy, onReady = restoreAfterPolicy)
-                    } else {
-                        restoreAfterPolicy()
-                    }
-                }
-            }
-            requestRestoration()
-        }
-        restoration = pendingMediaLayoutRestoration
-    }
-
-    private fun requestMediaHostLayout(presentation: GeckoMediaPresentation) {
-        val view = presentation.view
-        dispatchCurrentWindowInsets(view, presentation.tabId)
-        ViewCompat.requestApplyInsets(view)
-        view.requestLayout()
-        view.invalidate()
-        (view.parent as? View)?.requestLayout()
-        view.postOnAnimation {
-            if (
-                browserEngineSessions[presentation.tabId] === presentation.session &&
-                geckoMediaPresentation === presentation
-            ) {
-                dispatchCurrentWindowInsets(view, presentation.tabId)
-                ViewCompat.requestApplyInsets(view)
-                view.requestLayout()
-                view.invalidate()
-                (view.parent as? View)?.invalidate()
-            }
-        }
-    }
+    fun completePictureInPictureReturn(onPresentationRestored: () -> Unit = {}) =
+        mediaCoordinator.completePictureInPictureReturn(onPresentationRestored)
 
     /** Builds an ephemeral Gecko renderer without registering a tab or writing history. */
     internal fun createLinkPeekPreviewView(
@@ -3708,9 +2897,7 @@ class BrowserController(
         policyTab: BrowserTab,
     ) {
         val requestContext = protectionRequestContextFor(policyTab, state.currentUrl)
-        synchronized(privacyEventLock) {
-            protectionRequestContexts[policyTab.id] = requestContext
-        }
+        privacyCoordinator.setProtectionContext(policyTab.id, requestContext)
         lateinit var session: AndroidBrowserEngineSessionPort
         session = browserEngineSessionFactory.create(
             tabId = policyTab.id,
@@ -3806,7 +2993,7 @@ class BrowserController(
             currentExternalLinkPreviewGeckoRuntime(runtime.sessionId, runtime.generation, session) === runtime &&
                 runtime.downloadNavigationRevision == navigationRevision
         }
-        downloadRouter.route(
+        downloadsCoordinator.downloadRouter.route(
             request = request,
             tabId = runtime.policyTab.id,
             builtInDownload = {
@@ -3865,9 +3052,7 @@ class BrowserController(
         }
         if (event.type == BrowserEngineEventType.NavigationStarted && safeUrl != null) {
             val requestContext = protectionRequestContextFor(runtime.policyTab, safeUrl)
-            synchronized(privacyEventLock) {
-                protectionRequestContexts[runtime.policyTab.id] = requestContext
-            }
+            privacyCoordinator.setProtectionContext(runtime.policyTab.id, requestContext)
             session.updatePrivacyPolicy(
                 policy = geckoPrivacyPolicyFor(
                     tab = runtime.policyTab,
@@ -4172,9 +3357,7 @@ class BrowserController(
             if (pendingExternalNavigationRollback?.tabId == policyTabId) {
                 pendingExternalNavigationRollback = null
             }
-            synchronized(privacyEventLock) {
-                protectionRequestContexts.remove(policyTabId)?.let(::flushPendingFilterHits)
-            }
+            privacyCoordinator.removeProtectionContext(policyTabId)
         }
         runtime?.geckoBinding?.let { binding ->
             (binding.view.parent as? ViewGroup)?.removeView(binding.view)
@@ -4237,7 +3420,7 @@ class BrowserController(
             }
         }
         val isFullscreenContent = tabId != null &&
-            tabId in browserEngineContentFullscreenTabIds
+            mediaCoordinator.isTabContentFullscreen(tabId)
         val forceNativeSafeArea = if (tabId != null) {
             usesNativeSafeArea(tabId)
         } else {
@@ -4256,7 +3439,7 @@ class BrowserController(
                 forceNativeTopSafeArea,
             isFullscreenContent = isFullscreenContent,
             isInsideSafeDrawingHost = isInsideSafeDrawingHost ||
-                (isFullscreenContent && fullscreenVideoInsideSafeDrawingHost),
+                (isFullscreenContent && mediaCoordinator.isFullscreenVideoInsideSafeDrawingHost(view)),
             useNativeCssSafeArea = usesGeckoEngine,
             keyboardBottomInsetPx = if (usesGeckoEngine) {
                 effectiveInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -4264,9 +3447,9 @@ class BrowserController(
                 0
             },
             nativeTopHeaderSafeArea = nativeTopHeaderSafeArea,
-            hostFrame = if (tabId != null && view !== geckoMediaPresentation?.view) {
+            hostFrame = if (tabId != null && view !== mediaCoordinator.geckoMediaPresentation?.view) {
                 val frame = if (tabId == splitView.companionTabId) {
-                    splitCompanionFrame
+                    splitSessionCoordinator.splitCompanionFrame
                 } else {
                     contentFrame
                 }
@@ -4293,7 +3476,7 @@ class BrowserController(
     }
 
     private fun isFullscreenVideoInsideSafeDrawingHost(view: View): Boolean =
-        fullscreenVideoInsideSafeDrawingHost && geckoMediaPresentation?.view === view
+        mediaCoordinator.isFullscreenVideoInsideSafeDrawingHost(view)
 
     private fun BrowserContentFrame.toGeckoViewInsets(): GeckoViewInsets = GeckoViewInsets(
         left = leftPx,
@@ -4492,168 +3675,39 @@ class BrowserController(
         return createTab(BLANK_URL, isIncognito = false) != previousTabId
     }
 
-    internal fun refreshToppingCatalog() = toppingCatalog.refresh()
+    internal fun refreshToppingCatalog() = extensionCoordinator.refreshToppingCatalog()
 
     internal fun setToppingEnabled(
         toppingId: String,
         enabled: Boolean,
         onComplete: (Boolean) -> Unit = {},
-    ) = toppingCatalog.setEnabled(toppingId, enabled, onComplete)
+    ) = extensionCoordinator.setToppingEnabled(toppingId, enabled, onComplete)
 
     internal fun updateTopping(
         toppingId: String,
         onComplete: (Boolean) -> Unit = {},
-    ) = toppingCatalog.update(toppingId, onComplete)
+    ) = extensionCoordinator.updateTopping(toppingId, onComplete)
 
     internal fun saveUserScript(
         id: String?,
         source: String,
         onComplete: (UserScriptSaveOutcome) -> Unit,
-    ) {
-        val existing = id?.let { candidate -> userScripts.firstOrNull { it.id == candidate } }
-        if (id != null && existing == null) {
-            onComplete(UserScriptSaveOutcome.Missing)
-            return
-        }
-        if (existing == null && userScripts.size >= UserScriptParser.MAX_SCRIPTS) {
-            onComplete(UserScriptSaveOutcome.LimitReached)
-            return
-        }
-        val result = UserScriptParser.parse(
-            id = existing?.id ?: UUID.randomUUID().toString(),
-            source = source,
-            enabled = existing?.enabled ?: true,
-            updatedAtMillis = System.currentTimeMillis(),
-        )
-        val script = when (result) {
-            is UserScriptParseResult.Accepted -> result.script.copy(
-                allowedFrameScope = existing?.allowedFrameScope
-                    ?.restrictedTo(result.script.declaredFrameScope)
-                    ?: result.script.declaredFrameScope,
-            )
-            is UserScriptParseResult.Rejected -> {
-                onComplete(UserScriptSaveOutcome.Rejected(result.reason))
-                return
-            }
-        }
-        userScriptRepository.resolveDependencies(script) { resolution ->
-            mainHandler.post {
-                if (destroyed) return@post
-                val resolved = when (resolution) {
-                    is UserScriptDependencyResolution.Resolved -> resolution.script
-                    is UserScriptDependencyResolution.Failed -> {
-                        onComplete(UserScriptSaveOutcome.DependencyFailed(resolution.reason))
-                        return@post
-                    }
-                }
-                val proposed = userScripts.toMutableList()
-                val index = proposed.indexOfFirst { it.id == resolved.id }
-                if (index >= 0) proposed[index] = resolved else proposed += resolved
-                if (!UserScriptRules.isWithinCollectionBounds(proposed)) {
-                    onComplete(UserScriptSaveOutcome.LimitReached)
-                    return@post
-                }
-                commitUserScripts(proposed) { persisted ->
-                    onComplete(
-                        if (persisted) {
-                            UserScriptSaveOutcome.Saved
-                        } else {
-                            UserScriptSaveOutcome.PersistenceFailed
-                        },
-                    )
-                }
-            }
-        }
-    }
+    ) = extensionCoordinator.saveUserScript(id, source, onComplete)
 
     internal fun setUserScriptEnabled(
         id: String,
         enabled: Boolean,
         onComplete: (Boolean) -> Unit = {},
-    ) {
-        val index = userScripts.indexOfFirst { it.id == id }
-        if (index < 0 || userScripts[index].enabled == enabled) {
-            onComplete(index >= 0)
-            return
-        }
-        val proposed = userScripts.toMutableList()
-        proposed[index] = proposed[index].copy(
-            enabled = enabled,
-            updatedAtMillis = System.currentTimeMillis(),
-        )
-        if (!UserScriptRules.isWithinCollectionBounds(proposed)) {
-            onComplete(false)
-            return
-        }
-        commitUserScripts(proposed = proposed, onComplete = onComplete)
-    }
+    ) = extensionCoordinator.setUserScriptEnabled(id, enabled, onComplete)
 
     internal fun setUserScriptFrameScope(
         id: String,
         allowedFrameScope: ToppingFrameScope,
         onComplete: (Boolean) -> Unit = {},
-    ) {
-        val index = userScripts.indexOfFirst { it.id == id }
-        val script = userScripts.getOrNull(index)
-        if (script == null || !allowedFrameScope.isWithin(script.declaredFrameScope)) {
-            onComplete(false)
-            return
-        }
-        if (script.allowedFrameScope == allowedFrameScope) {
-            onComplete(true)
-            return
-        }
-        val proposed = userScripts.toMutableList()
-        proposed[index] = script.copy(
-            allowedFrameScope = allowedFrameScope,
-            updatedAtMillis = System.currentTimeMillis(),
-        )
-        commitUserScripts(proposed = proposed, onComplete = onComplete)
-    }
+    ) = extensionCoordinator.setUserScriptFrameScope(id, allowedFrameScope, onComplete)
 
-    internal fun deleteUserScript(id: String, onComplete: (Boolean) -> Unit = {}) {
-        if (userScripts.none { it.id == id }) {
-            onComplete(false)
-            return
-        }
-        commitUserScripts(
-            proposed = userScripts.filterNot { it.id == id },
-            onComplete = onComplete,
-            onPersisted = {
-                if (browserEngineSessionFactoryLazy.isInitialized()) {
-                    browserEngineSessionFactory.clearToppingValues(id)
-                } else {
-                    UserScriptValueStore(activity.applicationContext).clear(id)
-                }
-            },
-        )
-    }
-
-    private fun commitUserScripts(
-        proposed: List<UserScript>,
-        onPersisted: () -> Unit = {},
-        onComplete: (Boolean) -> Unit,
-    ) {
-        if (userScriptMutationPending) {
-            onComplete(false)
-            return
-        }
-        userScriptMutationPending = true
-        val snapshot = proposed.toList()
-        userScriptRepository.save(snapshot) { persisted ->
-            if (persisted) onPersisted()
-            mainHandler.post {
-                if (destroyed) return@post
-                userScriptMutationPending = false
-                if (persisted) {
-                    userScripts.clear()
-                    userScripts += snapshot
-                    startupCoordinator.updateUserScripts(snapshot)
-                }
-                onComplete(persisted)
-            }
-        }
-    }
+    internal fun deleteUserScript(id: String, onComplete: (Boolean) -> Unit = {}) =
+        extensionCoordinator.deleteUserScript(id, onComplete)
 
     fun hasTabCapacity(nowMillis: Long = System.currentTimeMillis()): Boolean =
         tabs.size - staleTabIds(nowMillis).size < MAX_TABS
@@ -4823,33 +3877,30 @@ class BrowserController(
         closeTab(offer.popupTabId)
     }
 
-    fun allowPopupPrompt(token: Long) = popupPromptOffers.allow(token)
+    fun allowPopupPrompt(token: Long) = privacyCoordinator.allowPopupPrompt(token)
 
-    fun dismissPopupPrompt(token: Long) = popupPromptOffers.dismiss(token)
+    fun dismissPopupPrompt(token: Long) = privacyCoordinator.dismissPopupPrompt(token)
 
-    fun showFederatedLoginOptions(token: Long) = federatedLoginOffers.showOptions(token)
+    fun showFederatedLoginOptions(token: Long) = privacyCoordinator.showFederatedLoginOptions(token)
 
     fun respondToFederatedLoginOffer(
         token: Long,
         choice: FederatedLoginPromptChoice,
-    ) = federatedLoginOffers.respond(token, choice)
+    ) = privacyCoordinator.respondToFederatedLoginOffer(token, choice)
 
     fun revokeFederatedLoginCompatibility(tabId: String): Boolean =
-        updateSitePrivacyOverrides(tabId) { current, _ ->
-            current.copy(thirdPartyLoginAllowed = null)
-        }
+        privacyCoordinator.revokeFederatedLoginCompatibility(tabId)
 
-    fun showCaptchaCompatibilityOptions(token: Long) = captchaOffers.showOptions(token)
+    fun showCaptchaCompatibilityOptions(token: Long) =
+        privacyCoordinator.showCaptchaCompatibilityOptions(token)
 
     fun respondToCaptchaCompatibilityOffer(
         token: Long,
         choice: CaptchaCompatibilityPromptChoice,
-    ) = captchaOffers.respond(token, choice)
+    ) = privacyCoordinator.respondToCaptchaCompatibilityOffer(token, choice)
 
     fun revokeThirdPartyCookieCompatibility(tabId: String): Boolean =
-        updateSitePrivacyOverrides(tabId) { current, _ ->
-            SiteProtectionRules.withThirdPartyCookies(current, allow = false)
-        }
+        privacyCoordinator.revokeThirdPartyCookieCompatibility(tabId)
 
     fun createProfile(
         emoji: String,
@@ -5082,7 +4133,7 @@ class BrowserController(
         if (!isActivityResumed || isSelectedContentLocked) return
         if (externalLinkPreviewState == null) browserEngineSessions[selectedTabId]?.setActive(true)
         externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(true)
-        if (isActivityStarted) VolaRemoteSync.attach(activity, this)
+        if (isActivityStarted) VolaRemoteSync.attach(activity.applicationContext, this)
         retryExternalNavigationRollbackAfterResume()
     }
 
@@ -5348,26 +4399,14 @@ class BrowserController(
         }
         profileFavorites.forget(profileId)
         hiddenDistractions.forgetProfile(profileId)
-        removedProfileTabIds.forEach { tabId ->
-            geckoSessionStateStore.delete(tabId)
-            webViewStateRepository.delete(tabId)
-        }
+        removedProfileTabIds.forEach(splitSessionCoordinator::deletePersistedStates)
         movedTabIds.forEach(extensionTabMuteOverrides::remove)
         movedTabIds.forEach(::clearPrivacyDataForTab)
         filterBook.forgetProfile(profileId)
-        if (permanentSiteExceptions.containsKey(profileId)) {
-            permanentSiteExceptions = permanentSiteExceptions - profileId
-            store.savePermanentSiteExceptions(permanentSiteExceptions)
-            siteExceptionRevision++
-        }
-        if (permanentSitePrivacyOverrides.containsKey(profileId)) {
-            permanentSitePrivacyOverrides = permanentSitePrivacyOverrides - profileId
-            store.saveSitePrivacyOverrides(permanentSitePrivacyOverrides)
-            siteExceptionRevision++
-        }
+        privacyCoordinator.deleteProfileData(profileId)
         siteDomainSettings.forEach { domains -> domains.forgetProfile(profileId) }
-        permissionRepository.removeProfile(profileId)
-        permissionAccess.touch()
+        downloadsCoordinator.permissionRepository.removeProfile(profileId)
+        downloadsCoordinator.permissionAccess.touch()
         val movedTabs = GeckoProfileStorageRules.movedTabs(
             tabs = tabs,
             sourceProfileId = profileId,
@@ -5388,8 +4427,7 @@ class BrowserController(
             snoozedTabs += reassignedSnoozed
         }
         movedTabIds.forEach { tabId ->
-            updateProtectionRequestContext(tabId, pageUrls[tabId])
-
+            privacyCoordinator.updateProtectionRequestContext(tabId, pageUrls[tabId])
         }
         profiles.removeAt(profileIndex)
         essentials.forgetProfile(profileId)
@@ -5449,8 +4487,7 @@ class BrowserController(
         clearPrivacyDataForTab(tabId)
         if (GeckoProfileStorageRules.contextChanged(sourceTab, movedTab)) {
             closeBrowserEngineSession(tabId)
-            geckoSessionStateStore.delete(tabId)
-            webViewStateRepository.delete(tabId)
+            splitSessionCoordinator.deletePersistedStates(tabId)
         }
         updateTab(tabId) { movedTab }
         updateProtectionRequestContext(tabId, pageUrls[tabId])
@@ -5516,7 +4553,7 @@ class BrowserController(
             DownloadActionResult.Failed(activity.getString(R.string.error_download_start_failed)),
         )
         contentActions.dismiss()
-        val result = downloadRouter.route(
+        val result = downloadsCoordinator.downloadRouter.route(
             request = request,
             tabId = tabId,
             builtInDownload = {
@@ -5531,7 +4568,9 @@ class BrowserController(
                                 // The link only guessed the name and type; the response tells the truth.
                                 val final = BrowserDownloadRequest(metadata.sourceUrl, metadata.fileName, metadata.mimeType)
                                 val save = { if (isSourceCurrent()) decision.proceed() else decision.abort() }
-                                if (!downloadSafety.holdFinal(request, final, save, decision::abort)) decision.proceed()
+                                if (!downloadsCoordinator.downloadSafety.holdFinal(request, final, save, decision::abort)) {
+                                    decision.proceed()
+                                }
                             }
 
                             override fun onStarted(start: GeckoDownloadTransferStart) {
@@ -5578,9 +4617,9 @@ class BrowserController(
         return null
     }
 
-    fun confirmDownloadChoice(managerId: String?) = downloadRouter.confirmChoice(managerId)
+    fun confirmDownloadChoice(managerId: String?) = downloadsCoordinator.confirmDownloadChoice(managerId)
 
-    fun dismissDownloadChoice() = downloadRouter.dismissChoice()
+    fun dismissDownloadChoice() = downloadsCoordinator.dismissDownloadChoice()
 
     fun openContextLinkInBackground() {
         val url = contentActions.target?.openLinkInBackgroundAction()?.url ?: return
@@ -6438,7 +5477,7 @@ class BrowserController(
             override fun extractPage(session: AndroidBrowserEngineSessionPort, onComplete: (String?) -> Unit) =
                 session.extractPageForReader(onComplete)
             override fun saveToLibrary(document: ReaderDocument, onSaved: (Boolean) -> Unit) =
-                ReaderLibraryRepository.get(activity).saveSnapshotWithResult(
+                ReaderLibraryRepository.get(activity.applicationContext).saveSnapshotWithResult(
                     document = document,
                     progress = 0f,
                     isPrivate = false,
@@ -6493,7 +5532,7 @@ class BrowserController(
                 )
                 return@extractPageForReader
             }
-            ReaderLibraryRepository.get(activity).saveSnapshotWithResult(
+            ReaderLibraryRepository.get(activity.applicationContext).saveSnapshotWithResult(
                 document = document,
                 progress = 0f,
                 isPrivate = false,
@@ -6608,77 +5647,14 @@ class BrowserController(
     fun printSelectedPage() = printPage(selectedTabId)
 
     internal fun clickFirefoxExtensionAction(key: GeckoExtensionActionKey): Boolean =
-        !BuildConfig.SYSTEM_WEBVIEW_ONLY &&
-            usesGeckoEngine &&
-            browserEngineSessionFactory.clickExtensionAction(key)
+        extensionCoordinator.clickFirefoxExtensionAction(key)
 
     internal fun openSelectedFirefoxExtensionOptionsPage(
         target: GeckoExtensionOptionsTarget,
-    ): Boolean {
-        if (!usesGeckoEngine) return false
-        val ownerTab = selectedTab.takeUnless(BrowserTab::isIncognito) ?: return false
-        return createFirefoxExtensionOptionsTab(
-            openerTabId = ownerTab.id,
-            isPrivate = false,
-            title = target.title,
-            url = target.url,
-        ) != null
-    }
+    ): Boolean = extensionCoordinator.openSelectedFirefoxExtensionOptionsPage(target)
 
-    internal fun dismissFirefoxExtensionPopup() {
-        if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
-            browserEngineSessionFactory.dismissExtensionPopup()
-        }
-        releaseFirefoxExtensionPopupView()
-    }
-
-    private fun releaseFirefoxExtensionPopupView() {
-        firefoxExtensionPopupView?.let(browserEngineSessionFactory::releaseExtensionPopupView)
-        firefoxExtensionPopupView = null
-        firefoxExtensionPopupIdentity = null
-    }
-
-    private fun openFirefoxExtensionOptionsPage(
-        owner: GeckoExtensionSessionIdentity,
-        title: String,
-        url: String,
-    ): String? {
-        if (
-            browserEngineSessions[owner.tabId] == null ||
-            browserEngineSessionFactory.extensionSessionIdentity(owner.tabId) != owner
-        ) {
-            return null
-        }
-        return createFirefoxExtensionOptionsTab(
-            openerTabId = owner.tabId,
-            isPrivate = owner.isPrivate,
-            title = title,
-            url = url,
-        )
-    }
-
-    private fun createFirefoxExtensionOptionsTab(
-        openerTabId: String,
-        isPrivate: Boolean,
-        title: String,
-        url: String,
-    ): String? {
-        val chrome = FirefoxExtensionOptionsTabChrome.create(title, url) ?: return null
-        val tabId = createBackgroundTab(
-            initialUrl = BLANK_URL,
-            isIncognito = isPrivate,
-            openerTabId = openerTabId,
-            transientPopup = true,
-        ) ?: return null
-        transientPopupTabIds.remove(tabId)
-        firefoxExtensionOptionsTabs[tabId] = chrome
-        if (!browserEngineSessionFor(tabId).loadExtensionUrl(url)) {
-            closeTab(tabId)
-            return null
-        }
-        selectTab(tabId)
-        return tabId
-    }
+    internal fun dismissFirefoxExtensionPopup() =
+        extensionCoordinator.dismissFirefoxExtensionPopup()
 
     fun printPage(tabId: String) {
         val tab = tabs.firstOrNull { it.id == tabId } ?: return
@@ -6698,7 +5674,7 @@ class BrowserController(
         val nowMillis = System.currentTimeMillis()
         touchTab(selectedTabId, nowMillis)
         touchTab(tabId, nowMillis)
-        residentSessionAccess.markAccess(tabId)
+        splitSessionCoordinator.markAccessed(tabId)
         scheduleResidentSessionTrim()
         pruneStaleTabs(nowMillis)
         if (tabId == selectedTabId) {
@@ -6715,7 +5691,7 @@ class BrowserController(
                 selectedTabId = tabId,
             ),
         )
-        notifyMediaStateChanged()
+        mediaCoordinator.notifyMediaStateChanged()
         persist()
     }
 
@@ -6891,8 +5867,7 @@ class BrowserController(
 
     internal fun dismissClosedTabUndo(token: ClosedTabUndoToken? = closedTabUndoOffer) {
         if (token == null || token != closedTabUndoOffer) return
-        geckoSessionStateStore.delete(token.tab.id)
-        webViewStateRepository.delete(token.tab.id)
+        splitSessionCoordinator.deletePersistedStates(token.tab.id)
         previewRepository.delete(token.tab.id)
         closedTabUndo.clear()
     }
@@ -7209,8 +6184,7 @@ class BrowserController(
         startupCoordinator.markSnoozedTabsMutated()
         snoozedTabs.clear()
         snoozedTabs += remaining
-        geckoSessionStateStore.delete(tabId)
-        webViewStateRepository.delete(tabId)
+        splitSessionCoordinator.deletePersistedStates(tabId)
         snoozeScheduler.schedule(remaining)
         return true
     }
@@ -7586,7 +6560,7 @@ class BrowserController(
             !InlineMediaPlayerModeRules.supportsInlinePresentation(mode)
         inlineMediaPlayerMode = mode
         if (shouldEndInlinePresentation) {
-            cancelPendingInlineMediaPlayerOpen()
+            mediaCoordinator.cancelPendingInlineMediaPlayerOpen()
             browserEngineSessions.values.forEach { session ->
                 session.setInlineVideoPresentation(
                     identity = null,
@@ -7596,9 +6570,7 @@ class BrowserController(
             }
         }
         store.saveInlineMediaPlayerMode(mode)
-        if (shouldEndInlinePresentation && geckoMediaPresentation?.inlineVideoIdentity != null) {
-            clearGeckoMediaPresentation()
-        }
+        mediaCoordinator.onInlineModeChanged(shouldEndInlinePresentation)
         refreshGeckoContentTopInsetPolicies()
     }
 
@@ -7620,70 +6592,8 @@ class BrowserController(
         startupCoordinator.updateWebRtcProtectionMode(mode)
     }
 
-    fun updatePrivacySignalSettings(settings: PrivacySignalSettings) {
-        if (privacySignalSettings == settings) return
-        privacySignalRevision = PRIVACY_SIGNAL_REVISIONS.incrementAndGet()
-        privacySignalSettings = settings
-        store.savePrivacySignalSettings(settings)
-        startupCoordinator.updateGlobalPrivacyControl(settings.globalPrivacyControlEnabled)
-        // A later change or a navigation supersedes the reload a pending callback would do.
-        val revision = privacySignalRevision
-        browserEngineSessions.forEach { (tabId, session) ->
-            val policy = geckoPrivacyPolicyFor(tabId) ?: return@forEach
-            val navigationGeneration = navigationGenerations[tabId]
-            session.updatePrivacyPolicy(policy) {
-                if (
-                    revision == privacySignalRevision &&
-                    browserEngineSessions[tabId] === session &&
-                    navigationGenerations[tabId] == navigationGeneration &&
-                    BrowserUriPolicy.normalizeHttpUrl(pageUrls[tabId]) != null
-                ) {
-                    session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
-        geckoLinkPeekBindings.forEach { (view, binding) ->
-            val sourceTab = tabs.firstOrNull { tab -> tab.id == binding.sourceTabId }
-                ?: return@forEach
-            val pageUrl = BrowserUriPolicy.normalizeHttpUrl(binding.committedUrl)
-                ?: return@forEach
-            binding.session.updatePrivacyPolicy(
-                geckoPrivacyPolicyFor(
-                    tab = sourceTab,
-                    pageUrl = pageUrl,
-                    context = protectionRequestContextFor(sourceTab, pageUrl),
-                ),
-            ) {
-                if (revision == privacySignalRevision && geckoLinkPeekBindings[view] === binding) {
-                    binding.session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
-        val previewRuntime = externalLinkPreviewRuntime
-        val previewState = externalLinkPreviewState
-        if (previewRuntime != null && previewState?.sessionId == previewRuntime.sessionId) {
-            val pageUrl = ExternalLinkPreviewRules.safeCurrentUrl(previewState.currentUrl)
-            if (pageUrl != null) {
-                previewRuntime.geckoBinding.session.updatePrivacyPolicy(
-                    geckoPrivacyPolicyFor(
-                        tab = previewRuntime.policyTab,
-                        pageUrl = pageUrl,
-                        context = protectionRequestContextFor(previewRuntime.policyTab, pageUrl),
-                        topInsetPx = externalLinkPreviewContentTopInsetPx(),
-                        navigationGeneration = previewRuntime.generation,
-                    ),
-                ) {
-                    if (
-                        externalLinkPreviewRuntime === previewRuntime &&
-                        revision == privacySignalRevision &&
-                        externalLinkPreviewState?.sessionId == previewRuntime.sessionId
-                    ) {
-                        previewRuntime.geckoBinding.session.execute(BrowserEngineCommands.reload())
-                    }
-                }
-            }
-        }
-    }
+    fun updatePrivacySignalSettings(settings: PrivacySignalSettings) =
+        privacyCoordinator.updatePrivacySignalSettings(settings)
 
     fun updateAutoDeAmpEnabled(enabled: Boolean) {
         if (isAutoDeAmpEnabled == enabled) return
@@ -7746,7 +6656,7 @@ class BrowserController(
             appearanceSettings.appearanceMode != normalized.appearanceMode ||
                 appearanceSettings.forceDarkWebsites != normalized.forceDarkWebsites
         if (animationsChanged) {
-            animationPolicyRevision = ANIMATION_POLICY_REVISIONS.incrementAndGet()
+            privacyCoordinator.bumpAnimationPolicyRevision()
         }
         appearanceSettings = normalized
         store.saveAppearanceSettings(normalized)
@@ -7760,64 +6670,8 @@ class BrowserController(
         }
     }
 
-    private fun applyAnimationPolicyToActiveSessions() {
-        // A later toggle or a navigation supersedes the reload a pending callback would do.
-        val revision = animationPolicyRevision
-        browserEngineSessions.forEach { (tabId, session) ->
-            val policy = geckoPrivacyPolicyFor(tabId) ?: return@forEach
-            val navigationGeneration = navigationGenerations[tabId]
-            session.updatePrivacyPolicy(policy) {
-                if (
-                    revision == animationPolicyRevision &&
-                    browserEngineSessions[tabId] === session &&
-                    navigationGenerations[tabId] == navigationGeneration &&
-                    BrowserUriPolicy.normalizeHttpUrl(pageUrls[tabId]) != null
-                ) {
-                    session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
-        geckoLinkPeekBindings.forEach { (view, binding) ->
-            val sourceTab = tabs.firstOrNull { tab -> tab.id == binding.sourceTabId }
-                ?: return@forEach
-            val pageUrl = BrowserUriPolicy.normalizeHttpUrl(binding.committedUrl)
-                ?: return@forEach
-            binding.session.updatePrivacyPolicy(
-                geckoPrivacyPolicyFor(
-                    tab = sourceTab,
-                    pageUrl = pageUrl,
-                    context = protectionRequestContextFor(sourceTab, pageUrl),
-                ),
-            ) {
-                if (revision == animationPolicyRevision && geckoLinkPeekBindings[view] === binding) {
-                    binding.session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
-        val previewRuntime = externalLinkPreviewRuntime
-        val previewState = externalLinkPreviewState
-        if (previewRuntime != null && previewState?.sessionId == previewRuntime.sessionId) {
-            val pageUrl = ExternalLinkPreviewRules.safeCurrentUrl(previewState.currentUrl)
-                ?: return
-            previewRuntime.geckoBinding.session.updatePrivacyPolicy(
-                geckoPrivacyPolicyFor(
-                    tab = previewRuntime.policyTab,
-                    pageUrl = pageUrl,
-                    context = protectionRequestContextFor(previewRuntime.policyTab, pageUrl),
-                    topInsetPx = externalLinkPreviewContentTopInsetPx(),
-                    navigationGeneration = previewRuntime.generation,
-                ),
-            ) {
-                if (
-                    externalLinkPreviewRuntime === previewRuntime &&
-                    revision == animationPolicyRevision &&
-                    externalLinkPreviewState?.sessionId == previewRuntime.sessionId
-                ) {
-                    previewRuntime.geckoBinding.session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
-    }
+    private fun applyAnimationPolicyToActiveSessions() =
+        privacyCoordinator.applyAnimationPolicyToActiveSessions()
 
     fun onAppearanceConfigurationChanged() {
         val externalPreview = externalLinkPreviewState
@@ -7928,26 +6782,39 @@ class BrowserController(
         (safeTop - contentFrame.topPx).coerceAtLeast(0)
     }
 
-    fun updateBlockerSettings(settings: BlockerSettings) {
-        val thirdPartyCookieSettingChanged =
-            workerSettings.blockThirdPartyCookies != settings.blockThirdPartyCookies
-        val refreshesSessionPolicy =
-            BlockerSettingsRules.refreshesSessionPolicy(workerSettings, settings, !usesGeckoEngine)
-        blockerSettings = settings
-        workerSettings = settings
-        store.saveBlockerSettings(settings)
-        if (!refreshesSessionPolicy) return
-        if (thirdPartyCookieSettingChanged) {
-            startupCoordinator.updateBlockThirdPartyCookies(settings.blockThirdPartyCookies)
-        }
-        browserEngineSessions.forEach { (tabId, session) ->
-            updateProtectionRequestContext(tabId, pageUrls[tabId])
-            geckoPrivacyPolicyFor(tabId)?.let { policy ->
-                session.updatePrivacyPolicy(policy) {
-                    session.execute(BrowserEngineCommands.reload())
-                }
-            }
-        }
+    fun updateBlockerSettings(settings: BlockerSettings) =
+        privacyCoordinator.updateBlockerSettings(settings)
+
+    fun pauseSiteProtection(tabId: String, persistently: Boolean): Boolean =
+        siteProtection.pause(tabId, persistently)
+
+    fun resumeSiteProtection(tabId: String): Boolean = siteProtection.resume(tabId)
+
+    fun setCookieBannerRemovalDisabled(tabId: String, disabled: Boolean): Boolean =
+        privacyCoordinator.setCookieBannerRemovalDisabled(tabId, disabled)
+
+    fun setForceVerticalScrolling(tabId: String, enabled: Boolean): Boolean =
+        privacyCoordinator.setForceVerticalScrolling(tabId, enabled)
+
+    fun setForcePageZooming(tabId: String, enabled: Boolean): Boolean =
+        privacyCoordinator.setForcePageZooming(tabId, enabled)
+
+    fun setForceSafeArea(tabId: String, enabled: Boolean): Boolean =
+        privacyCoordinator.setForceSafeArea(tabId, enabled)
+
+    internal fun updateSitePrivacyOverrides(
+        tabId: String,
+        reloadAffectedPages: Boolean = true,
+        persistently: Boolean = true,
+        transform: (SitePrivacyOverrides, String) -> SitePrivacyOverrides,
+    ): Boolean = privacyCoordinator.updateSitePrivacyOverrides(
+        tabId = tabId,
+        reloadAffectedPages = reloadAffectedPages,
+        persistently = persistently,
+        transform = transform,
+    )
+
+    private fun refreshAuxiliaryPoliciesForBlocker() {
         geckoLinkPeekBindings.values.forEach { binding ->
             val sourceTab = tabs.firstOrNull { tab -> tab.id == binding.sourceTabId }
                 ?: return@forEach
@@ -7956,7 +6823,7 @@ class BrowserController(
                 geckoPrivacyPolicyFor(
                     tab = sourceTab,
                     pageUrl = pageUrl,
-                    context = protectionRequestContextFor(sourceTab, pageUrl),
+                    context = privacyCoordinator.protectionRequestContextFor(sourceTab, pageUrl),
                 ),
             )
         }
@@ -7966,130 +6833,53 @@ class BrowserController(
                 geckoPrivacyPolicyFor(
                     tab = runtime.policyTab,
                     pageUrl = pageUrl,
-                    context = protectionRequestContextFor(runtime.policyTab, pageUrl),
+                    context = privacyCoordinator.protectionRequestContextFor(runtime.policyTab, pageUrl),
                 ),
             )
         }
     }
 
-    fun pauseSiteProtection(tabId: String, persistently: Boolean): Boolean =
-        siteProtection.pause(tabId, persistently)
-
-    fun resumeSiteProtection(tabId: String): Boolean = siteProtection.resume(tabId)
-
-    fun setCookieBannerRemovalDisabled(tabId: String, disabled: Boolean): Boolean =
-        updateSitePrivacyOverrides(tabId) { current, host ->
-            current.copy(
-                cookieBannerRemovalDisabled = SitePrivacyOverrideRules.overrideForSelection(
-                    enabled = disabled,
-                    bundledDefault = bundledSitePrivacyDefaults.cookieBannerRemovalDisabled(host),
+    private fun refreshAuxiliaryPoliciesForPrivacySignals(isCurrentRevision: () -> Boolean) {
+        geckoLinkPeekBindings.forEach { (view, binding) ->
+            val sourceTab = tabs.firstOrNull { tab -> tab.id == binding.sourceTabId }
+                ?: return@forEach
+            val pageUrl = BrowserUriPolicy.normalizeHttpUrl(binding.committedUrl)
+                ?: return@forEach
+            binding.session.updatePrivacyPolicy(
+                geckoPrivacyPolicyFor(
+                    tab = sourceTab,
+                    pageUrl = pageUrl,
+                    context = privacyCoordinator.protectionRequestContextFor(sourceTab, pageUrl),
                 ),
-            )
-        }
-
-    fun setForceVerticalScrolling(tabId: String, enabled: Boolean): Boolean =
-        updateSitePrivacyOverrides(tabId) { current, host ->
-            current.copy(
-                forceVerticalScrolling = SitePrivacyOverrideRules.overrideForSelection(
-                    enabled = enabled,
-                    bundledDefault = bundledSitePrivacyDefaults.forceVerticalScrolling(host),
-                ),
-            )
-        }
-
-    fun setForcePageZooming(tabId: String, enabled: Boolean): Boolean =
-        updateSitePrivacyOverrides(tabId) { current, _ ->
-            current.copy(
-                forcePageZooming = SitePrivacyOverrideRules.overrideForSelection(
-                    enabled = enabled,
-                    bundledDefault = false,
-                ),
-            )
-        }
-
-    fun setForceSafeArea(tabId: String, enabled: Boolean): Boolean =
-        updateSitePrivacyOverrides(tabId, reloadAffectedPages = false) { current, _ ->
-            current.copy(
-                forceSafeArea = SitePrivacyOverrideRules.overrideForSelection(
-                    enabled = enabled,
-                    bundledDefault = false,
-                ),
-            )
-        }
-
-    internal fun updateSitePrivacyOverrides(
-        tabId: String,
-        reloadAffectedPages: Boolean = true,
-        persistently: Boolean = true,
-        transform: (SitePrivacyOverrides, String) -> SitePrivacyOverrides,
-    ): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        val host = PrivacyRequestSanitizer.webHost(pageUrls[tabId] ?: tab.url) ?: return false
-        val current = sitePrivacyOverridesFor(tab)[host] ?: SitePrivacyOverrides()
-        val updated = transform(current, host)
-        if (updated == current) return false
-
-        val affectedTabIds = linkedSetOf(tabId)
-        if (tab.isIncognito || !persistently) {
-            val byHost = SitePrivacyOverrideRules.withOverride(
-                temporarySitePrivacyOverrides[tabId].orEmpty(),
-                host,
-                updated,
-            )
-            temporarySitePrivacyOverrides[tabId] = byHost
-        } else {
-            val byHost = SitePrivacyOverrideRules.withOverride(
-                permanentSitePrivacyOverrides[tab.profileId].orEmpty(),
-                host,
-                updated,
-            )
-            permanentSitePrivacyOverrides = if (byHost.isEmpty()) {
-                permanentSitePrivacyOverrides - tab.profileId
-            } else {
-                permanentSitePrivacyOverrides + (tab.profileId to byHost)
-            }
-            store.saveSitePrivacyOverrides(permanentSitePrivacyOverrides)
-            temporarySitePrivacyOverrides.clearHost(tabId, host)
-            tabs.asSequence()
-                .filter { candidate -> candidate.profileId == tab.profileId && !candidate.isIncognito }
-                .forEach { candidate ->
-                    val candidateHost = PrivacyRequestSanitizer.webHost(
-                        pageUrls[candidate.id] ?: candidate.url,
-                    )
-                    if (candidateHost == host) affectedTabIds += candidate.id
-
+            ) {
+                if (isCurrentRevision() && geckoLinkPeekBindings[view] === binding) {
+                    binding.session.execute(BrowserEngineCommands.reload())
                 }
-        }
-        siteExceptionRevision++
-        affectedTabIds.forEach { affectedTabId ->
-            val hasResidentEngineSession = affectedTabId == tabId ||
-                affectedTabId in browserEngineSessions
-            val dispatchUpdatedInsets = {
-                lastWindowInsets?.let { insets ->
-                    geckoViewBindings.values
-                        .filter { binding -> binding.tabId == affectedTabId }
-                        .forEach { binding ->
-                            applyGeckoWindowInsets(binding.view, binding.tabId, insets)
-                        }
-                }
-                Unit
-            }
-            val residentSession = browserEngineSessions[affectedTabId]
-            if (!reloadAffectedPages && residentSession != null) {
-                val policy = geckoPrivacyPolicyFor(affectedTabId)
-                if (policy != null) {
-                    residentSession.updatePrivacyPolicy(policy, onReady = dispatchUpdatedInsets)
-                } else {
-                    dispatchUpdatedInsets()
-                }
-            } else {
-                dispatchUpdatedInsets()
-            }
-            if (reloadAffectedPages && hasResidentEngineSession) {
-                reloadTabWithProtection(affectedTabId)
             }
         }
-        return true
+        val previewRuntime = externalLinkPreviewRuntime
+        val previewState = externalLinkPreviewState
+        if (previewRuntime != null && previewState?.sessionId == previewRuntime.sessionId) {
+            val pageUrl = ExternalLinkPreviewRules.safeCurrentUrl(previewState.currentUrl)
+                ?: return
+            previewRuntime.geckoBinding.session.updatePrivacyPolicy(
+                geckoPrivacyPolicyFor(
+                    tab = previewRuntime.policyTab,
+                    pageUrl = pageUrl,
+                    context = privacyCoordinator.protectionRequestContextFor(previewRuntime.policyTab, pageUrl),
+                    topInsetPx = externalLinkPreviewContentTopInsetPx(),
+                    navigationGeneration = previewRuntime.generation,
+                ),
+            ) {
+                if (
+                    externalLinkPreviewRuntime === previewRuntime &&
+                    isCurrentRevision() &&
+                    externalLinkPreviewState?.sessionId == previewRuntime.sessionId
+                ) {
+                    previewRuntime.geckoBinding.session.execute(BrowserEngineCommands.reload())
+                }
+            }
+        }
     }
 
     fun updateInactiveTabLifetime(lifetime: InactiveTabLifetime) {
@@ -8218,11 +7008,8 @@ class BrowserController(
         dismissClosedTabUndo()
         if (browsingDataClearPending) return
         browsingDataClearPending = true
-        permissionAccess.cancelPending()
-        cancelPendingHttpAuthChallenge()
-        cancelPendingFileChooser()
-        cancelPendingWebPrompt()
-        dismissFirefoxExtensionPopup()
+        downloadsCoordinator.cancelPendingForClearBrowsingData()
+        extensionCoordinator.dismissFirefoxExtensionPopup()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         destroyLinkPeekPreviewSessions()
         browserEngineSessionFactory.clearAllData { cleared ->
@@ -8248,24 +7035,15 @@ class BrowserController(
             return
         }
         browserEngineSessions.keys.toList().forEach(::closeBrowserEngineSession)
-        geckoFileUploadStager.releaseAll()
+        downloadsCoordinator.releaseAllStagedUploads()
         finishClearingBrowsingData()
         engineViewRevision++
     }
 
     private fun finishClearingBrowsingData() {
-        permissionAccess.clearActive()
-        permissionRepository.clearAll()
-        permissionAccess.touch()
-        tabs.forEach { tab -> updateProtectionRequestContext(tab.id, pageUrls[tab.id] ?: tab.url) }
-        mainHandler.removeCallbacks(blockerCountFlush)
-        synchronized(privacyEventLock) {
-            pendingBlockedCounts.clear()
-            pendingPrivacyTabs.clear()
-            reportedAllowedDecisions.clear()
-            blockerFlushScheduled.set(false)
-            privacyXRayRepository.clear()
-        }
+        downloadsCoordinator.onBrowsingDataCleared()
+        tabs.forEach { tab -> privacyCoordinator.updateProtectionRequestContext(tab.id, pageUrls[tab.id] ?: tab.url) }
+        privacyCoordinator.clearAllForBrowsingData()
         filterBook.privateHits.clear()
         startupCoordinator.markFilterRulesMutated()
         if (filterRules.any { it.hitCount > 0 }) {
@@ -8274,19 +7052,11 @@ class BrowserController(
             }
             savePersistentFilterRules()
         }
-        privacySnapshots.clear()
         protectionReport.clear()
         hiddenDistractions.clearAll()
-        temporarySiteExceptions.clear()
-        permanentSiteExceptions = emptyMap()
-        store.savePermanentSiteExceptions(emptyMap())
-        temporarySitePrivacyOverrides.clear()
-        permanentSitePrivacyOverrides = emptyMap()
-        store.saveSitePrivacyOverrides(emptyMap())
         siteDomainSettings.forEach(ProfileSiteDomains::clearAll)
-        siteExceptionRevision++
-        ReaderLibraryRepository.get(activity).clearReadingProgress()
-        ListenSession.get(activity).close()
+        ReaderLibraryRepository.get(activity.applicationContext).clearReadingProgress()
+        ListenSession.get(activity.applicationContext).close()
         clearIncognitoProfile()
         tabs.indices.forEach { index ->
             tabs[index] = tabs[index].copy(blockedCount = 0, canGoBack = false, canGoForward = false)
@@ -8323,8 +7093,7 @@ class BrowserController(
         previewCache.clear()
         tabFavicons.clearAll()
         closeFindInPage(); findInPage.clearHistory()
-        geckoSessionStateStore.clear()
-        webViewStateRepository.clear()
+        splitSessionCoordinator.clearPersistedStates()
     }
 
     fun onPause() {
@@ -8336,18 +7105,14 @@ class BrowserController(
             captureVisiblePreview(selectedTabId, acceptAfterDeparture = true)
         }
         isActivityResumed = false
-        geckoMediaPresentation
-            ?.takeIf { presentation ->
-                tabs.firstOrNull { it.id == presentation.tabId }?.isIncognito == true
-            }
-            ?.let { clearGeckoMediaPresentation() }
+        mediaCoordinator.clearPresentationIfPrivateOnPause()
         listOfNotNull(selectedTabId, splitView.companionTabId)
             .forEach { tabId -> touchTab(tabId, System.currentTimeMillis()) }
         browserEngineSessions.forEach(::persistBrowserEngineSessionState)
         // Gecko active state represents visibility, while System WebView maps this call to
         // WebView.onPause(). A paused Activity can remain visible behind Android Sharesheet.
         if (!usesGeckoEngine) {
-            if (geckoMediaPresentation == null && !pictureInPictureTransitionPending && !isInPictureInPicture) {
+            if (mediaCoordinator.shouldPauseWebViewOnPause()) {
                 browserEngineSessions[selectedTabId]?.setActive(false)
                 setSplitCompanionActive(false)
             }
@@ -8357,7 +7122,7 @@ class BrowserController(
     }
 
     fun prepareForAppDataTransfer(onReady: (Boolean) -> Unit) {
-        ReaderLibraryRepository.get(activity).awaitIdle {
+        ReaderLibraryRepository.get(activity.applicationContext).awaitIdle {
             if (destroyed) {
                 onReady(false)
                 return@awaitIdle
@@ -8368,11 +7133,12 @@ class BrowserController(
             historyMutationExecutor.executeIfRunning {
                 val ready = listOf(
                     previewRepository.flush(), faviconRepository.flush(),
-                    favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity).flush(),
+                    favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity.applicationContext).flush(),
                     candyRuleRepository.flush(),
                     userScriptRepository.flush(), protectionReport.flushAndAwait(),
-                    store.flush(), permissionStore.flush(), webViewStateRepository.flush(),
-                    geckoSessionStateStore.flush(), historyRepository.flush(),
+                    store.flush(), downloadsCoordinator.flushPermissionStore(),
+                    splitSessionCoordinator.flushWebViewStates(),
+                    splitSessionCoordinator.flushGeckoStates(), historyRepository.flush(),
                 ).all { it }
                 mainHandler.post {
                     if (!ready) resumeEngineSessionsAfterTransferPreparationFailure()
@@ -8402,11 +7168,11 @@ class BrowserController(
             reloadHistory()
         }
         isActivityResumed = true
-        if (!isInPictureInPicture && !pictureInPictureTransitionPending) {
+        if (!mediaCoordinator.hasActivePictureInPictureOrTransition) {
             cancelPictureInPictureTransition()
         }
         isDefaultBrowser = DefaultBrowserRole.isHeld(activity)
-        downloadRouter.refreshManagers()
+        downloadsCoordinator.refreshManagers()
         val nowMillis = System.currentTimeMillis()
         if (startupCoordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending)) {
             restoreDueSnoozedTabs(nowMillis)
@@ -8436,9 +7202,9 @@ class BrowserController(
                 if (externalLinkPreviewState == null) browserEngineSessions[selectedTabId]?.setActive(true)
                 externalLinkPreviewRuntime?.geckoBinding?.takeIf { it.view.isAttachedToWindow }?.session?.setActive(true)
             }
-            VolaRemoteSync.attach(activity, this)
+            VolaRemoteSync.attach(activity.applicationContext, this)
         }
-        residentSessionAccess.onForeground()
+        splitSessionCoordinator.onStart()
     }
 
     fun onStop(
@@ -8447,7 +7213,7 @@ class BrowserController(
     ) {
         dismissExternalAppPrompt()
         dismissClosedTabUndo()
-        popupPromptOffers.clear()
+        privacyCoordinator.popupPromptOffers.clear()
         val wasActivityStarted = isActivityStarted
         val shouldCloseTabsWhenHidden = wasActivityStarted && !activity.isChangingConfigurations
         if (
@@ -8458,8 +7224,7 @@ class BrowserController(
         }
         isActivityStarted = false
         val keepsPictureInPictureMedia = isInPictureInPictureMode ||
-            isInPictureInPicture ||
-            pictureInPictureTransitionPending
+            mediaCoordinator.hasActivePictureInPictureOrTransition
         // Playing media survives Home; only a PiP transition that started has the timeout below.
         val playingTabId = media3Publication(traceSource = "BrowserController.onStop")
             ?.snapshot?.takeIf { snapshot -> snapshot.isPlaying }?.owner?.tabId
@@ -8470,42 +7235,25 @@ class BrowserController(
         if (usesGeckoEngine && !keepsPictureInPictureMedia && splitView.companionTabId != playingTabId) setSplitCompanionActive(false)
         externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
         if (!keepsPictureInPictureMedia && !keepsBackgroundMedia) {
-            stopPictureInPictureMedia()
+            mediaCoordinator.stopPictureInPictureMedia()
         } else if (
-            pictureInPictureTransitionPending && !isInPictureInPictureMode && !isInPictureInPicture
+            mediaCoordinator.isPictureInPictureTransitionPending &&
+            !isInPictureInPictureMode &&
+            !mediaCoordinator.isInPictureInPicture
         ) {
-            val transitionGeneration = pictureInPictureTransitionGeneration
-            mainHandler.postDelayed(
-                {
-                    if (
-                        pictureInPictureTransitionGeneration == transitionGeneration &&
-                        !isActivityStarted &&
-                        !isInPictureInPicture &&
-                        !activity.isInPictureInPictureMode &&
-                        !destroyed
-                    ) {
-                        stopPictureInPictureMedia()
-                        if (shouldCloseTabsWhenHidden) {
-                            closeTabsOnBackground(protectedTabIds = protectedTabIds)
-                        }
-                    }
-                },
-                PICTURE_IN_PICTURE_TRANSITION_TIMEOUT_MILLIS,
-            )
+            mediaCoordinator.schedulePictureInPictureTransitionTimeout {
+                if (shouldCloseTabsWhenHidden) {
+                    closeTabsOnBackground(protectedTabIds = protectedTabIds)
+                }
+            }
         }
         if (shouldCloseTabsWhenHidden && !keepsPictureInPictureMedia) {
             closeTabsOnBackground(protectedTabIds = protectedTabIds + setOfNotNull(playingTabId))
         }
-        permissionAccess.cancelPendingUnlessAwaitingRuntime()
-        pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
-        pendingGeckoAndroidPermissionRequest = null
-        cancelPendingHttpAuthChallenge()
-        cancelPendingWebPrompt()
-        permissionAccess.clearActive()
-        permissionAccess.touch()
+        downloadsCoordinator.onStop()
         browserEngineSessions.forEach(::persistBrowserEngineSessionState)
         store.flushSessionPersist()
-        residentSessionAccess.onBackground()
+        splitSessionCoordinator.onStop()
     }
 
     fun onTaskRemoved(protectedTabIds: Set<String> = emptySet()) {
@@ -8577,59 +7325,28 @@ class BrowserController(
         if (isActivityResumed && isActiveProfileLocked) retryActiveProfileAuthentication()
     }
 
-    private fun stopPictureInPictureMedia() {
-        mediaLayout.cancel()
-        val ownerSession = activeMediaCommandSession()
-        ownerSession?.setPictureInPicturePlaybackExpected(false)
-        notifyGeckoPictureInPictureModeChanged(false)
-        pictureInPictureTransitionGeneration++
-        pictureInPicturePlaybackRetryGeneration++
-        pictureInPictureTransitionPending = false
-        pictureInPictureOwnerTabId = null
-        pictureInPicturePlaybackExpected = false
-        isInPictureInPicture = false
-        ownerSession?.executeMediaCommand(GeckoMediaCommand.Pause)
-        if (!isActivityResumed) ownerSession?.setActive(false)
-        clearGeckoMediaPresentation()
-    }
-
     fun destroy(
         lockClosedProfiles: Boolean = false,
         isChangingConfigurations: Boolean = false,
     ) {
-        stopInlineVideoGestureHaptic()
-        mediaLayout.cancel()
+        destroyed = true
+        VolaRemoteSync.detach(this)
+        controllerScope.cancel()
         if (lockClosedProfiles) profileLock.onAppClosed()
         siteDataDeletion.commit()
         addressBar.cancelAutoDockProbe()
-        downloadRouter.close()
         dismissClosedTabUndo()
         connectivityMonitor.close()
-        if (browserEngineSessionFactoryLazy.isInitialized()) {
-            if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
-                // The runtime is process-scoped; do not let it retain this Activity via the listener.
-                browserEngineSessionFactory.setExtensionChromeHost(null)
-                releaseFirefoxExtensionPopupView()
-            }
-            browserEngineSessionFactory.setToppingHostStateListener {}
-            browserEngineSessionFactory.setToppingInteractionDelegate(GeckoToppingInteractionDelegate.None)
-        }
+        extensionCoordinator.destroy()
         memoryPressure.close()
         SnoozeRuntimeRegistry.unregister(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.unregister(closeAllPrivateTabsCallback)
         closeFindInPage()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
-        clearGeckoMediaPresentation()
         essentials.destroy()
         hiddenDistractions.close()
         protectionReport.flush()
-        destroyed = true
-        notifyGeckoPictureInPictureModeChanged(false)
-        pictureInPicturePlaybackRetryGeneration++
-        pictureInPictureTransitionPending = false
-        pictureInPictureOwnerTabId = null
-        pictureInPicturePlaybackExpected = false
-        isInPictureInPicture = false
+        mediaCoordinator.onDestroy()
 
         pendingGeckoPreviewCaptures.values.forEach { request ->
             request.timeout?.let(mainHandler::removeCallbacks)
@@ -8641,38 +7358,12 @@ class BrowserController(
         pendingPopunderNavigations.clear()
         transientPopupTabIds.clear()
         blockedPopupOffer = null
-        popupPromptOffers.clear()
-        federatedLoginOffers.clear()
-        captchaOffers.clear()
+        privacyCoordinator.onDestroy()
         pageTranslation.clear()
         onDeviceTranslation.detachAll()
         crashedTabs.clearAll()
-        permissionAccess.cancelPending()
-        pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
-        pendingGeckoAndroidPermissionRequest = null
-        cancelPendingHttpAuthChallenge()
-        cancelPendingWebPrompt()
-        cancelPendingFileChooser()
-        fileChooserValidationExecutor.shutdownNow()
-        externalAppLookupExecutor.shutdownNow()
-        geckoFileUploadStager.releaseAll()
+        downloadsCoordinator.onDestroy()
         profileWallpapers.close()
-        profileWallpaperExecutor.shutdownNow()
-        historyMutationExecutor.shutdown()
-        favoriteMutationExecutor.shutdown()
-        (startupBackgroundExecutor as? ExecutorService)?.shutdownNow()
-        permissionAccess.clearActive()
-        permissionRepository.clearPrivateSession()
-        mainHandler.removeCallbacks(blockerCountFlush)
-        synchronized(privacyEventLock) {
-            pendingBlockedCounts.clear()
-            pendingPrivacyTabs.clear()
-            blockerFlushScheduled.set(false)
-            privacyXRayRepository.clear()
-            protectionRequestContexts.clear()
-        }
-        temporarySiteExceptions.clear()
-        temporarySitePrivacyOverrides.clear()
         siteDomainSettings.forEach(ProfileSiteDomains::clearPrivate)
         if (startupCoordinator.canPersistFilterRulesOnDestroy()) savePersistentFilterRules()
         persist()
@@ -8688,14 +7379,12 @@ class BrowserController(
         if (browserEngineSessionFactoryLazy.isInitialized()) {
             browserEngineSessionFactory.shutdown()
         }
-        residentSessionAccess.close()
-        castMediaCandidate = null
+        splitSessionCoordinator.onDestroy()
         pendingConsentCssUrls.clear()
         navigationGenerations.clear()
         automaticNativeTopSafeAreaTabIds.clear()
         webContentTopBarStates.clear()
         pageSignals.clearAll()
-        firefoxExtensionOptionsTabs.clear()
         externalNavigationGrants.clear()
         pendingInitialExternalNavigationGrants.clear()
         navigationSourceTabs.clear()
@@ -8710,7 +7399,6 @@ class BrowserController(
         browserChromeScrollStates.clear()
         previewCache.release()
         tabFavicons.release()
-        privacySnapshots.clear()
     }
 
     private fun browserEngineSessionFor(
@@ -8719,7 +7407,7 @@ class BrowserController(
     ): AndroidBrowserEngineSessionPort {
         if (crashedTabs.clear(tabId)) engineViewRevision++
         browserEngineSessions[tabId]?.let { existing ->
-            residentSessionAccess.markAccess(tabId)
+            splitSessionCoordinator.markAccessed(tabId)
             scheduleResidentSessionTrim()
             return existing
         }
@@ -8813,10 +7501,10 @@ class BrowserController(
                     onGeckoContentPermissionRequest(tab.id, session, request)
                 }
                 session.setNotificationPermissionDecisionProvider { origin ->
-                    permissionRepository.decision(
-                        PermissionSiteKey(tab.profileId, origin),
-                        SitePermission.Notifications,
-                        tab.isIncognito,
+                    downloadsCoordinator.notificationPermissionDecision(
+                        profileId = tab.profileId,
+                        origin = origin,
+                        isIncognito = tab.isIncognito,
                     )
                 }
                 session.setMediaPermissionRequestListener { request ->
@@ -8840,18 +7528,10 @@ class BrowserController(
                 val restoreGeneration = navigationGenerations[tab.id]
                 val canRestorePersisted = !replacesInitialAmpUrl && tab.url != BLANK_URL &&
                     !tab.isIncognito && !isSessionEphemeralTab(tab.id) && !isSyncedProfile(tab.profileId)
-                TabSessionStateRestorer(
-                    usesGeckoEngine = usesGeckoEngine,
-                    geckoStateRepository = geckoSessionStateStore,
-                    webViewStateRepository = webViewStateRepository,
-                ).restoreOrLoad(
-                    tabId = tab.id,
-                    profileId = tab.profileId,
-                    url = tab.url,
-                    isIncognito = tab.isIncognito,
+                splitSessionCoordinator.restoreOrLoadSessionState(
+                    tab = tab,
                     canRestorePersisted = canRestorePersisted,
                     replacesInitialAmpUrl = replacesInitialAmpUrl,
-                    transientState = transientEngineSessionStates.remove(tab.id),
                     session = session,
                     canApplyAsync = {
                         !destroyed && browserEngineSessions[tab.id] === session &&
@@ -8876,7 +7556,7 @@ class BrowserController(
                     }
                 }
             }
-        residentSessionAccess.markAccess(tabId)
+        splitSessionCoordinator.markAccessed(tabId)
         scheduleResidentSessionTrim()
         return session
     }
@@ -9104,14 +7784,16 @@ class BrowserController(
     ): Boolean {
         val opener = tabs.firstOrNull { it.id == openerTabId } ?: return false
         val openerUrl = pageUrls[openerTabId] ?: opener.url
-        val sitePaused = isSiteProtectionPaused(openerTabId, openerUrl)
+        val sitePaused = privacyCoordinator.isSiteProtectionPaused(openerTabId, openerUrl)
         if (isAlwaysBlockPopupsEnabled(opener, openerUrl)) return false
         val popupTabId = createBackgroundTab(BLANK_URL, openerTabId, opener.isIncognito, transientPopup = true) ?: return false
         if (!browserEngineSessionFactory.prepareSession(popupTabId, preparedSession)) {
             closeTab(popupTabId)
             return false
         }
-        if (isFederatedLoginCompatibilityEnabled(opener, openerUrl)) federatedLoginCompatibilityTabIds += popupTabId
+        if (privacyCoordinator.isFederatedLoginCompatibilityEnabled(opener, openerUrl)) {
+            federatedLoginCompatibilityTabIds += popupTabId
+        }
         val pending = PendingPopupNavigation(openerTabId, openerUrl, opener.profileId, opener.isIncognito, sitePaused, hadUserGesture = true)
         pendingPopupNavigations[popupTabId] = pending
         if (geckoBlocksPopups(openerTabId, openerUrl)) {
@@ -9132,298 +7814,43 @@ class BrowserController(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         response: GeckoExternalDownloadResponse,
-    ) {
-        val generation = navigationGenerations[tabId]
-        if (!isGeckoRendererCurrent(tabId, session, generation)) {
-            response.close()
-            return
-        }
-        val sourceUrl = tabs.firstOrNull { it.id == tabId }?.url
-        val isSourceCurrent = {
-            isGeckoRendererCurrent(tabId, session, generation) &&
-                tabs.firstOrNull { it.id == tabId }?.url == sourceUrl
-        }
-        val request = BrowserEngineDownloadRules.request(response.metadata, referrerFor(tabId))
-        if (request == null) {
-            // Blob and data files stay in the engine (never an external manager) but get the file check.
-            val local = BrowserEngineDownloadRules.localDownload(response.metadata)
-            val start = { runCatching(requestDownloadNotificationPermission); startBuiltInDownloadResponse(response) }
-            val save = { if (isSourceCurrent()) start() else response.close() }
-            val sourceHost = DownloadSafetyGate.hostOf(sourceUrl)
-            if (!downloadSafety.hold(local.fileName, sourceHost, local.findings, save, response::close)) start()
-            return
-        }
-        downloadRouter.route(
-            request = request,
-            tabId = tabId,
-            builtInDownload = {
-                if (isSourceCurrent()) {
-                    startBuiltInDownloadResponse(response)
-                } else {
-                    response.close()
-                }
-                null
-            },
-            releaseResponse = response::close,
-            isSourceCurrent = isSourceCurrent,
-        )?.let(::showDownloadResult)
-    }
-
-    private fun startBuiltInDownloadResponse(response: GeckoExternalDownloadResponse) {
-        response.start(
-            object : GeckoDownloadTransferListener {
-                override fun onStarted(start: GeckoDownloadTransferStart) {
-                    showDownloadResult(
-                        DownloadActionResult.Enqueued(start.id.toLong(), start.fileName),
-                    )
-                }
-
-                override fun onFailed(reason: GeckoDownloadFailure) {
-                    showDownloadResult(
-                        DownloadActionResult.Failed(
-                            activity.getString(R.string.error_download_start_failed),
-                        ),
-                    )
-                }
-            },
-        )
-    }
+    ) = downloadsCoordinator.onGeckoDownloadResponse(tabId, session, response)
 
     private fun onGeckoFilePrompt(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineFilePromptRequest,
-    ) {
-        cancelPendingFileChooser()
-        val generation = navigationGenerations[tabId]
-        if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) {
-            request.response.complete(null)
-            return
-        }
-        val identity = FileChooserIdentity(tabId, requireNotNull(generation))
-        val delivery = FileChooserResultDelivery<Array<Uri>?> { uris ->
-            request.response.complete(uris?.map(Uri::toString))
-        }
-        val captureAction = FileChooserRules.captureAction(request.capture, request.mimeTypes)
-        val captureOutput = captureAction?.let(fileCaptures::create)
-        pendingFileChooser = PendingFileChooser(
-            identity = identity,
-            delivery = delivery,
-            geckoSession = session,
-            allowMultiple = request.allowMultiple,
-            acceptTypes = request.mimeTypes.toTypedArray(),
-            captureOutput = captureOutput,
-        )
-        if (captureAction != null && captureOutput != null) {
-            val intent = Intent(captureAction)
-                .putExtra(MediaStore.EXTRA_OUTPUT, captureOutput.uri)
-                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                .apply {
-                    when (request.capture) {
-                        BrowserEngineFileCapture.User -> putExtra(CAMERA_FACING_EXTRA, CAMERA_FACING_FRONT)
-                        BrowserEngineFileCapture.Environment ->
-                            putExtra(CAMERA_FACING_EXTRA, CAMERA_FACING_BACK)
-                        else -> Unit
-                    }
-                }
-            runCatching { launchFileChooser(intent) }
-                .onFailure { cancelPendingFileChooser(tabId) }
-            return
-        }
-        val mimeTypes = request.mimeTypes.filter { value -> value.contains('/') }.distinct()
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = mimeTypes.singleOrNull() ?: "*/*"
-            if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, request.allowMultiple)
-        }
-        runCatching { launchFileChooser(intent) }
-            .onFailure { cancelPendingFileChooser(tabId) }
-    }
+    ) = downloadsCoordinator.onGeckoFilePrompt(tabId, session, request)
 
     private fun onGeckoAndroidPermissionRequest(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineAndroidPermissionRequest,
-    ) {
-        val generation = navigationGenerations[tabId]
-        if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) {
-            request.response.complete(false)
-            return
-        }
-        pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
-        val missing = request.permissions.filterNotTo(linkedSetOf(), ::hasRuntimePermission)
-        if (missing.isEmpty()) {
-            request.response.complete(true)
-            return
-        }
-        pendingGeckoAndroidPermissionRequest = PendingGeckoAndroidPermissionRequest(
-            tabId = tabId,
-            session = session,
-            navigationGeneration = requireNotNull(generation),
-            request = request,
-        )
-        runCatching { requestRuntimePermissions(missing) }
-            .onFailure {
-                pendingGeckoAndroidPermissionRequest = null
-                request.response.complete(false)
-            }
-    }
+    ) = downloadsCoordinator.onGeckoAndroidPermissionRequest(tabId, session, request)
 
     private fun onGeckoContentPermissionRequest(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineContentPermissionRequest,
-    ) {
-        beginGeckoPermissionAccess(
-            tabId = tabId,
-            session = session,
-            origin = request.origin,
-            requested = setOf(request.permission),
-            requestToken = request.response,
-            onPromptShown = request.onPromptShown,
-            grant = { allowed -> request.response.complete(request.permission in allowed) },
-            deny = { request.response.complete(false) },
-        )
-        request.cancellation.onCanceled { permissionAccess.dropCanceled(request.response) }
-    }
+    ) = downloadsCoordinator.onGeckoContentPermissionRequest(tabId, session, request)
 
     private fun onGeckoMediaPermissionRequest(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineMediaPermissionRequest,
-    ) {
-        beginGeckoPermissionAccess(
-            tabId = tabId,
-            session = session,
-            origin = request.origin,
-            requested = request.permissions,
-            requestToken = request.response,
-            grant = request.response::complete,
-            deny = { request.response.complete(emptySet()) },
-        )
-        request.cancellation.onCanceled { permissionAccess.dropCanceled(request.response) }
-    }
-
-    private fun beginGeckoPermissionAccess(
-        tabId: String,
-        session: AndroidBrowserEngineSessionPort,
-        origin: String,
-        requested: Set<SitePermission>,
-        requestToken: Any,
-        onPromptShown: (() -> Unit)? = null,
-        grant: (Set<SitePermission>) -> Unit,
-        deny: () -> Unit,
-    ) {
-        if (permissionAccess.isBusy) {
-            deny()
-            return
-        }
-        val normalizedOrigin = PermissionRequestRules.siteOrigin(origin, pageUrls[tabId] ?: tabs.firstOrNull { it.id == tabId }?.url)
-        val identity = permissionAccess.requestIdentity(tabId, normalizedOrigin)
-        if (
-            identity == null ||
-            !isGeckoRendererCurrent(
-                tabId = tabId,
-                session = session,
-                navigationGeneration = identity.navigationGeneration,
-                requireSelected = true,
-            ) ||
-            !permissionAccess.isRequestCurrent(identity)
-        ) {
-            deny()
-            return
-        }
-        permissionAccess.begin(
-            identity = identity,
-            site = PermissionSiteKey(identity.profileId, identity.origin),
-            requested = requested,
-            requestToken = requestToken,
-            onPromptShown = onPromptShown,
-            grant = grant,
-            deny = deny,
-        )
-    }
+    ) = downloadsCoordinator.onGeckoMediaPermissionRequest(tabId, session, request)
 
     private fun onGeckoAuthPrompt(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineAuthPromptRequest,
-    ) {
-        val generation = navigationGenerations[tabId]
-        val pageUrl = pageUrls[tabId] ?: tabs.firstOrNull { tab -> tab.id == tabId }?.url
-        val challengeHost = request.uri?.let { value ->
-            runCatching { java.net.URI(value).host }.getOrNull()
-        }
-        val details = if (request.isProxy) {
-            HttpAuthPromptRules.proxyChallengeDetails(
-                host = challengeHost,
-                realm = request.realm,
-                proxyUrl = request.uri,
-            )
-        } else {
-            HttpAuthPromptRules.challengeDetails(
-                host = challengeHost,
-                realm = request.realm,
-                pageUrl = pageUrl,
-            )
-        }
-        if (
-            details == null || (!request.isProxy && request.isCrossOriginSubresource) ||
-            !isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)
-        ) {
-            request.response.dismiss()
-            return
-        }
-        cancelPendingHttpAuthChallenge()
-        val promptId = ++httpAuthPromptSequence
-        pendingHttpAuthChallenge = PendingHttpAuthChallenge(
-            promptId = promptId,
-            tabId = tabId,
-            geckoSession = session,
-            navigationGeneration = requireNotNull(generation),
-            confirm = request.response::confirm,
-            dismiss = request.response::dismiss,
-        )
-        httpAuthPrompt = HttpAuthPrompt(
-            id = promptId,
-            tabId = tabId,
-            host = details.host,
-            realm = details.realm,
-            isPageSecure = details.isPageSecure,
-            isProxy = request.isProxy,
-        )
-    }
+    ) = downloadsCoordinator.onGeckoAuthPrompt(tabId, session, request)
 
     private fun onGeckoWebPrompt(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: BrowserEngineWebPromptRequest,
-    ) {
-        val generation = navigationGenerations[tabId]
-        if (request.kind == BrowserWebPromptKind.Popup) {
-            popupPromptOffers.onPrompt(tabId, session, generation, request)
-            return
-        }
-        if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) {
-            request.response.dismiss()
-            return
-        }
-        cancelPendingWebPrompt()
-        val promptId = ++webPromptSequence
-        val prompt = BrowserWebPromptRules.sanitized(promptId, tabId, request) ?: run {
-            request.response.dismiss(); return
-        }
-        pendingWebPrompt = PendingWebPrompt(promptId, tabId, session, requireNotNull(generation), request.response)
-        webPrompt = prompt
-    }
-
-    private fun popupPromptContext(tabId: String, session: AndroidBrowserEngineSessionPort, generation: Int?): PopupPromptContext? {
-        if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) return null
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
-        val openerUrl = pageUrls[tabId] ?: tab.url
-        return PopupPromptContext(openerUrl, isAlwaysBlockPopupsEnabled(tab, openerUrl), geckoBlocksPopups(tabId, openerUrl), isSiteProtectionPaused(tabId, openerUrl))
-    }
+    ) = downloadsCoordinator.onGeckoWebPrompt(tabId, session, request)
 
     private fun isGeckoRendererCurrent(
         tabId: String,
@@ -9462,448 +7889,36 @@ class BrowserController(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         state: GeckoMediaSessionState,
-    ) {
-        if (destroyed || browserEngineSessions[tabId] !== session) return
-        if (state.isActive) geckoMediaStates[tabId] = state else geckoMediaStates.remove(tabId)
-        if (
-            GeckoPictureInPictureRules.isInlineVideo(state) &&
-            !GeckoPictureInPictureRules.isFullscreenVideo(state)
-        ) {
-            inlineMediaPlayerReadyTabIds[tabId] = Unit
-        } else {
-            inlineMediaPlayerReadyTabIds.remove(tabId)
-        }
-        if (
-            tabId in browserEngineContentFullscreenTabIds &&
-            (
-                GeckoPictureInPictureRules.isFullscreenVideo(state) ||
-                    state.isInlineVideoPresented
-                )
-        ) {
-            startGeckoMediaPresentation(
-                tabId = tabId,
-                session = session,
-                inlineVideoIdentity = state
-                    .takeIf { media -> media.isInlineVideoPresented }
-                    ?.inlineVideoIdentity(),
-            )
-        }
-        val presentation = geckoMediaPresentation
-        if (
-            presentation?.tabId == tabId &&
-            (
-                !state.isActive ||
-                    (
-                        presentation.inlineVideoIdentity != null &&
-                            state.inlineVideoIdentity() != presentation.inlineVideoIdentity
-                        ) ||
-                    (
-                        presentation.inlineVideoIdentity == null &&
-                            !state.isFullscreen &&
-                            !pictureInPictureTransitionPending &&
-                            !isInPictureInPicture
-                        )
-                )
-        ) {
-            clearGeckoMediaPresentation()
-        }
-        if (tabId == selectedTabId) castMediaCandidate = geckoCastMediaCandidate(tabId, state)
-        notifyMediaStateChanged()
-    }
+    ) = mediaCoordinator.onGeckoMediaState(tabId, session, state)
 
     private fun onGeckoInlineVideoOpenRequest(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         request: GeckoInlineVideoOpenRequest,
-    ) {
-        if (
-            destroyed ||
-            selectedTabId != tabId ||
-            browserEngineSessions[tabId] !== session ||
-            navigationGenerations[tabId] != request.navigationGeneration
-        ) {
-            return
-        }
-        if (!request.expected) {
-            cancelPendingInlineMediaPlayerOpen(session)
-            val presentation = geckoMediaPresentation
-            if (
-                presentation?.tabId == tabId &&
-                presentation.inlineVideoIdentity == request.identity
-            ) {
-                clearGeckoMediaPresentation()
-            } else {
-                session.setInlineVideoPresentation(
-                    identity = null,
-                    expected = false,
-                    onResult = {},
-                )
-            }
-            return
-        }
-        openInlineMediaPlayer(requestedIdentity = request.identity)
-    }
+    ) = mediaCoordinator.onGeckoInlineVideoOpenRequest(tabId, session, request)
 
     private fun onGeckoInlineVideoGestureHaptic(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         haptic: GeckoInlineVideoGestureHaptic,
-    ) {
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return
-        val state = geckoMediaStates[tabId] ?: return
-        if (destroyed) return
-        if (!GeckoInlineVideoGestureHapticRules.shouldForward(
-                isActivityResumed = isActivityResumed,
-                isPrivate = tab.isIncognito,
-                isSelectedTab = selectedTabId == tabId,
-                isCurrentSession = browserEngineSessions[tabId] === session,
-                currentNavigationGeneration = navigationGenerations[tabId],
-                request = haptic,
-                isInlineVideoPresented = state.isInlineVideoPresented,
-                currentIdentity = state.inlineVideoIdentity(),
-            )
-        ) return
-        val owner = InlineVideoGestureHapticOwner(
-            tabId = tabId,
-            session = session,
-            navigationGeneration = haptic.navigationGeneration,
-            identity = haptic.identity,
-        )
-        when (haptic.phase) {
-            GeckoInlineVideoGestureHapticPhase.RubberbandStart -> {
-                if (inlineVideoGestureHapticOwner != owner) stopInlineVideoGestureHaptic()
-                inlineVideoGestureHapticOwner = owner
-                onInlineVideoGestureHaptic(BrowserGestureHapticFeedback.RubberbandStart)
-            }
-            GeckoInlineVideoGestureHapticPhase.RubberbandStop -> {
-                if (inlineVideoGestureHapticOwner == owner) stopInlineVideoGestureHaptic()
-            }
-            GeckoInlineVideoGestureHapticPhase.Confirm -> {
-                if (
-                    inlineVideoGestureHapticOwner != null &&
-                    inlineVideoGestureHapticOwner != owner
-                ) {
-                    stopInlineVideoGestureHaptic()
-                }
-                inlineVideoGestureHapticOwner = null
-                onInlineVideoGestureHaptic(BrowserGestureHapticFeedback.Confirm)
-            }
-        }
-    }
+    ) = mediaCoordinator.onGeckoInlineVideoGestureHaptic(tabId, session, haptic)
 
-    private fun stopInlineVideoGestureHaptic() {
-        if (inlineVideoGestureHapticOwner == null) return
-        inlineVideoGestureHapticOwner = null
-        onInlineVideoGestureHaptic(BrowserGestureHapticFeedback.RubberbandStop)
-    }
+    private fun stopInlineVideoGestureHaptic() = mediaCoordinator.stopInlineVideoGestureHaptic()
 
-    private fun reconcileInlineVideoGestureHapticOwner() {
-        val owner = inlineVideoGestureHapticOwner ?: return
-        val tab = tabs.firstOrNull { candidate -> candidate.id == owner.tabId }
-        val state = geckoMediaStates[owner.tabId]
-        if (
-            !GeckoInlineVideoGestureHapticRules.ownerRemainsValid(
-                isActivityResumed = isActivityResumed,
-                isPrivate = tab?.isIncognito == true,
-                isSelectedTab = selectedTabId == owner.tabId,
-                isCurrentSession = browserEngineSessions[owner.tabId] === owner.session,
-                currentNavigationGeneration = navigationGenerations[owner.tabId],
-                ownerNavigationGeneration = owner.navigationGeneration,
-                isInlineVideoPresented = state?.isInlineVideoPresented == true,
-                currentIdentity = state?.inlineVideoIdentity(),
-                ownerIdentity = owner.identity,
-            )
-        ) {
-            stopInlineVideoGestureHaptic()
-        }
-    }
+    private fun reconcileInlineVideoGestureHapticOwner() =
+        mediaCoordinator.reconcileInlineVideoGestureHapticOwner()
 
     private fun onGeckoFullscreenState(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
         fullscreen: Boolean,
-    ) {
-        if (destroyed || browserEngineSessions[tabId] !== session) return
-        val wasFullscreen = tabId in browserEngineContentFullscreenTabIds
-        val safeDrawingPresentationView = geckoMediaPresentation?.view
-            ?.takeIf { fullscreenVideoInsideSafeDrawingHost }
-        val supersedesPendingLayoutRestoration = fullscreen &&
-            geckoMediaPresentation?.let { presentation ->
-                presentation.tabId == tabId &&
-                    presentation.session === session &&
-                    pendingMediaLayoutRestoration?.view === presentation.view
-            } == true
-        if (fullscreen) {
-            mediaLayout.cancel()
-            browserEngineContentFullscreenTabIds[tabId] = Unit
-            val state = geckoMediaStates[tabId]
-            if (
-                GeckoPictureInPictureRules.isFullscreenVideo(state) ||
-                state?.isInlineVideoPresented == true
-            ) {
-                startGeckoMediaPresentation(
-                    tabId = tabId,
-                    session = session,
-                    inlineVideoIdentity = state
-                        ?.takeIf { media -> media.isInlineVideoPresented }
-                        ?.inlineVideoIdentity(),
-                )
-            }
-        } else {
-            browserEngineContentFullscreenTabIds.remove(tabId)
-            if (
-                geckoMediaPresentation?.tabId == tabId &&
-                geckoMediaPresentation?.inlineVideoIdentity == null &&
-                !pictureInPictureTransitionPending &&
-                !isInPictureInPicture
-            ) {
-                clearGeckoMediaPresentation()
-            }
-        }
-        if (wasFullscreen != fullscreen) {
-            lastWindowInsets?.let { insets ->
-                geckoViewBindings.values
-                    .filter { binding -> binding.tabId == tabId }
-                    .forEach { binding ->
-                        applyGeckoWindowInsets(
-                            view = binding.view,
-                            tabId = binding.tabId,
-                            insets = insets,
-                            isInsideSafeDrawingHost = binding.view === safeDrawingPresentationView ||
-                                isFullscreenVideoInsideSafeDrawingHost(binding.view),
-                        )
-                    }
-            }
-            onWebContentFullscreenChanged(fullscreen)
-        }
-        if (
-            !fullscreen &&
-            wasFullscreen &&
-            !pictureInPictureTransitionPending &&
-            !isInPictureInPicture
-        ) {
-            restoreInlineMediaLayoutAfterFullscreenExit(tabId, session)
-        } else if (
-            fullscreen &&
-            !wasFullscreen &&
-            !supersedesPendingLayoutRestoration
-        ) {
-            geckoPrivacyPolicyFor(tabId)?.let(session::updatePrivacyPolicy)
-        }
-    }
+    ) = mediaCoordinator.onGeckoFullscreenState(tabId, session, fullscreen)
 
-    private fun restoreInlineMediaLayoutAfterFullscreenExit(
-        tabId: String,
-        session: AndroidBrowserEngineSessionPort,
-    ) {
-        val presentation = geckoMediaPresentation?.takeIf { current ->
-            current.tabId == tabId &&
-                current.session === session &&
-                current.inlineVideoIdentity != null
-        }
-        if (presentation == null) {
-            geckoPrivacyPolicyFor(tabId)?.let(session::updatePrivacyPolicy)
-            return
-        }
-        val navigationGeneration = navigationGenerations[tabId]
-        fun isCurrentPresentation(): Boolean = !destroyed &&
-            browserEngineSessions[tabId] === session &&
-            navigationGenerations[tabId] == navigationGeneration &&
-            geckoMediaPresentation === presentation &&
-            tabId !in browserEngineContentFullscreenTabIds &&
-            !pictureInPictureTransitionPending &&
-            !isInPictureInPicture
-        var restoration: PendingMediaLayoutRestoration<View>? = null
-        mediaLayout.schedule(view = presentation.view) { acceptCompletion ->
-            if (restoration == null || pendingMediaLayoutRestoration !== restoration) {
-                return@schedule
-            }
-            val policyTimeout = Runnable {
-                if (pendingMediaLayoutRestoration === restoration) {
-                    session.setPictureInPicturePlaybackExpected(false)
-                    mediaLayout.cancel()
-                }
-            }
-            mainHandler.postDelayed(policyTimeout, MEDIA_LAYOUT_RESTORATION_POLICY_TIMEOUT_MILLIS)
-            lateinit var requestRestoration: () -> Unit
-            val restoreAfterPolicy: () -> Unit = restore@{
-                if (pendingMediaLayoutRestoration !== restoration) return@restore
-                if (!isCurrentPresentation()) {
-                    mediaLayout.cancel()
-                } else {
-                    session.restorePictureInPicturePresentation restorationResult@{ restored ->
-                        if (pendingMediaLayoutRestoration !== restoration) return@restorationResult
-                        if (!isCurrentPresentation()) {
-                            mediaLayout.cancel()
-                            return@restorationResult
-                        }
-                        if (!restored) {
-                            // A newer inset policy invalidates an in-flight content restore.
-                            // Retry its current revision without extending this return's deadline.
-                            mediaLayout.requestLayoutBeforeRestore(presentation.view, requestRestoration)
-                            return@restorationResult
-                        }
-                        mainHandler.removeCallbacks(policyTimeout)
-                        if (!acceptCompletion()) return@restorationResult
-                        if (
-                            browserEngineSessions[tabId] === session &&
-                            geckoMediaPresentation === presentation &&
-                            tabId !in browserEngineContentFullscreenTabIds
-                        ) {
-                            requestMediaHostLayout(presentation)
-                        }
-                    }
-                }
-            }
-            // Direct fullscreen exit can precede restored status-bar insets. Publish after
-            // the layout gate and again if a newer inset invalidates the restore request.
-            requestRestoration = request@{
-                if (pendingMediaLayoutRestoration !== restoration) return@request
-                if (!isCurrentPresentation()) {
-                    mediaLayout.cancel()
-                    return@request
-                }
-                val policy = geckoPrivacyPolicyFor(tabId)
-                if (policy != null) {
-                    session.updatePrivacyPolicy(policy, onReady = restoreAfterPolicy)
-                } else {
-                    restoreAfterPolicy()
-                }
-            }
-            requestRestoration()
-        }
-        restoration = pendingMediaLayoutRestoration
-    }
+    internal fun pauseCastMedia(candidate: CastMediaCandidate): Boolean =
+        mediaCoordinator.pauseCastMedia(candidate)
 
-    private fun startGeckoMediaPresentation(
-        tabId: String,
-        session: AndroidBrowserEngineSessionPort,
-        inlineVideoIdentity: GeckoInlineVideoIdentity? = null,
-    ): Boolean {
-        if (!usesGeckoEngine) return false
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return false
-        if (tab.isIncognito || tab.id != selectedTabId) return false
-        val binding = geckoViewBindings.values.firstOrNull { candidate ->
-            candidate.tabId == tabId && candidate.session === session
-        } ?: return false
-        val current = geckoMediaPresentation
-        if (
-            current?.tabId == tabId &&
-            current.session === session &&
-            current.view === binding.view &&
-            current.inlineVideoIdentity == inlineVideoIdentity
-        ) {
-            return true
-        }
-        if (current != null) clearGeckoMediaPresentation()
-        geckoMediaPresentation = GeckoMediaPresentation(
-            tabId = tabId,
-            session = session,
-            view = binding.view,
-            inlineVideoIdentity = inlineVideoIdentity,
-            minimizedByUser = false,
-        )
-        publishFullscreenVideoState()
-        return true
-    }
-
-    private fun geckoSystemMediaState(): BrowserMediaState? {
-        val mediaTabId = pictureInPictureOwnerTabId
-            ?.takeIf { isInPictureInPicture || pictureInPictureTransitionPending }
-            ?: selectedTabId
-        val tab = tabs.firstOrNull { candidate -> candidate.id == mediaTabId } ?: return null
-        if (tab.isIncognito) return null
-        val state = geckoMediaStates[tab.id]?.takeIf { media -> media.isActive } ?: return null
-        return geckoMediaStateForSystem(tab.id, state)
-    }
-
-    private fun GeckoMediaSessionState.inlineVideoIdentity(): GeckoInlineVideoIdentity? {
-        if (!GeckoPictureInPictureRules.isInlineVideo(this)) return null
-        return GeckoInlineVideoIdentity(
-            documentNonce = inlineVideoDocumentNonce ?: return null,
-            elementNonce = inlineVideoElementNonce ?: return null,
-        )
-    }
-
-    private fun geckoMediaStateForSystem(
-        tabId: String,
-        state: GeckoMediaSessionState,
-    ): BrowserMediaState? {
-        if (!state.isActive) return null
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return null
-        val video = state.videoTrackCount > 0 ||
-            tabId in browserEngineContentFullscreenTabIds ||
-            geckoMediaPresentation?.tabId == tabId
-        return BrowserMediaState(
-            tabId = tab.id,
-            title = state.title?.take(MAX_WEB_MEDIA_TITLE_LENGTH) ?: tab.title,
-            origin = Uri.parse(tab.url).host?.removePrefix("www.").orEmpty(),
-            kind = if (video) BrowserMediaKind.Video else BrowserMediaKind.Audio,
-            isPlaying = GeckoPictureInPictureRules.publishedPlaybackIsPlaying(
-                reportedIsPlaying = state.isPlaying,
-                playbackExpected = pictureInPicturePlaybackExpected,
-                transitionPending = pictureInPictureTransitionPending,
-                inPictureInPicture = isInPictureInPicture,
-                isPictureInPictureOwner = pictureInPictureOwnerTabId == tabId,
-            ),
-            currentPositionMillis = state.currentPositionMillis,
-            durationMillis = state.durationMillis,
-            playbackRate = state.playbackRate,
-            sourceUrl = state.sourceUrl,
-            contentType = null,
-            posterUrl = null,
-        )
-    }
-
-    private fun geckoCastMediaCandidate(
-        tabId: String,
-        state: GeckoMediaSessionState,
-    ): CastMediaCandidate? {
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return null
-        val source = CastMediaRules.source(
-            state = geckoMediaStateForSystem(tabId, state),
-            isPrivate = tab.isIncognito,
-            isSelectedTab = tabId == selectedTabId,
-        ) ?: return null
-        return CastMediaCandidate(
-            identity = CastMediaIdentity(
-                tabId = tabId,
-                navigationGeneration = navigationGenerations[tabId] ?: 0,
-                documentId = state.sourceUrl.orEmpty(),
-                mediaId = state.sourceUrl.orEmpty(),
-                origin = Uri.parse(tab.url).host.orEmpty(),
-            ),
-            source = source,
-        )
-    }
-
-    internal fun pauseCastMedia(candidate: CastMediaCandidate): Boolean {
-        val session = browserEngineSessions[candidate.identity.tabId] ?: return false
-        val current = geckoMediaStates[candidate.identity.tabId] ?: return false
-        if (geckoCastMediaCandidate(candidate.identity.tabId, current)?.source?.url != candidate.source.url) {
-            return false
-        }
-        session.executeMediaCommand(GeckoMediaCommand.Pause)
-        return true
-    }
-
-    private fun notifyMediaStateChanged() {
-        reconcileInlineVideoGestureHapticOwner()
-        onMediaStateChanged()
-        scheduleResidentSessionTrim()
-    }
-
-    private fun minimizeGeckoMediaForTabDeparture(tabId: String) {
-        val presentation = geckoMediaPresentation ?: return
-        if (presentation.tabId != tabId) return
-        val isPrivate = tabs.firstOrNull { tab -> tab.id == tabId }?.isIncognito == true
-        if (isPrivate) clearGeckoMediaPresentation()
-        else {
-            presentation.minimizedByUser = true
-            fullscreenVideoInsideSafeDrawingHost = true
-            publishFullscreenVideoState()
-        }
-    }
+    private fun minimizeGeckoMediaForTabDeparture(tabId: String) =
+        mediaCoordinator.minimizeGeckoMediaForTabDeparture(tabId)
 
     private fun autoDeAmpLoadCommand(
         tabId: String,
@@ -9977,21 +7992,7 @@ class BrowserController(
     private fun geckoPrivacyPolicyFor(
         tabId: String,
         topInsetPx: Int = geckoContentTopInsetPx(tabId),
-    ): GeckoPrivacyPolicy? {
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId } ?: return null
-        val pageUrl = pageUrls[tabId] ?: tab.url
-        val context = protectionRequestContexts[tabId]
-            ?: protectionRequestContextFor(tab, pageUrl).also { created ->
-                protectionRequestContexts[tabId] = created
-            }
-        return geckoPrivacyPolicyFor(
-            tab = tab,
-            pageUrl = pageUrl,
-            context = context,
-            topInsetPx = topInsetPx,
-            navigationGeneration = navigationGenerations.getOrDefault(tabId, 0),
-        )
-    }
+    ): GeckoPrivacyPolicy? = privacyCoordinator.buildPrivacyPolicy(tabId, topInsetPx)
 
     private fun geckoPrivacyPolicyFor(
         tab: BrowserTab,
@@ -9999,53 +8000,16 @@ class BrowserController(
         context: ProtectionRequestContext,
         topInsetPx: Int = 0,
         navigationGeneration: Int = 0,
-    ): GeckoPrivacyPolicy {
-        val site = sitePolicyFor(tab, pageUrl, isSiteProtectionPaused(tab.id, context, pageUrl))
-        val policy = GeckoPrivacyPolicyRules.extensionOwnedAdFilteringWithCandyCookieDefaults(
-            pageHost = PrivacyRequestSanitizer.webHost(pageUrl),
-            pausedHosts = siteExceptionHostsForTab(tab.id),
-            hideCookieConsent = SiteProtectionRules.handlesCookieConsent(site, workerSettings),
-            cookieBannerRemovalDisabled = context.cookieBannerRemovalDisabled,
-            doNotTrackEnabled = privacySignalSettings.doNotTrackEnabled,
-            globalPrivacyControlEnabled = privacySignalSettings.globalPrivacyControlEnabled,
-            privacySignalRevision = privacySignalRevision,
-            animationsEnabled = appearanceSettings.animationsEnabled,
-            animationPolicyRevision = animationPolicyRevision,
-            blockThirdPartyCookies = workerSettings.blockThirdPartyCookies,
-            allowThirdPartyCookiesForSite = SiteProtectionRules.acceptsThirdPartyCookies(site),
-            trimCrossSiteReferrer = site.trimCrossSiteReferrer, engineTrackingProtection = site.engineTrackingProtection, strictBlocking = site.ignoreCompatibilityAllowLists, globalBlockAdsAndTrackers = workerSettings.blockAdsAndTrackers,
-            topInsetPx = topInsetPx,
-            navigationGeneration = navigationGeneration,
-            scrollMetricsEnabled = BrowserPullToRefreshRules.shouldCollectScrollMetrics(
-                isScrollBarEnabled = isScrollBarEnabled,
-                tabId = tab.id,
-                selectedTabId = selectedTabId,
-            ),
-            inlineMediaPlayerEnabled = isInlineMediaPlayerSupported && !tab.isIncognito,
-            inlineMediaPlayerMode = inlineMediaPlayerMode.stableId,
-            inlineMediaPlayerActionLabel = activity.getString(R.string.action_open_candy_player),
-            inlineMediaPlayerPlayLabel = activity.getString(R.string.action_candy_player_play),
-            inlineMediaPlayerPauseLabel = activity.getString(R.string.action_candy_player_pause),
-            inlineMediaPlayerSeekLabel = activity.getString(R.string.action_candy_player_seek),
-            inlineMediaPlayerEnterFullscreenLabel = activity.getString(R.string.cd_expand_fullscreen_video),
-            inlineMediaPlayerExitFullscreenLabel = activity.getString(R.string.cd_minimize_fullscreen_video),
-            inlineMediaPlayerCloseLabel = activity.getString(R.string.cd_close_fullscreen_video),
-            inlineMediaPlayerShowControlsLabel = activity.getString(R.string.action_candy_player_show_controls),
-            inlineMediaPlayerHideControlsLabel = activity.getString(R.string.action_candy_player_hide_controls),
-            safeAreaLayoutQuietPeriodMillis = developerSettings.safeAreaLayoutQuietPeriodMillis,
-            safeAreaRequiredFailureCount = developerSettings.safeAreaRequiredFailureCount,
-            hiddenDistractions = hiddenDistractions.selectorsFor(tab, pageUrl),
-        )
-        // Vola's own blocker, on by default on Gecko; the developer option is its emergency switch.
-        return if (usesGeckoEngine && !developerSettings.volaGeckoBlocker) policy else policy.copy(
-            blockAdsAndTrackers = site.blockAdsAndTrackers,
-            strictBlocking = site.ignoreCompatibilityAllowLists,
-            candyRules = filterBook.activeRulesFor(isPrivate = tab.isIncognito, profileId = tab.profileId),
-        ).also { if (usesGeckoEngine) geckoPopupFilter.preload() }
-    }
+    ): GeckoPrivacyPolicy = privacyCoordinator.buildPrivacyPolicy(
+        tab = tab,
+        pageUrl = pageUrl,
+        context = context,
+        topInsetPx = topInsetPx,
+        navigationGeneration = navigationGeneration,
+    )
 
-    private fun geckoBlocksPopups(tabId: String, url: String?) = usesGeckoEngine && developerSettings.volaGeckoBlocker &&
-        tabs.firstOrNull { it.id == tabId }?.let { sitePolicyFor(it, url, paused = false).blockAdsAndTrackers } == true
+    private fun geckoBlocksPopups(tabId: String, url: String?) =
+        privacyCoordinator.geckoBlocksPopups(tabId, url)
 
     private fun geckoContentTopInsetPx(tabId: String): Int {
         if (
@@ -10054,7 +8018,7 @@ class BrowserController(
             usesNativeSafeArea(tabId) ||
             tabId in automaticNativeTopSafeAreaTabIds ||
             webContentTopBarStates.containsKey(tabId) ||
-            tabId in browserEngineContentFullscreenTabIds
+            mediaCoordinator.isTabContentFullscreen(tabId)
         ) {
             return 0
         }
@@ -10077,11 +8041,8 @@ class BrowserController(
     private fun usesNativeSafeArea(tabId: String): Boolean =
         isSafeAreaForced(tabId) || isActiveFirefoxExtensionOptionsPage(tabId)
 
-    private fun isActiveFirefoxExtensionOptionsPage(tabId: String): Boolean {
-        val chrome = firefoxExtensionOptionsTabs[tabId] ?: return false
-        val url = tabs.firstOrNull { tab -> tab.id == tabId }?.url ?: return false
-        return chrome.owns(url)
-    }
+    private fun isActiveFirefoxExtensionOptionsPage(tabId: String): Boolean =
+        extensionCoordinator.isActiveFirefoxExtensionOptionsPage(tabId)
 
     private fun refreshGeckoContentTopInsetPolicies() {
         browserEngineSessions.forEach { (tabId, session) ->
@@ -10128,8 +8089,8 @@ class BrowserController(
         val runtime = externalLinkPreviewRuntime ?: return
         val state = externalLinkPreviewState ?: return
         val pageUrl = ExternalLinkPreviewRules.safeCurrentUrl(state.currentUrl) ?: return
-        val context = protectionRequestContexts[runtime.policyTab.id]
-            ?: protectionRequestContextFor(runtime.policyTab, pageUrl)
+        val context = privacyCoordinator.protectionContextOrNull(runtime.policyTab.id)
+            ?: privacyCoordinator.protectionRequestContextFor(runtime.policyTab, pageUrl)
         val dispatchUpdatedInsets = {
             if (forceNativeChanged && externalLinkPreviewRuntime === runtime) {
                 lastWindowInsets?.let { insets ->
@@ -10151,90 +8112,34 @@ class BrowserController(
     }
 
     private fun onGeckoPrivacyEvent(tabId: String, event: GeckoPrivacyEvent) {
-        event.statusBarBackdropNavigationGeneration?.let { navigationGeneration ->
-            if (navigationGenerations[tabId] != navigationGeneration) return
-            return pageSignals.onStatusBarBackdrop(tabId, event.statusBarBackdropThemeColor)
-        }
-        event.siteThemeColorNavigationGeneration?.let { navigationGeneration ->
-            if (navigationGenerations[tabId] != navigationGeneration) return
-            return pageSignals.onThemeColor(tabId, event.siteThemeColor)
-        }
-        event.readerAvailableNavigationGeneration?.let { navigationGeneration ->
-            if (navigationGenerations[tabId] != navigationGeneration) return
-            return pageSignals.onReaderAvailable(tabId, event.readerAvailable)
-        }
-        event.safeAreaFallbackNavigationGeneration?.let { navigationGeneration ->
-            if (event.safeAreaFallbackIsTopHeader) {
-                enableNativeTopHeaderSafeArea(
-                    tabId = tabId,
-                    navigationGeneration = navigationGeneration,
-                    reportedThemeColor = event.safeAreaFallbackThemeColor,
-                )
-            } else {
-                enableAutomaticNativeTopSafeArea(tabId, navigationGeneration)
+        privacyCoordinator.onGeckoPrivacyEvent(tabId, event) { pageSignalEvent ->
+            pageSignalEvent.statusBarBackdropNavigationGeneration?.let { navigationGeneration ->
+                if (navigationGenerations[tabId] != navigationGeneration) return@onGeckoPrivacyEvent
+                pageSignals.onStatusBarBackdrop(tabId, pageSignalEvent.statusBarBackdropThemeColor)
+                return@onGeckoPrivacyEvent
             }
-            return
-        }
-        val context = protectionRequestContexts[tabId] ?: return
-        if (event.isCloudflareChallengeResponse) {
-            val observedPageHost = event.pageUrl?.let(PrivacyRequestSanitizer::webHost) ?: return
-            if (observedPageHost != context.pageHost) return
-            captchaOffers.onMainFrameChallenge(
-                tabId,
-                event.requestUrl,
-                context.pageHost,
-                context.profileId,
-                context.navigationGeneration,
-            )
-            return
-        }
-        if (event.isCompatibilityObservation) {
-            val observedPageHost = event.pageUrl?.let(PrivacyRequestSanitizer::webHost) ?: return
-            if (observedPageHost != context.pageHost) return
-            federatedLoginOffers.onSubresourceRequest(
-                tabId,
-                event.requestUrl,
-                context.pageHost,
-                context.profileId,
-                context.navigationGeneration,
-            )
-            captchaOffers.onSubresourceRequest(
-                tabId,
-                event.requestUrl,
-                context.pageHost,
-                context.profileId,
-                context.navigationGeneration,
-            )
-            return
-        }
-        if (event.isBuiltIn) {
-            if (event.wasBlocked) {
-                queueBlockedRequest(
-                    tabId = tabId,
-                    requestUrl = event.requestUrl,
-                    pageUrl = event.pageUrl,
-                    expectedContext = context, source = event.source,
-                    decision = PrivacyRuleDecisionSummary(
-                        ruleId = null,
-                        label = activity.getString(R.string.filter_rule_builtin),
-                        action = PrivacyRuleDecisionAction.Block,
-                    ),
-                )
+            pageSignalEvent.siteThemeColorNavigationGeneration?.let { navigationGeneration ->
+                if (navigationGenerations[tabId] != navigationGeneration) return@onGeckoPrivacyEvent
+                pageSignals.onThemeColor(tabId, pageSignalEvent.siteThemeColor)
+                return@onGeckoPrivacyEvent
             }
-            return
+            pageSignalEvent.readerAvailableNavigationGeneration?.let { navigationGeneration ->
+                if (navigationGenerations[tabId] != navigationGeneration) return@onGeckoPrivacyEvent
+                pageSignals.onReaderAvailable(tabId, pageSignalEvent.readerAvailable)
+                return@onGeckoPrivacyEvent
+            }
+            pageSignalEvent.safeAreaFallbackNavigationGeneration?.let { navigationGeneration ->
+                if (pageSignalEvent.safeAreaFallbackIsTopHeader) {
+                    enableNativeTopHeaderSafeArea(
+                        tabId = tabId,
+                        navigationGeneration = navigationGeneration,
+                        reportedThemeColor = pageSignalEvent.safeAreaFallbackThemeColor,
+                    )
+                } else {
+                    enableAutomaticNativeTopSafeArea(tabId, navigationGeneration)
+                }
+            }
         }
-        val rule = filterRules.firstOrNull { candidate -> candidate.id == event.ruleId } ?: return
-        queueCandyRuleDecision(
-            tabId = tabId,
-            requestUrl = event.requestUrl,
-            pageUrl = event.pageUrl,
-            expectedContext = context,
-            decision = CandyRuleDecision(
-                action = if (event.wasBlocked) CandyDecisionAction.Block else CandyDecisionAction.Allow,
-                ruleId = rule.id,
-                rule = rule,
-            ),
-        )
     }
 
     private fun enableAutomaticNativeTopSafeArea(
@@ -10365,17 +8270,17 @@ class BrowserController(
                         tabFavicons.invalidate(event.tabId)
                     }
                 }
-                cancelPendingInlineMediaPlayerOpen(navigatingSession)
+                mediaCoordinator.cancelPendingInlineMediaPlayerOpen(navigatingSession)
                 navigatingSession.setInlineVideoPresentation(
                     identity = null,
                     expected = false,
                     onResult = {},
                 )
                 if (
-                    geckoMediaPresentation?.tabId == event.tabId &&
-                    geckoMediaPresentation?.inlineVideoIdentity != null
+                    mediaCoordinator.geckoMediaPresentation?.tabId == event.tabId &&
+                    mediaCoordinator.geckoMediaPresentation?.inlineVideoIdentity != null
                 ) {
-                    clearGeckoMediaPresentation()
+                    mediaCoordinator.clearGeckoMediaPresentation()
                 }
                 val nextNavigationGeneration =
                     navigationGenerations.getOrDefault(event.tabId, 0) + 1
@@ -10383,7 +8288,7 @@ class BrowserController(
                     currentDocumentUrl = pageUrls[event.tabId]
                         ?: tabs.firstOrNull { tab -> tab.id == event.tabId }?.url,
                     navigationAddress = event.address,
-                    mediaIsActive = geckoMediaStates[event.tabId]?.isActive == true,
+                    mediaIsActive = mediaCoordinator.hasActiveMediaState(event.tabId),
                 )
                 fun isCurrentNavigation(): Boolean = !destroyed &&
                     browserEngineSessions[event.tabId] === navigatingSession &&
@@ -10573,14 +8478,9 @@ class BrowserController(
                 crashedTabs.markCrashed(event.tabId)
                 externalNavigationGrants.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
-                browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
+                browserEngineSessions[event.tabId]?.let(mediaCoordinator::cancelPendingInlineMediaPlayerOpen)
                 cancelPendingGeckoPreviewCapture(event.tabId)
-                if (geckoMediaPresentation?.tabId == event.tabId) {
-                    clearGeckoMediaPresentation()
-                }
-                geckoMediaStates.remove(event.tabId)
-                inlineMediaPlayerReadyTabIds.remove(event.tabId)
-                browserEngineContentFullscreenTabIds.remove(event.tabId)
+                mediaCoordinator.clearTabMediaState(event.tabId)
                 val crashedBindings = geckoViewBindings.entries
                     .filter { (_, binding) -> binding.tabId == event.tabId }
                 crashedBindings.forEach { (host, _) -> geckoViewBindings.remove(host) }
@@ -10589,7 +8489,7 @@ class BrowserController(
                     (binding.view.parent as? ViewGroup)?.removeView(binding.view)
                 }
                 removeBrowserEngineSession(event.tabId)
-                reconcileInlineVideoGestureHapticOwner()
+                mediaCoordinator.reconcileInlineVideoGestureHapticOwner()
                 updateTab(event.tabId) { tab ->
                     tab.copy(isLoading = false, canGoBack = event.canGoBack, canGoForward = event.canGoForward, error = event.failureDescription, failureKind = event.failureKind, httpStatusCode = null)
                 }
@@ -10599,15 +8499,10 @@ class BrowserController(
                 externalNavigationGrants.remove(event.tabId)
                 externalAppNavigationRecoveries.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
-                browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
-                if (geckoMediaPresentation?.tabId == event.tabId) {
-                    clearGeckoMediaPresentation()
-                }
-                geckoMediaStates.remove(event.tabId)
-                inlineMediaPlayerReadyTabIds.remove(event.tabId)
-                browserEngineContentFullscreenTabIds.remove(event.tabId)
+                browserEngineSessions[event.tabId]?.let(mediaCoordinator::cancelPendingInlineMediaPlayerOpen)
+                mediaCoordinator.clearTabMediaState(event.tabId)
                 removeBrowserEngineSession(event.tabId)
-                reconcileInlineVideoGestureHapticOwner()
+                mediaCoordinator.reconcileInlineVideoGestureHapticOwner()
             }
         }
         if (
@@ -10635,10 +8530,7 @@ class BrowserController(
         addressBar.cancelAutoDockProbe(tabId)
         cancelPendingGeckoPreviewCapture(tabId)
         pageTranslation.forgetAttempt(tabId)
-        if (geckoMediaPresentation?.tabId == tabId) clearGeckoMediaPresentation()
-        geckoMediaStates.remove(tabId)
-        inlineMediaPlayerReadyTabIds.remove(tabId)
-        browserEngineContentFullscreenTabIds.remove(tabId)
+        mediaCoordinator.clearTabMediaState(tabId)
         val closingBindings = geckoViewBindings.entries
             .filter { (_, binding) -> binding.tabId == tabId }
         closingBindings.forEach { (host, _) -> geckoViewBindings.remove(host) }
@@ -10650,44 +8542,18 @@ class BrowserController(
             persistBrowserEngineSessionState(tabId, session)
             session.execute(BrowserEngineCommands.close())
         }
-        geckoFileUploadStager.release(tabId)
+        downloadsCoordinator.releaseStagedUploadsForTab(tabId)
     }
 
     /** Lets go of [tabId]'s engine session and what follows it; closing it is the caller's. */
     private fun removeBrowserEngineSession(tabId: String): AndroidBrowserEngineSessionPort? =
-        browserEngineSessions.remove(tabId)?.also(browserEngineMediaSessionIds::remove)
+        browserEngineSessions.remove(tabId)?.also(mediaCoordinator::removeSessionIdentity)
             .also { onDeviceTranslation.detach(tabId) }
 
     private fun persistBrowserEngineSessionState(
         tabId: String,
         session: AndroidBrowserEngineSessionPort,
-    ) {
-        val tab = tabs.firstOrNull { candidate -> candidate.id == tabId }
-        if (
-            tab == null ||
-            tab.url == BLANK_URL ||
-            tab.isIncognito ||
-            isSessionEphemeralTab(tabId) ||
-            isSyncedProfile(tab.profileId)
-        ) {
-            geckoSessionStateStore.delete(tabId)
-            webViewStateRepository.delete(tabId)
-            return
-        }
-        when (val captured = session.captureSessionState(transient = false)) {
-            is EngineSessionState.PlatformBundle -> webViewStateRepository.save(tabId, captured.bundle)
-            is EngineSessionState.Encoded -> {
-                val snapshot = GeckoSessionStateSnapshotRules.forPersistence(
-                    tabId = tab.id,
-                    profileId = tab.profileId,
-                    isPrivate = false,
-                    encodedState = captured.payload,
-                ) ?: return
-                geckoSessionStateStore.save(snapshot)
-            }
-            null -> Unit
-        }
-    }
+    ) = splitSessionCoordinator.persistEngineSessionState(tabId, session)
 
     private fun onBrowserEngineScroll(
         tabId: String,
@@ -10737,14 +8603,7 @@ class BrowserController(
         if (tabId == selectedTabId) scrollBarRefreshNonce++
     }
 
-    private fun scheduleResidentSessionTrim() {
-        if (residentSessionTrimScheduled || destroyed) return
-        residentSessionTrimScheduled = true
-        mainHandler.post {
-            residentSessionTrimScheduled = false
-            if (!destroyed) trimResidentSessions()
-        }
-    }
+    private fun scheduleResidentSessionTrim() = splitSessionCoordinator.scheduleResidentSessionTrim()
 
     private fun adaptiveDefaultResidentTabLimit(): Int {
         val activityManager = activity.getSystemService(ActivityManager::class.java)
@@ -10761,172 +8620,44 @@ class BrowserController(
         releaseActiveProfileTabSwitcherWallpaper()
     }
 
-    private fun trimResidentSessions(limit: Int = residentTabLimit) {
-        val evictionIds = residentSessionAccess.evictionOrder(browserEngineSessions.keys, protectedResidentTabIds(), limit)
-        if (evictionIds.isEmpty()) return
-        evictionIds.forEach(::evictResidentSession)
-        engineViewRevision++
-    }
+    private fun trimResidentSessions(limit: Int = residentTabLimit) =
+        splitSessionCoordinator.trimResidentSessions(limit)
 
-    private fun protectedResidentTabIds(): Set<String> = buildSet {
-        selectedTabId.takeIf(String::isNotBlank)?.let(::add)
-        splitView.companionTabId?.let(::add)
-        geckoMediaPresentation?.tabId?.let(::add)
-        pictureInPictureOwnerTabId?.let(::add)
-        permissionAccess.pendingTabId?.let(::add)
-        pendingHttpAuthChallenge?.tabId?.let(::add)
-        pendingFileChooser?.identity?.tabId?.let(::add)
+    private fun protectedResidentTabIds(): Set<String> =
+        splitSessionCoordinator.protectedResidentTabIds()
+
+    private fun extraProtectedResidentTabIds(): Set<String> = buildSet {
+        addAll(mediaCoordinator.activeProtectedTabIds())
+        downloadsCoordinator.pendingPermissionTabId?.let(::add)
+        downloadsCoordinator.pendingHttpAuthTabId?.let(::add)
+        downloadsCoordinator.pendingFileChooserTabId?.let(::add)
         addAll(pendingGeckoPreviewCaptures.keys)
         addAll(transientPopupTabIds)
         addAll(activeFederatedLoginFlowTabIds())
         blockedPopupOffer?.popupTabId?.let(::add)
         pendingPopupNavigations.forEach { (popupTabId, pending) -> add(popupTabId); add(pending.openerTabId) }
         pendingPopunderNavigations.values.forEach { pending -> add(pending.openerTabId); add(pending.popupTabId) }
-        browserEngineSessions.keys.filterTo(this) { id -> hasPermissionActivity(id) || geckoMediaStates[id]?.isPlaying == true }
+        browserEngineSessions.keys.filterTo(this) { id -> hasPermissionActivity(id) }
     }
 
-    private fun evictResidentSession(tabId: String) {
-        if (tabId !in browserEngineSessions) return
-        closeBrowserEngineSession(tabId)
-        residentSessionAccess.forget(tabId)
-        updateTab(tabId) { it.copy(isLoading = false) }
-    }
+    private fun evictResidentSession(tabId: String) =
+        splitSessionCoordinator.evictResidentSession(tabId)
 
-    private fun openUserScriptTab(request: UserScriptOpenTabRequest) {
-        val sourceTab = tabs.firstOrNull { tab -> tab.id == request.tabId } ?: return
-        if (
-            sourceTab.isIncognito ||
-            sourceTab.profileId != activeProfileId ||
-            browserEngineSessions[sourceTab.id] == null ||
-            userScripts.none { script ->
-                script.id == request.scriptId &&
-                    script.enabled &&
-                    UserScriptGrant.OpenInTab in script.grants
-            }
-        ) return
-        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(request.url) ?: return
-        if (request.active) {
-            createTab(
-                initialUrl = safeUrl,
-                isIncognito = false,
-                openerTabId = sourceTab.id,
-            )
-        } else {
-            createBackgroundTab(
-                initialUrl = safeUrl,
-                openerTabId = sourceTab.id,
-                isIncognito = false,
-            )
-        }
-    }
+    fun playActiveMedia() = mediaCoordinator.playActiveMedia()
 
-    fun playActiveMedia() {
-        if (isInPictureInPicture) {
-            pictureInPicturePlaybackExpected = true
-            resumePictureInPicturePlayback()
-        } else {
-            activeMediaCommandSession()?.executeMediaCommand(GeckoMediaCommand.Play)
-        }
-    }
+    fun pauseActiveMedia() = mediaCoordinator.pauseActiveMedia()
 
-    fun pauseActiveMedia() {
-        pictureInPicturePlaybackExpected = false
-        pictureInPicturePlaybackRetryGeneration++
-        activeMediaCommandSession()?.let { session ->
-            session.setPictureInPicturePlaybackExpected(false)
-            session.executeMediaCommand(GeckoMediaCommand.Pause)
-        }
-    }
+    fun stopActiveMedia() = mediaCoordinator.stopActiveMedia()
 
-    fun stopActiveMedia() {
-        pictureInPicturePlaybackExpected = false
-        pictureInPicturePlaybackRetryGeneration++
-        activeMediaCommandSession()?.let { session ->
-            session.setPictureInPicturePlaybackExpected(false)
-            session.executeMediaCommand(GeckoMediaCommand.Stop)
-        }
-    }
-
-    fun seekActiveMedia(positionMillis: Long) {
-        activeMediaCommandSession()?.seekMedia(positionMillis.coerceAtLeast(0L))
-    }
-
-    private fun activeMediaCommandSession(): AndroidBrowserEngineSessionPort? {
-        val pictureInPictureTabId = pictureInPictureOwnerTabId
-            ?.takeIf { isInPictureInPicture || pictureInPictureTransitionPending }
-        return browserEngineSessions[pictureInPictureTabId ?: selectedTabId]
-    }
-
-    private fun media3OwnerFor(tabId: String): GeckoMediaPlaybackOwner? {
-        val session = browserEngineSessions[tabId] ?: return null
-        val navigationGeneration = navigationGenerations[tabId] ?: return null
-        val engineSessionId = browserEngineMediaSessionIds.identityFor(session)
-        return GeckoMediaPlaybackOwner(tabId, engineSessionId, navigationGeneration)
-    }
+    fun seekActiveMedia(positionMillis: Long) = mediaCoordinator.seekActiveMedia(positionMillis)
 
     private fun invalidateMedia3OwnerFor(
         tabId: String,
         replaceForNavigation: Boolean = false,
-    ) = media3Ownership.invalidate(tabId, replaceForNavigation)
-    private fun presentationTabId(): String? =
-        geckoMediaPresentation?.tabId
+    ) = mediaCoordinator.invalidateMedia3OwnerFor(tabId, replaceForNavigation)
 
-    private fun presentationIsPrivate(): Boolean? = presentationTabId()?.let { tabId ->
-        tabs.firstOrNull { it.id == tabId }?.isIncognito
-    }
-
-    private fun cancelPendingHttpAuthChallenge(
-        tabId: String? = null,
-    ) {
-        val pending = pendingHttpAuthChallenge ?: return
-        if (tabId != null && pending.tabId != tabId) return
-        pendingHttpAuthChallenge = null
-        httpAuthPrompt = null
-        runCatching(pending.dismiss)
-        scheduleResidentSessionTrim()
-    }
-
-    private fun isHttpAuthChallengeCurrent(pending: PendingHttpAuthChallenge): Boolean =
-        !destroyed &&
-            isActivityResumed &&
-            selectedTabId == pending.tabId &&
-            (
-                pending.geckoSession?.let { session ->
-                    browserEngineSessions[pending.tabId] === session
-                } ?: true
-            ) &&
-            tabs.any { tab -> tab.id == pending.tabId } &&
-            navigationGenerations[pending.tabId] == pending.navigationGeneration
-
-    private fun cancelPendingWebPrompt(tabId: String? = null) {
-        val pending = pendingWebPrompt ?: return
-        if (tabId != null && pending.tabId != tabId) return
-        pendingWebPrompt = null
-        webPrompt = null
-        runCatching(pending.response::dismiss)
-    }
-
-    private fun isWebPromptCurrent(pending: PendingWebPrompt): Boolean =
-        !destroyed &&
-            isActivityResumed &&
-            selectedTabId == pending.tabId &&
-            browserEngineSessions[pending.tabId] === pending.session &&
-            navigationGenerations[pending.tabId] == pending.navigationGeneration
-
-    private fun clearPermissionActivity(tabId: String) {
-        permissionAccess.cancelPending(tabId)
-        pendingGeckoAndroidPermissionRequest
-            ?.takeIf { pending -> pending.tabId == tabId }
-            ?.let { pending ->
-                pendingGeckoAndroidPermissionRequest = null
-                pending.request.response.complete(false)
-            }
-        cancelPendingFileChooser(tabId)
-        cancelPendingHttpAuthChallenge(tabId)
-        cancelPendingWebPrompt(tabId)
-        popupPromptOffers.dismissFor(tabId)
-        permissionAccess.removeActiveForTab(tabId)
-    }
+    private fun clearPermissionActivity(tabId: String) =
+        downloadsCoordinator.clearPermissionActivity(tabId)
 
     private fun hasRuntimePermission(permission: String): Boolean =
         permission == Manifest.permission.POST_NOTIFICATIONS &&
@@ -10947,49 +8678,7 @@ class BrowserController(
         }.getOrDefault(false)
     }
 
-    private fun isFileChooserCurrent(identity: FileChooserIdentity): Boolean =
-        FileChooserRules.isCurrent(
-            identity,
-            FileChooserState(
-                selectedTabId = selectedTabId,
-                navigationGeneration = navigationGenerations[identity.tabId],
-                tabExists = tabs.any { it.id == identity.tabId } &&
-                    (
-                        pendingFileChooser?.geckoSession?.let { session ->
-                            browserEngineSessions[identity.tabId] === session
-                        } ?: (browserEngineSessions[identity.tabId] != null)
-                    ),
-                isActivityResumed = isActivityStarted && !destroyed,
-            ),
-        )
-
-    private fun cancelPendingFileChooser(tabId: String? = null) {
-        val pending = pendingFileChooser ?: return
-        if (tabId != null && pending.identity.tabId != tabId) return
-        pendingFileChooser = null
-        fileCaptures.settleAsync(fileChooserValidationExecutor, pending.captureOutput, keep = false)
-        pending.delivery.complete(null)
-        scheduleResidentSessionTrim()
-    }
-
-    private fun publishFullscreenVideoState() {
-        val presentation = geckoMediaPresentation
-        fullscreenVideoSourceRevision++
-        fullscreenVideoState = presentation?.let {
-            FullscreenVideoState(
-                tabId = it.tabId,
-                minimizedByUser = it.minimizedByUser,
-                sourceRevision = fullscreenVideoSourceRevision,
-                source = FullscreenVideoSource.GeckoView,
-                host = if (it.minimizedByUser || it.tabId != selectedTabId) {
-                    FullscreenVideoHost.Overlay
-                } else {
-                    FullscreenVideoHost.BrowserViewport
-                },
-            )
-        }
-        scheduleResidentSessionTrim()
-    }
+    private fun publishFullscreenVideoState() = mediaCoordinator.publishFullscreenVideoState()
 
     private fun isQuarantinedPopup(tabId: String): Boolean =
         blockedPopupOffer?.popupTabId == tabId
@@ -11014,7 +8703,7 @@ class BrowserController(
         val pending = pendingPopupNavigations[tabId]
             ?: return PopupNavigationDecision.Allow
         if (
-            isFederatedLoginCompatibilityEnabled(pending.openerTabId, pending.openerUrl) &&
+            privacyCoordinator.isFederatedLoginCompatibilityEnabled(pending.openerTabId, pending.openerUrl) &&
             FederatedLoginRules.isProviderNavigation(targetUrl)
         ) {
             federatedLoginPopupTabIds += tabId
@@ -11182,85 +8871,6 @@ class BrowserController(
         ).show()
     }
 
-    private fun queueBlockedRequest(
-        tabId: String,
-        requestUrl: String,
-        pageUrl: String?,
-        expectedContext: ProtectionRequestContext,
-        decision: PrivacyRuleDecisionSummary? = null, source: String? = null,
-    ) {
-        synchronized(privacyEventLock) {
-            if (destroyed || protectionRequestContexts[tabId] !== expectedContext) return
-            if (decision == null) {
-                privacyXRayRepository.record(tabId, requestUrl, pageUrl, source = source)
-            } else {
-                privacyXRayRepository.recordDecision(
-                    tabId = tabId,
-                    requestUrl = requestUrl,
-                    pageUrl = pageUrl,
-                    wasBlocked = true,
-                    decision = decision, source = source,
-                )
-            }
-            pendingBlockedCounts.computeIfAbsent(tabId) { AtomicInteger() }.incrementAndGet()
-            protectionReport.noteBlocked(tabId, requestUrl)
-            pendingPrivacyTabs += tabId
-            scheduleBlockerFlush()
-        }
-    }
-
-    private fun queueCandyRuleDecision(
-        tabId: String,
-        requestUrl: String,
-        pageUrl: String?,
-        expectedContext: ProtectionRequestContext,
-        decision: CandyRuleDecision,
-    ) {
-        synchronized(privacyEventLock) {
-            if (destroyed || protectionRequestContexts[tabId] !== expectedContext) return
-            expectedContext.pendingFilterHits
-                .computeIfAbsent(decision.ruleId) { AtomicInteger() }
-                .incrementAndGet()
-            if (decision.action == CandyDecisionAction.Allow) {
-                val requestHost = CandyHostCanonicalizer.webHost(requestUrl).orEmpty()
-                val reported = reportedAllowedDecisions.computeIfAbsent(tabId) {
-                    ConcurrentHashMap.newKeySet()
-                }
-                val key = "$requestHost\u0000${decision.ruleId}"
-                if (reported.size >= MAX_REPORTED_ALLOW_DECISIONS || !reported.add(key)) {
-                    scheduleBlockerFlush()
-                    return
-                }
-            }
-            val wasBlocked = decision.action == CandyDecisionAction.Block
-            privacyXRayRepository.recordDecision(
-                tabId = tabId,
-                requestUrl = requestUrl,
-                pageUrl = pageUrl,
-                wasBlocked = wasBlocked, source = "user_rule",
-                decision = PrivacyRuleDecisionSummary(
-                    ruleId = decision.ruleId,
-                    label = "${decision.rule.group} · ${decision.rule.id.take(8)}",
-                    action = if (wasBlocked) {
-                        PrivacyRuleDecisionAction.Block
-                    } else {
-                        PrivacyRuleDecisionAction.Allow
-                    },
-                ),
-            )
-            if (wasBlocked) pendingBlockedCounts.computeIfAbsent(tabId) { AtomicInteger() }
-                .incrementAndGet().also { protectionReport.noteBlocked(tabId, requestUrl) }
-            pendingPrivacyTabs += tabId
-            scheduleBlockerFlush()
-        }
-    }
-
-    private fun scheduleBlockerFlush() {
-        if (blockerFlushScheduled.compareAndSet(false, true)) {
-            mainHandler.postDelayed(blockerCountFlush, BLOCKER_COUNT_FLUSH_DELAY_MS)
-        }
-    }
-
     /** Remembers the loaded page in Recall (PRO28-03), unless it is private or Recall is off or clearing. */
     private fun captureRecall(tabId: String): Unit = RecallPageCapture.capture(
         repository = recallRepository,
@@ -11307,7 +8917,10 @@ class BrowserController(
         history += updated
     }
 
-    internal fun reloadFavorites() = profileFavorites.reload()
+    internal fun reloadFavorites() {
+        if (destroyed) return
+        profileFavorites.reload()
+    }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
         val index = tabs.indexOfFirst { it.id == tabId }
@@ -11524,68 +9137,6 @@ class BrowserController(
         )
     }
 
-    private val blockerCountFlush = object : Runnable {
-        override fun run() {
-            pendingBlockedCounts.forEach { (tabId, count) ->
-                val delta = count.getAndSet(0)
-                val tab = tabs.firstOrNull { it.id == tabId }
-                if (delta > 0 && tab != null) {
-                    updateTab(tabId) { it.copy(blockedCount = it.blockedCount + delta) }
-                    val isPrivate = tab.isIncognito || isSessionEphemeralTab(tabId)
-                    protectionReport.record(tabId, tab.url, delta, isPrivate, profileForId(tab.profileId)?.protection != null)
-                    privacySnapshots[tabId] = privacyXRayRepository.snapshot(tabId)
-                } else if (tab == null) {
-                    privacyXRayRepository.remove(tabId)
-                }
-            }
-            pendingBlockedCounts.entries.removeAll { (tabId, count) ->
-                count.get() == 0 && tabs.none { it.id == tabId }
-            }
-            pendingPrivacyTabs.toList().forEach { tabId ->
-                if (tabs.any { it.id == tabId }) {
-                    privacySnapshots[tabId] = privacyXRayRepository.snapshot(tabId)
-                }
-                pendingPrivacyTabs.remove(tabId)
-            }
-            protectionRequestContexts.values.forEach(::flushPendingFilterHits)
-            blockerFlushScheduled.set(false)
-            if (!destroyed &&
-                (
-                    pendingBlockedCounts.values.any { it.get() > 0 } ||
-                        protectionRequestContexts.values.any { context ->
-                            context.pendingFilterHits.values.any { it.get() > 0 }
-                        } ||
-                        pendingPrivacyTabs.isNotEmpty()
-                    ) &&
-                blockerFlushScheduled.compareAndSet(false, true)
-            ) {
-                mainHandler.postDelayed(this, BLOCKER_COUNT_FLUSH_DELAY_MS)
-            }
-        }
-    }
-
-    private fun flushPendingFilterHits(context: ProtectionRequestContext) {
-        context.pendingFilterHits.forEach { (ruleId, count) ->
-            val delta = count.getAndSet(0)
-            if (delta > 0) {
-                val index = filterRules.indexOfFirst { it.id == ruleId }
-                if (context.isIncognito) {
-                    filterBook.privateHits[ruleId] = (
-                        filterBook.privateHits.getOrDefault(ruleId, 0).toLong() + delta
-                        ).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                } else if (index >= 0) {
-                    val current = filterRules[index]
-                    filterRules[index] = current.copy(
-                        hitCount = (current.hitCount.toLong() + delta)
-                            .coerceAtMost(Int.MAX_VALUE.toLong())
-                            .toInt(),
-                    )
-                }
-            }
-        }
-        context.pendingFilterHits.entries.removeAll { (_, count) -> count.get() == 0 }
-    }
-
     private fun persist() {
         startupCoordinator.markPersisted()
         val reconciledStacks = TabStackRules.sanitized(tabStacks, tabs)
@@ -11610,13 +9161,13 @@ class BrowserController(
      * inactive, so neither the screen nor TalkBack can reach it.
      */
     private fun suspendLockedTabs(tabIds: Set<String>, hidesSelectedTab: Boolean) {
-        ListenSession.get(activity).closeForLockedAccess(lockedProfileIds, privateTabsLock.isLocked, tabs.any(BrowserTab::isIncognito))
+        ListenSession.get(activity.applicationContext).closeForLockedAccess(lockedProfileIds, privateTabsLock.isLocked, tabs.any(BrowserTab::isIncognito))
         tabIds.forEach { tabId -> invalidateMedia3OwnerFor(tabId) }
         tabIds.mapNotNull(browserEngineSessions::get)
             .forEach { session -> session.executeMediaCommand(GeckoMediaCommand.Pause) }
-        geckoMediaPresentation
+        mediaCoordinator.geckoMediaPresentation
             ?.takeIf { presentation -> presentation.tabId in tabIds }
-            ?.let { clearGeckoMediaPresentation() }
+            ?.let { mediaCoordinator.clearGeckoMediaPresentation() }
         if (hidesSelectedTab) {
             geckoViewBindings
                 .filterValues { binding -> binding.tabId == selectedTabId }
@@ -11627,7 +9178,7 @@ class BrowserController(
             externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
             engineViewRevision++
         }
-        notifyMediaStateChanged()
+        mediaCoordinator.notifyMediaStateChanged()
     }
 
     private fun <T> MutableList<T>.replaceWith(values: List<T>) {
@@ -11643,7 +9194,7 @@ class BrowserController(
     private fun isSessionEphemeralTab(tabId: String): Boolean =
         tabId in transientPopupTabIds ||
             tabId in federatedLoginPopupTabIds ||
-            tabId in firefoxExtensionOptionsTabs
+            extensionCoordinator.isOptionsTab(tabId)
 
     private fun activeFederatedLoginFlowTabIds(): Set<String> = buildSet {
         federatedLoginPopupTabIds.forEach { popupTabId ->
@@ -11797,17 +9348,16 @@ class BrowserController(
     ) {
         closeBrowserEngineSession(tabId)
         if (!preserveRestorableState) {
-            geckoSessionStateStore.delete(tabId)
-            webViewStateRepository.delete(tabId)
+            splitSessionCoordinator.deletePersistedStates(tabId)
         }
         clearPermissionActivity(tabId)
         clearPrivacyDataForTab(tabId)
-        residentSessionAccess.forget(tabId)
+        splitSessionCoordinator.forgetTab(tabId)
         navigationGenerations.remove(tabId)
         automaticNativeTopSafeAreaTabIds.remove(tabId)
         webContentTopBarStates.remove(tabId)
         pageSignals.clear(tabId)
-        firefoxExtensionOptionsTabs.remove(tabId)
+        extensionCoordinator.removeTab(tabId)
         clearExternalNavigationAuthorization(tabId)
         pageUrls.remove(tabId)
         historyVisits.remove(tabId)
@@ -11822,8 +9372,6 @@ class BrowserController(
         federatedLoginPopupTabIds.remove(tabId)
         federatedLoginCompatibilityTabIds.remove(tabId)
         if (blockedPopupOffer?.popupTabId == tabId) blockedPopupOffer = null
-        federatedLoginOffers.dismissFor(tabId)
-        captchaOffers.dismissFor(tabId)
         pageTranslation.dismissOfferFor(tabId)
         previewCache.remove(tabId)
         if (!preserveRestorableState) previewRepository.delete(tabId)
@@ -11835,7 +9383,7 @@ class BrowserController(
         closeBrowserEngineSession(tab.id)
 
         clearPrivacyDataForTab(tab.id)
-        residentSessionAccess.forget(tab.id)
+        splitSessionCoordinator.forgetTab(tab.id)
         navigationGenerations.remove(tab.id)
         pageUrls.remove(tab.id)
         addressBar.forgetTab(tab.id)
@@ -11848,9 +9396,7 @@ class BrowserController(
         federatedLoginPopupTabIds.remove(tab.id)
         federatedLoginCompatibilityTabIds.remove(tab.id)
         if (blockedPopupOffer?.popupTabId == tab.id) blockedPopupOffer = null
-        popupPromptOffers.dismissFor(tab.id)
-        federatedLoginOffers.dismissFor(tab.id)
-        captchaOffers.dismissFor(tab.id)
+        privacyCoordinator.popupPromptOffers.dismissFor(tab.id)
         pageTranslation.dismissOfferFor(tab.id)
         previewCache.remove(tab.id)
         previewRepository.delete(tab.id)
@@ -11893,7 +9439,7 @@ class BrowserController(
         val notificationTabs = SnoozeRestoreCoordinator.restoredNotificationTabs(
             result.tabs, result.restoredTabIds, profiles, profilesEnabled,
         )
-        SnoozeWakeNotifier(activity).notifyRestored(notificationTabs)
+        SnoozeWakeNotifier(activity.applicationContext).notifyRestored(notificationTabs)
         return result.restoredTabIds.size
     }
 
@@ -11913,113 +9459,31 @@ class BrowserController(
         tabId: String,
         clearTemporarySiteOverrides: Boolean = true,
     ) {
-        synchronized(privacyEventLock) { protectionRequestContexts.remove(tabId) }
-        resetPrivacyXRay(tabId)
+        privacyCoordinator.clearPrivacyDataForTab(tabId, clearTemporarySiteOverrides)
         pendingConsentCssUrls.remove(tabId)
-        temporarySiteExceptions.remove(tabId)
-        if (clearTemporarySiteOverrides) temporarySitePrivacyOverrides.remove(tabId)
-        federatedLoginOffers.forgetTab(tabId)
-        captchaOffers.forgetTab(tabId)
-        siteExceptionRevision++
     }
 
     /** The tab's X-Ray record and blocked count start over: the tab closed or left the site. */
-    private fun resetPrivacyXRay(tabId: String) {
-        synchronized(privacyEventLock) {
-            pendingBlockedCounts.remove(tabId).also { protectionReport.forgetTab(tabId) }
-            privacyXRayRepository.remove(tabId)
-            privacySnapshots.remove(tabId)
-            reportedAllowedDecisions.remove(tabId)
-        }
-        updateTab(tabId) { tab -> if (tab.blockedCount == 0) tab else tab.copy(blockedCount = 0) }
-    }
+    private fun resetPrivacyXRay(tabId: String) = privacyCoordinator.resetPrivacyXRay(tabId)
 
-    private fun isSiteProtectionPaused(tabId: String, pageUrl: String?): Boolean {
-        val context = protectionRequestContexts[tabId] ?: return false
-        return isSiteProtectionPaused(tabId, context, pageUrl)
-    }
-
-    private fun isSiteProtectionPaused(
-        tabId: String,
-        context: ProtectionRequestContext,
-        pageUrl: String?,
-    ): Boolean {
-        val pageHost = pageUrl?.let(PrivacyRequestSanitizer::webHost) ?: context.pageHost ?: return false
-        if (SiteExceptionRules.isPaused(pageHost, temporarySiteExceptions[tabId].orEmpty())) {
-            return true
-        }
-        return !context.isIncognito && SiteExceptionRules.isPaused(
-            pageHost,
-            permanentSiteExceptions[context.profileId].orEmpty(),
-        )
-    }
-
-    private fun updateProtectionRequestContext(tabId: String, pageUrl: String?) {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return
-        val context = protectionRequestContextFor(tab, pageUrl ?: tab.url)
-        synchronized(privacyEventLock) {
-            protectionRequestContexts[tabId] = context
-        }
-    }
+    private fun updateProtectionRequestContext(tabId: String, pageUrl: String?) =
+        privacyCoordinator.updateProtectionRequestContext(tabId, pageUrl)
 
     private fun protectionRequestContextFor(
         tab: BrowserTab,
         pageUrl: String,
-    ): ProtectionRequestContext {
-        val pageHost = PrivacyRequestSanitizer.webHost(pageUrl)
-        return ProtectionRequestContext(
-            profileId = tab.profileId,
-            isIncognito = tab.isIncognito,
-            storageKey = GeckoProfileStorageRules.privacyStorageKey(tab),
-            pageHost = pageHost,
-            cookieBannerRemovalDisabled = pageHost == null ||
-                isCookieBannerRemovalDisabled(tab, pageHost),
-            navigationGeneration = navigationGenerations.getOrDefault(tab.id, 0),
-        )
-    }
-
-    private fun siteExceptionHostsForTab(tabId: String): Set<String> {
-        val context = protectionRequestContexts[tabId] ?: return emptySet()
-        val temporary = temporarySiteExceptions[tabId].orEmpty()
-        return if (context.isIncognito) {
-            temporary
-        } else {
-            temporary + permanentSiteExceptions[context.profileId].orEmpty()
-        }
-    }
+    ): ProtectionRequestContext = privacyCoordinator.protectionRequestContextFor(tab, pageUrl)
 
     /** The site's resolved protection (v5 site protection levels), from its level and switches. */
-    internal fun sitePolicyFor(tab: BrowserTab, pageUrl: String?, paused: Boolean): SiteProtectionPolicy {
-        val host = PrivacyRequestSanitizer.webHost(pageUrl ?: tab.url)
-        val overrides = host?.let { sitePrivacyOverridesFor(tab)[it] }
-        return SiteProtectionRules.policy(
-            level = SiteProtectionRules.level(paused, overrides),
-            global = workerSettings,
-            overrides = overrides,
-            cookieBannerRemovalDisabledByDefault = bundledSitePrivacyDefaults.cookieBannerRemovalDisabled(host),
-        )
-    }
+    internal fun sitePolicyFor(tab: BrowserTab, pageUrl: String?, paused: Boolean): SiteProtectionPolicy =
+        privacyCoordinator.sitePolicyFor(tab, pageUrl, paused)
 
     /** Whether an AMP link may be rewritten to [publisherUrl]: not when the user kept AMP on that site. */
-    private fun deAmpsTo(tabId: String, publisherUrl: String): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return true
-        val host = PrivacyRequestSanitizer.webHost(publisherUrl) ?: return true
-        return sitePrivacyOverridesFor(tab)[host]?.deAmpDisabled != true
-    }
+    private fun deAmpsTo(tabId: String, publisherUrl: String): Boolean =
+        privacyCoordinator.deAmpsTo(tabId, publisherUrl)
 
-    private fun fingerprintingExceptionHosts(): Set<String> = SiteProtectionRules.fingerprintingExceptionHosts(
-        permanentSitePrivacyOverrides.values + temporarySitePrivacyOverrides.values,
-    )
-
-    /** Hands the engine its fingerprinting exceptions; an engine not started yet gets them at start. */
-    private fun pushFingerprintingExceptions() {
-        startupCoordinator.updateFingerprintingProtectionExceptions(fingerprintingExceptionHosts())
-    }
-
-    internal fun sitePrivacyOverrides(tabId: String): SitePrivacyOverrides? {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
-        return PrivacyRequestSanitizer.webHost(pageUrls[tabId] ?: tab.url)?.let { sitePrivacyOverridesFor(tab)[it] }
-    }
+    internal fun sitePrivacyOverrides(tabId: String): SitePrivacyOverrides? =
+        privacyCoordinator.sitePrivacyOverrides(tabId)
 
     internal fun supportsFingerprintingException(host: String): Boolean =
         browserEngineSessionFactory.supportsFingerprintingException(host)
@@ -12027,100 +9491,18 @@ class BrowserController(
     internal fun protectionCounts(tabId: String, onResult: (SiteProtectionCounts?) -> Unit) =
         browserEngineSessions[tabId]?.protectionCounts(onResult) ?: onResult(null)
 
-    private fun sitePrivacyOverridesFor(tab: BrowserTab): Map<String, SitePrivacyOverrides> {
-        val temporary = temporarySitePrivacyOverrides[tab.id].orEmpty()
-        if (tab.isIncognito) return temporary
-        val permanent = permanentSitePrivacyOverrides[tab.profileId].orEmpty()
-        if (temporary.isEmpty()) return permanent
-        return permanent + temporary
-    }
-
     private fun forcedVerticalScrollHostsForTab(
         tabId: String,
         pageUrl: String? = null,
-    ): Set<String> {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return emptySet()
-        val overridesByHost = sitePrivacyOverridesFor(tab)
-        val forcedHosts = overridesByHost.asSequence()
-            .filter { (_, overrides) -> overrides.forceVerticalScrolling == true }
-            .map { (host, _) -> host }
-            .toMutableSet()
-        val pageHost = PrivacyRequestSanitizer.webHost(pageUrl ?: pageUrls[tabId] ?: tab.url)
-        if (pageHost != null && SitePrivacyOverrideRules.forceVerticalScrolling(
-                overrides = overridesByHost[pageHost],
-                bundledDefault = bundledSitePrivacyDefaults.forceVerticalScrolling(pageHost),
-            )
-        ) {
-            forcedHosts += pageHost
-        }
-        return forcedHosts
-    }
+    ): Set<String> = privacyCoordinator.forcedVerticalScrollHostsForTab(tabId, pageUrl)
 
     private fun forcedPageZoomHostsForTab(
         tabId: String,
         pageUrl: String? = null,
-    ): Set<String> {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return emptySet()
-        val overridesByHost = sitePrivacyOverridesFor(tab)
-        val forcedHosts = overridesByHost.asSequence()
-            .filter { (_, overrides) -> overrides.forcePageZooming == true }
-            .map { (host, _) -> host }
-            .toMutableSet()
-        val pageHost = PrivacyRequestSanitizer.webHost(pageUrl ?: pageUrls[tabId] ?: tab.url)
-        if (pageHost != null && SitePrivacyOverrideRules.forcePageZooming(
-                overridesByHost[pageHost],
-            )
-        ) {
-            forcedHosts += pageHost
-        }
-        return forcedHosts
-    }
+    ): Set<String> = privacyCoordinator.forcedPageZoomHostsForTab(tabId, pageUrl)
 
-    private fun isCookieBannerRemovalDisabled(tab: BrowserTab, host: String): Boolean =
-        SitePrivacyOverrideRules.cookieBannerRemovalDisabled(
-            overrides = sitePrivacyOverridesFor(tab)[host],
-            bundledDefault = bundledSitePrivacyDefaults.cookieBannerRemovalDisabled(host),
-        )
-
-    private fun isForcedVerticalScrolling(tab: BrowserTab, host: String): Boolean =
-        SitePrivacyOverrideRules.forceVerticalScrolling(
-            overrides = sitePrivacyOverridesFor(tab)[host],
-            bundledDefault = bundledSitePrivacyDefaults.forceVerticalScrolling(host),
-        )
-
-    private fun isPageZoomingForced(tab: BrowserTab, host: String): Boolean =
-        SitePrivacyOverrideRules.forcePageZooming(sitePrivacyOverridesFor(tab)[host])
-
-    private fun isSafeAreaForced(tab: BrowserTab, host: String): Boolean =
-        SitePrivacyOverrideRules.forceSafeArea(sitePrivacyOverridesFor(tab)[host])
-
-    private fun isFederatedLoginCompatibilityEnabled(tab: BrowserTab, pageUrl: String?): Boolean {
-        val host = PrivacyRequestSanitizer.webHost(pageUrl ?: tab.url) ?: return false
-        return SitePrivacyOverrideRules.thirdPartyLoginAllowed(sitePrivacyOverridesFor(tab)[host])
-    }
-
-    private fun isFederatedLoginCompatibilityEnabled(tabId: String, pageUrl: String?): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        return isFederatedLoginCompatibilityEnabled(tab, pageUrl)
-    }
-
-    private fun isCaptchaCompatibilityEnabled(tab: BrowserTab, pageUrl: String?): Boolean {
-        val host = PrivacyRequestSanitizer.webHost(pageUrl ?: tab.url) ?: return false
-        return SitePrivacyOverrideRules.captchaCompatibilityAllowed(
-            sitePrivacyOverridesFor(tab)[host],
-        )
-    }
-
-    private fun isCaptchaCompatibilityEnabled(tabId: String, pageUrl: String?): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        return isCaptchaCompatibilityEnabled(tab, pageUrl)
-    }
-
-    private fun isSafeAreaForced(tabId: String): Boolean {
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        val host = PrivacyRequestSanitizer.webHost(pageUrls[tabId] ?: tab.url) ?: return false
-        return isSafeAreaForced(tab, host)
-    }
+    private fun isSafeAreaForced(tabId: String): Boolean =
+        privacyCoordinator.isSafeAreaForced(tabId)
 
     private fun isExternalLinkPreviewSafeAreaForced(view: View): Boolean {
         val runtime = externalLinkPreviewRuntime
@@ -12131,110 +9513,63 @@ class BrowserController(
             ?.currentUrl
             ?: runtime.policyTab.url
         val host = PrivacyRequestSanitizer.webHost(pageUrl) ?: return false
-        return isSafeAreaForced(runtime.policyTab, host)
+        return privacyCoordinator.isSafeAreaForced(runtime.policyTab, host)
     }
 
-    private fun isCookieBannerRemovalEnabled(tabId: String, pageUrl: String?): Boolean {
-        if (!workerSettings.hideCookieConsent || isSiteProtectionPaused(tabId, pageUrl)) return false
-        val tab = tabs.firstOrNull { it.id == tabId } ?: return false
-        val host = PrivacyRequestSanitizer.webHost(pageUrl ?: tab.url) ?: return false
-        return !isCookieBannerRemovalDisabled(tab, host)
-    }
+    private fun isCookieBannerRemovalEnabled(tabId: String, pageUrl: String?): Boolean =
+        privacyCoordinator.isCookieBannerRemovalEnabled(tabId, pageUrl)
 
-    internal fun reloadTabWithProtection(tabId: String) {
-        updateProtectionRequestContext(tabId, pageUrls[tabId])
-        val session = browserEngineSessionFor(tabId)
-        geckoPrivacyPolicyFor(tabId)?.let { policy ->
-            session.updatePrivacyPolicy(policy) {
-                session.execute(BrowserEngineCommands.reload())
-            }
-        }
-    }
+    internal fun reloadTabWithProtection(tabId: String) =
+        privacyCoordinator.reloadTabWithProtection(tabId)
 
-    internal fun refreshProtectionForProfile(profileId: String) {
-        tabs.asSequence()
-            .filter { tab -> tab.profileId == profileId && !tab.isIncognito }
-            .forEach { tab ->
-                updateProtectionRequestContext(tab.id, pageUrls[tab.id] ?: tab.url)
-                browserEngineSessions[tab.id]?.let { session ->
-                    geckoPrivacyPolicyFor(tab.id)?.let { policy ->
-                        session.updatePrivacyPolicy(policy)
-                    }
-                }
-            }
-    }
+    internal fun refreshProtectionForProfile(profileId: String) =
+        privacyCoordinator.refreshProtectionForProfile(profileId)
 
     private fun recreateEngineSessions(
         tabIds: Set<String>,
         reloadImmediately: Boolean = false,
-    ) {
-        if (tabIds.isEmpty()) return
-        tabIds.forEach(::closeBrowserEngineSession)
-        engineViewRevision++
-        if (reloadImmediately) {
-            tabIds.forEach { tabId ->
-                tabs.firstOrNull { tab -> tab.id == tabId && tab.url != BLANK_URL }
-                    ?.let { browserEngineSessionFor(tabId) }
-            }
-        }
-    }
+    ) = splitSessionCoordinator.recreateEngineSessions(tabIds, reloadImmediately)
 
-    private fun recreateSystemWebViewSessionsForAppearance() {
-        val tabIds = browserEngineSessions.keys.toSet()
-        if (tabIds.isEmpty()) return
-        browserEngineSessions.forEach { (tabId, session) ->
-            session.captureSessionState(transient = true)?.let { state ->
-                transientEngineSessionStates[tabId] = state
-            }
-        }
-        try {
-            recreateEngineSessions(tabIds, reloadImmediately = true)
-        } finally {
-            transientEngineSessionStates.keys.removeAll(tabIds)
-        }
-    }
+    private fun recreateSystemWebViewSessionsForAppearance() =
+        splitSessionCoordinator.recreateSystemWebViewSessionsForAppearance()
 
     private fun prepareIncognitoProfileForRemoval() {
         if (geckoLinkPeekBindings.isNotEmpty()) contentActions.dismiss()
     }
 
     private fun clearIncognitoProfile() {
-        ListenSession.get(activity).closeIfPrivate()
+        ListenSession.get(activity.applicationContext).closeIfPrivate()
         browserEngineSessionFactory.clearPrivateData()
         hiddenDistractions.endPrivateSession()
         siteDomainSettings.forEach(ProfileSiteDomains::clearPrivate)
-        permissionRepository.clearPrivateSession()
-        permissionAccess.touch()
+        downloadsCoordinator.onIncognitoCleared()
         filterBook.clearPrivate()
     }
 
     private fun updateSelectedTabId(tabId: String) {
-        if (selectedTabId != tabId) cancelPendingHttpAuthChallenge()
+        if (selectedTabId != tabId) downloadsCoordinator.cancelPendingHttpAuthChallenge()
         if (contentActions.sourceTabId != null && contentActions.sourceTabId != tabId) {
             contentActions.dismiss()
         }
         val previousTabId = selectedTabId
         if (
             previousTabId != tabId &&
-            geckoMediaPresentation?.tabId != previousTabId &&
+            mediaCoordinator.geckoMediaPresentation?.tabId != previousTabId &&
             previousTabId != splitView.companionTabId
         ) {
             browserEngineSessions[previousTabId]?.setActive(false)
         }
         selectedTabId = tabId
         if (previousTabId != tabId) {
-            popupPromptOffers.dismissFor(previousTabId)
+            privacyCoordinator.popupPromptOffers.dismissFor(previousTabId)
             refreshGeckoScrollMetricsPolicies(previousTabId, tabId)
-            publishFullscreenVideoState()
+            mediaCoordinator.publishFullscreenVideoState()
             browserEngineSessions[tabId]?.setActive(
                 isActivityResumed && externalLinkPreviewState == null && !isSelectedContentLocked,
             )
             if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
                 browserEngineSessionFactory.notifySelectedExtensionTabChanged()
-                castMediaCandidate = geckoMediaStates[tabId]?.let { state ->
-                    geckoCastMediaCandidate(tabId, state)
-                }
-                notifyMediaStateChanged()
+                mediaCoordinator.onSelectedTabChanged(tabId)
             }
         }
     }
@@ -12296,8 +9631,6 @@ class BrowserController(
     }
 
     private companion object {
-        val ANIMATION_POLICY_REVISIONS = AtomicLong(0L)
-        val PRIVACY_SIGNAL_REVISIONS = AtomicLong(0L)
         val ALL_WEB_ORIGINS = setOf("*")
         val WEB_SCHEMES = setOf("http", "https")
         val SAFE_AREA_INSET_TYPES =
@@ -12312,22 +9645,16 @@ class BrowserController(
             WindowInsetsCompat.Type.displayCutout(),
         )
         const val PREVIEW_CAPTURE_TIMEOUT_MS = 64L
-        const val CAMERA_FACING_EXTRA = "android.intent.extras.CAMERA_FACING"
-        const val CAMERA_FACING_BACK = 0
-        const val CAMERA_FACING_FRONT = 1
         const val GECKO_PREVIEW_CAPTURE_TIMEOUT_MS = 1_000L
         const val BOTTOM_BAR_COLLAPSE_THRESHOLD_DP = 24f
         const val BOTTOM_BAR_EXPAND_THRESHOLD_DP = 16f
-        const val BLOCKER_COUNT_FLUSH_DELAY_MS = 250L
         const val SYNC_REFRESH_INTERVAL_MILLIS = 15_000L
         const val FAVORITE_FAVICON_RECYCLE_DELAY_MILLIS = 64L
         const val MAX_COSMETIC_DOCUMENT_START_RULES = 64
         const val MAX_GENERIC_POLICY_HOST_LENGTH = 253
         const val MAX_GENERIC_POLICY_CACHE_ENTRIES = 64
-        const val MAX_REPORTED_ALLOW_DECISIONS = 64
         const val MAX_TLS_MAIN_FRAME_TARGETS = 16
         const val MAX_CONTEXT_LINK_TITLE_CHARS = 500
-        const val MAX_WEB_MEDIA_TITLE_LENGTH = 160
         const val MAX_WEB_MEDIA_ORIGIN_LENGTH = 255
         const val MAX_WEB_MEDIA_CHANNELS_PER_WEBVIEW = 32
         const val MAX_RETIRED_WEB_MEDIA_DOCUMENTS = 64
@@ -12335,65 +9662,13 @@ class BrowserController(
         const val WEB_MEDIA_RATE_WINDOW_MILLIS = 1_000L
         const val PICTURE_IN_PICTURE_FALLBACK_GRACE_MILLIS = 900L
         const val PICTURE_IN_PICTURE_EXIT_GUARD_DELAY_MILLIS = 350L
-        const val MEDIA_LAYOUT_RESTORATION_POLICY_TIMEOUT_MILLIS = 2_000L
-        val PICTURE_IN_PICTURE_PLAY_RETRY_DELAYS_MILLIS = longArrayOf(250L, 1_000L, 2_000L)
         val EXTERNAL_NAVIGATION_ROLLBACK_RESUME_RETRY_DELAYS_MILLIS =
             longArrayOf(250L, 1_000L)
-        const val PICTURE_IN_PICTURE_TRANSITION_TIMEOUT_MILLIS = 5_000L
         const val WEB_PICTURE_IN_PICTURE_FULLSCREEN_CLEANUP_DELAY_MILLIS = 250L
         const val WEB_PICTURE_IN_PICTURE_REQUEST_TIMEOUT_MILLIS = 5_000L
         const val WEB_PERMISSION_REQUEST_CODE = 7_041
         const val FILE_CHOOSER_REQUEST_CODE = 7_042
     }
-
-    private data class PendingHttpAuthChallenge(
-        val promptId: Long,
-        val tabId: String,
-            val geckoSession: AndroidBrowserEngineSessionPort?,
-        val navigationGeneration: Int,
-        val confirm: (String, String) -> Unit,
-        val dismiss: () -> Unit,
-    )
-
-    private data class PendingGeckoAndroidPermissionRequest(
-        val tabId: String,
-        val session: AndroidBrowserEngineSessionPort,
-        val navigationGeneration: Int,
-        val request: BrowserEngineAndroidPermissionRequest,
-    )
-
-    private data class PendingWebPrompt(
-        val promptId: Long,
-        val tabId: String,
-        val session: AndroidBrowserEngineSessionPort,
-        val navigationGeneration: Int,
-        val response: BrowserEngineWebPromptResponse,
-    )
-
-
-    private data class PendingFileChooser(
-        val identity: FileChooserIdentity,
-        val delivery: FileChooserResultDelivery<Array<Uri>?>,
-        val geckoSession: AndroidBrowserEngineSessionPort?,
-        val allowMultiple: Boolean,
-        val acceptTypes: Array<String>,
-        val captureOutput: FileCaptureOutput?,
-    )
-
-    private data class ProtectionRequestContext(
-        val profileId: String,
-        val isIncognito: Boolean,
-        val storageKey: String,
-        val pageHost: String?,
-        val cookieBannerRemovalDisabled: Boolean,
-        val navigationGeneration: Int,
-        val pendingFilterHits: ConcurrentHashMap<String, AtomicInteger> = ConcurrentHashMap(),
-    )
-
-    private data class LinkPeekProtectionState(
-        val pageUrl: String,
-        val requestContext: ProtectionRequestContext,
-    )
 }
 
 // Private by default: typed text is only sent to a suggestion provider after the user opts in.
