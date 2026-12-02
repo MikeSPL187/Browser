@@ -116,6 +116,7 @@ internal fun V5DiagnosticsSection(
                 V5ListGroup(
                     header = stringResource(R.string.v5_diagnostics_updates_header),
                     footer = stringResource(R.string.v5_diagnostics_updates_footer),
+                    horizontalInset = false,
                 ) {
                     V5ListRow(
                         title = stringResource(R.string.v5_diagnostics_auto_updates_title),
@@ -166,6 +167,7 @@ internal fun V5DiagnosticsSection(
             V5ListGroup(
                 header = stringResource(R.string.v5_diagnostics_crashes_header),
                 footer = stringResource(R.string.v5_diagnostics_crashes_footer),
+                horizontalInset = false,
             ) {
                 V5ListRow(
                     title = stringResource(R.string.v5_diagnostics_crash_reports_title),

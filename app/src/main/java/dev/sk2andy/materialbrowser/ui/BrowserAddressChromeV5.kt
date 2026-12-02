@@ -264,7 +264,6 @@ internal fun BrowserV5AddressEditor(
             .distinct()
     }
     var diskFavicons by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
-    val retiredDiskFavicons = remember { mutableListOf<Bitmap>() }
     LaunchedEffect(navUrls) {
         val missingUrls = navUrls.filterNot { it in tabFaviconsByUrl || it in diskFavicons }
         if (missingUrls.isEmpty()) return@LaunchedEffect
@@ -277,10 +276,9 @@ internal fun BrowserV5AddressEditor(
     }
     DisposableEffect(Unit) {
         onDispose {
-            (diskFavicons.values + retiredDiskFavicons).distinct().forEach { bitmap ->
+            diskFavicons.values.distinct().forEach { bitmap ->
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
-            retiredDiskFavicons.clear()
         }
     }
     val suggestionFavicons = remember(tabFaviconsByUrl, diskFavicons) {

@@ -4396,7 +4396,7 @@ class BrowserController(
             history.clear()
             history += historyMutation.history
         }
-        profileFavorites.forget(profileId)
+        profileFavorites.forget(profileId); closedTabsHistory.clearProfile(profileId)
         hiddenDistractions.forgetProfile(profileId)
         removedProfileTabIds.forEach(splitSessionCoordinator::deletePersistedStates)
         movedTabIds.forEach(extensionTabMuteOverrides::remove)
@@ -5777,7 +5777,7 @@ class BrowserController(
         if (index < 0) return
         val closingTab = tabs[index]
         if (!TabDeletionRules.canDelete(closingTab)) return
-        closedTabsHistory.record(closingTab, nowMillis)
+        if (!isSessionEphemeralTab(tabId) && !isSyncedProfile(closingTab.profileId)) closedTabsHistory.record(closingTab, nowMillis)
         val canUndo = ClosedTabUndoRules.canOffer(offerUndo, isClosedTabUndoEnabled, isSessionEphemeralTab(tabId),
             isSyncedProfile(closingTab.profileId), hiddenByLock = privateTabsLock.hides(closingTab))
         if (offerUndo) dismissClosedTabUndo()
@@ -7006,7 +7006,7 @@ class BrowserController(
     }
 
     fun clearBrowsingData() {
-        dismissClosedTabUndo()
+        dismissClosedTabUndo(); closedTabsHistory.clearAll()
         if (browsingDataClearPending) return
         browsingDataClearPending = true
         downloadsCoordinator.cancelPendingForClearBrowsingData()

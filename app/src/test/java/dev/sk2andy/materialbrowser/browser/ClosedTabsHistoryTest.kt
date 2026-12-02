@@ -59,4 +59,19 @@ class ClosedTabsHistoryTest {
         history.clearProfile("p2")
         assertTrue(history.entries.isEmpty())
     }
+
+    @Test
+    fun `clearProfile keeps other profiles and clearAll wipes everything`() {
+        val history = ClosedTabsHistory()
+        history.record("1", "https://a.example", "A", "p1", isPrivate = false, closedAtMillis = 1L)
+        history.record("2", "https://b.example", "B", "p2", isPrivate = false, closedAtMillis = 2L)
+        history.record("3", "https://c.example", "C", "p3", isPrivate = false, closedAtMillis = 3L)
+
+        history.clearProfile("p2")
+        assertEquals(listOf("3", "1"), history.entries.map { it.id })
+        assertTrue(history.entriesForProfile("p2").isEmpty())
+
+        history.clearAll()
+        assertTrue(history.entries.isEmpty())
+    }
 }

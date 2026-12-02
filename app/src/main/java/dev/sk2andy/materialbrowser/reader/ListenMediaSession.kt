@@ -204,9 +204,11 @@ internal class ListenMediaSession(
             release()
             return
         }
+        if (speechState.status == ReaderSpeechStatus.Initializing) {
+            return
+        }
         val session = ensureSession()
-        val isPlaying = speechState.status == ReaderSpeechStatus.Speaking ||
-            speechState.status == ReaderSpeechStatus.Initializing
+        val isPlaying = speechState.status == ReaderSpeechStatus.Speaking
         val redactedTitle = appContext.getString(R.string.v5_listen_private_notification_title)
         val displayTitle = ListenMediaRules.sanitizeNotificationTitle(
             title = item.title,

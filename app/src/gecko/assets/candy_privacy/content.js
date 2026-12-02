@@ -3147,7 +3147,7 @@ function extractCandyReaderPayload() {
     const tag = node.tagName.toLowerCase();
     if (tag === "figure") {
       const img = node.querySelector("img");
-      const imageUrl = safeHttpUrl(img?.src || attr(img, "src") || attr(img, "data-src"));
+      const imageUrl = safeHttpUrl(img?.src) || safeHttpUrl(attr(img, "src")) || safeHttpUrl(attr(img, "data-src"));
       if (!imageUrl) return;
       const captionNode = node.querySelector("figcaption");
       const caption = captionNode ? clean(textOf(captionNode), 600) : "";

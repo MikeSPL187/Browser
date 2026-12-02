@@ -100,7 +100,6 @@ internal fun AboutLegalSection(
         verticalArrangement = Arrangement.spacedBy(SettingsCardTokens.cardGap),
     ) {
         AboutHero(containerColor = cardColor)
-        V5DiagnosticsSection(onOpenUrl = onOpenUrl)
         SettingsCardHeader(stringResource(R.string.settings_about_group_legal))
         SettingsCard(containerColor = cardColor) {
             SettingsCardLinkRow(
@@ -127,6 +126,7 @@ internal fun AboutLegalSection(
                 modifier = Modifier.testTag(AboutLegalTestTags.Uassets),
             )
         }
+        V5DiagnosticsSection(onOpenUrl = onOpenUrl)
     }
 
     when (dialog) {

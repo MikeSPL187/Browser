@@ -396,4 +396,33 @@ for (const [engine, extract] of [["Gecko", extractWithGecko], ["System WebView",
       imageCaption: "Morning fog over the ridge",
     });
   });
+
+  test(`${engine} reader extraction falls back to data-src for lazy-loaded placeholder images`, () => {
+    const article = h(
+      "article",
+      {},
+      h("p", {}, "Lead paragraph describing the photo below in enough detail to stand as the story."),
+      h(
+        "figure",
+        {},
+        h("img", {
+          src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+          "data-src": "https://cdn.example/lazy-photo.webp",
+          alt: "Glacier valley",
+        }),
+        h("figcaption", {}, "Afternoon light in the valley"),
+      ),
+    );
+
+    const payload = extract(article);
+    const fig = JSON.parse(JSON.stringify(payload.blocks[1]));
+    assert.deepEqual(fig, {
+      kind: "figure",
+      level: 0,
+      text: "Afternoon light in the valley",
+      links: [],
+      imageUrl: "https://cdn.example/lazy-photo.webp",
+      imageCaption: "Afternoon light in the valley",
+    });
+  });
 }

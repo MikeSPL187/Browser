@@ -60,6 +60,7 @@ import dev.sk2andy.materialbrowser.shared.ui.WorkspaceIcons
 import dev.sk2andy.materialbrowser.browser.AddressResolver
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import dev.sk2andy.materialbrowser.browser.integration.markedSensitive
 import dev.sk2andy.materialbrowser.browser.isSynced
 import dev.sk2andy.materialbrowser.data.TabDeletionRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
@@ -187,9 +188,8 @@ private fun OverviewContent(
     val profileNames = controller.profiles.associate { item ->
         item.id to (item.name.ifBlank { null } ?: stringResource(R.string.v5_profile_untitled))
     }
-    val unlockedProfileIds = controller.profiles
-        .mapTo(hashSetOf()) { it.id }
-        .apply { removeAll(controller.lockedProfileIds) }
+    val unlockedProfiles = controller.profiles.filterNot { it.id in controller.lockedProfileIds }
+    val unlockedProfileIds = unlockedProfiles.mapTo(hashSetOf()) { it.id }
     val activeTabsModel = browserTabs.map {
         V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
     }
@@ -358,7 +358,7 @@ private fun OverviewContent(
             val actionTab = cardActionsTabId?.let(allTabsById::get)
             val canMoveActionTabToProfile = actionTab != null &&
                 controller.profilesEnabled &&
-                controller.profiles.any { candidate ->
+                unlockedProfiles.any { candidate ->
                     candidate.id != actionTab.profileId &&
                         (!actionTab.isIncognito || !candidate.isSynced)
                 }
@@ -388,21 +388,23 @@ private fun OverviewContent(
                     moveToProfileTabId = id
                 },
                 onCopyUrl = {
-                    val url = actionTab?.url ?: return@V5TabCardActionsSheet
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(url, url))
+                    val label = context.getString(R.string.v5_tab_action_copy_url)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(label, tab.url).markedSensitive(tab.isIncognito))
                     V5Feedback.show(context, R.string.v5_tab_url_copied)
                 },
                 onDuplicate = {
                     val tab = actionTab ?: return@V5TabCardActionsSheet
-                    if (tab.profileId != controller.activeProfileId) {
-                        controller.selectProfile(tab.profileId)
+                    if (tab.profileId != controller.activeProfileId && !controller.selectProfile(tab.profileId)) {
+                        return@V5TabCardActionsSheet
                     }
                     if (tab.id != controller.selectedTabId) {
                         controller.selectTab(tab.id)
                     }
-                    controller.duplicateSelectedTab()
-                    rootView.performV5Haptic(V5Haptic.Confirm)
+                    if (controller.selectedTabId == tab.id && controller.duplicateSelectedTab() != null) {
+                        rootView.performV5Haptic(V5Haptic.Confirm)
+                    }
                 },
                 onDismiss = { cardActionsTabId = null },
             )
@@ -410,7 +412,7 @@ private fun OverviewContent(
             if (moveProfileTab != null) {
                 MoveTabToProfileDialog(
                     tab = moveProfileTab,
-                    profiles = controller.profiles,
+                    profiles = unlockedProfiles,
                     onMove = { destinationProfileId ->
                         controller.moveTabToProfile(moveProfileTab.id, destinationProfileId)
                         moveToProfileTabId = null
@@ -422,11 +424,14 @@ private fun OverviewContent(
                 visible = recentlyClosedVisible,
                 entries = controller.closedTabsHistory.entriesForProfile(controller.activeProfileId),
                 onReopen = { record ->
-                    controller.closedTabsHistory.remove(record.id)
+                    val previousSelectedId = controller.selectedTabId
                     val newTabId = controller.createTab(initialUrl = record.url, isIncognito = false)
-                    exiting = true
-                    onSelect(newTabId)
-                    onClose()
+                    if (newTabId != previousSelectedId) {
+                        controller.closedTabsHistory.remove(record.id)
+                        exiting = true
+                        onSelect(newTabId)
+                        onClose()
+                    }
                 },
                 onClear = { controller.closedTabsHistory.clearProfile(controller.activeProfileId) },
                 onDismiss = { recentlyClosedVisible = false },

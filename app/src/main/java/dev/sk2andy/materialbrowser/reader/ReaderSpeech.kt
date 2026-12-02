@@ -94,10 +94,14 @@ class ReaderSpeechController(
                     engine?.setOnUtteranceProgressListener(listener)
                     engine?.setSpeechRate(speed)
                     applyRequestedLanguage()
-                    dispatch(ReaderSpeechEvent.Initialized)
-                    pendingContent?.let { content ->
-                        pendingContent = null
-                        play(content)
+                    val queued = pendingContent
+                    pendingContent = null
+                    dispatch(ReaderSpeechEvent.Initialized, notify = queued == null)
+                    if (queued != null) {
+                        play(queued)
+                        if (state.status == ReaderSpeechStatus.Ready) {
+                            onStateChanged?.invoke(state)
+                        }
                     }
                 } else {
                     pendingContent = null
@@ -110,7 +114,9 @@ class ReaderSpeechController(
     /** Configures the TTS voice language from a page BCP-47 tag with safe default fallback. */
     fun setLanguage(languageTag: String?) {
         requestedLanguageTag = ReaderExtractionContract.sanitizeLang(languageTag)
-        applyRequestedLanguage()
+        if (state.status != ReaderSpeechStatus.Initializing && state.status != ReaderSpeechStatus.Closed) {
+            applyRequestedLanguage()
+        }
     }
 
     override fun play(content: String) {
@@ -291,11 +297,11 @@ class ReaderSpeechController(
         }
     }
 
-    private fun dispatch(event: ReaderSpeechEvent) {
+    private fun dispatch(event: ReaderSpeechEvent, notify: Boolean = true) {
         val next = ReaderSpeechRules.reduce(state, event, text.length)
         if (next != state) {
             state = next
-            onStateChanged?.invoke(next)
+            if (notify) onStateChanged?.invoke(next)
         }
     }
 

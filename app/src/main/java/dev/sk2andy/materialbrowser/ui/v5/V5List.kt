@@ -90,10 +90,16 @@ fun V5ListGroup(
     header: String? = null,
     footer: String? = null,
     dividerInset: Dp = V5ListDefaults.dividerInsetWithIcon,
+    horizontalInset: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = V5Theme.colors
-    Column(modifier.fillMaxWidth().padding(horizontal = V5Spacing.marginPhone)) {
+    val groupModifier = if (horizontalInset) {
+        modifier.fillMaxWidth().padding(horizontal = V5Spacing.marginPhone)
+    } else {
+        modifier.fillMaxWidth()
+    }
+    Column(groupModifier) {
         if (header != null) {
             Text(
                 header,
