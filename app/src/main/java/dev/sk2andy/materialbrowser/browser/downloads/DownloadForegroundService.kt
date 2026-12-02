@@ -172,7 +172,7 @@ class DownloadForegroundService : Service() {
     }
 
     internal companion object {
-        const val FOREGROUND_NOTIFICATION_ID = 0x43414E45
+        const val FOREGROUND_NOTIFICATION_ID = 0x33414E45
         const val EXTRA_RUNNING_COUNT = "running_count"
 
         fun sync(context: Context) = DownloadForegroundServiceSync.sync(context)
