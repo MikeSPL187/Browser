@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.View
+import dev.sk2andy.materialbrowser.blocking.AdvancedFilterRules
 import dev.sk2andy.materialbrowser.blocking.PopupListFilter
 import dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
@@ -44,10 +45,15 @@ class PopupPromptOffersTest {
 
     @Test
     fun `policy delegates http targets to PopupListFilter and honors alwaysBlock and sitePaused`() {
+        val compiledPopupRules = buildString {
+            appendLine(AdvancedFilterRules.HEADER)
+            appendLine("# Rules: 1")
+            appendLine("B\tP\tads-popup.example\tKg\t-\t-\t*\t-")
+        }
         val listFilter = PopupListFilter(
-            loadWaitMillis = 1_000,
+            loadWaitMillis = 30_000,
             loadExemptSites = { "pay.bank.example" },
-            load = { "||ads-popup.example^\$popup" },
+            load = { compiledPopupRules },
         )
 
         assertEquals(
