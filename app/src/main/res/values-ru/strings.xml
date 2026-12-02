@@ -2558,4 +2558,48 @@
     </plurals>
     <string name="download_service_fallback_title">Идут загрузки</string>
     <string name="download_service_active_summary">Коснитесь, чтобы открыть загрузки</string>
+
+    <!-- Wave 4 PR-W4.4 -->
+    <string name="v5_favorites_row_options">Действия</string>
+    <string name="v5_favorites_edit">Изменить</string>
+    <string name="v5_favorites_edit_title">Изменить закладку</string>
+    <string name="v5_favorites_rename_folder_title">Переименовать папку</string>
+    <string name="v5_favorites_delete_folder_title">Удалить папку</string>
+    <string name="v5_favorites_delete_folder_message_empty">Удалить «%1$s»?</string>
+    <string name="v5_favorites_delete_folder_message_nonempty">Выберите, что сделать с закладками внутри «%1$s».</string>
+    <string name="v5_favorites_delete_keep_children">Удалить папку, сохранить закладки</string>
+    <string name="v5_favorites_delete_keep_children_subtitle">Закладки поднимутся на уровень выше</string>
+    <string name="v5_favorites_delete_with_children">Удалить папку вместе с содержимым</string>
+    <string name="v5_favorites_move_to_folder">Переместить в папку</string>
+    <string name="v5_favorites_save_to_folder">Папка</string>
+    <string name="v5_favorites_root_folder">Избранное (верхний уровень)</string>
+    <string name="v5_favorites_url_label">Адрес</string>
+    <string name="v5_favorites_invalid_url">Введите корректный адрес http:// или https://</string>
+    <string name="v5_favorites_save">Сохранить</string>
+    <string name="v5_listen_notification_channel_name">Чтение вслух</string>
+    <string name="v5_listen_notification_channel_description">Управление воспроизведением при прослушивании статей</string>
+    <string name="v5_listen_private_notification_title">Приватная страница</string>
+    <string name="v5_listen_play">Воспроизвести</string>
+    <string name="v5_listen_pause">Пауза</string>
+    <string name="v5_listen_stop">Остановить</string>
+    <string name="v5_listen_rewind_15s">Назад на 15 секунд</string>
+    <string name="v5_listen_forward_15s">Вперёд на 15 секунд</string>
+    <string name="v5_recently_closed_title">Недавно закрытые вкладки</string>
+    <string name="v5_recently_closed_empty">Нет недавно закрытых вкладок</string>
+    <string name="v5_recently_closed_clear">Очистить список</string>
+    <string name="v5_tab_action_copy_url">Копировать адрес</string>
+    <string name="v5_tab_url_copied">Адрес скопирован</string>
+    <string name="v5_diagnostics_updates_header">Обновления</string>
+    <string name="v5_diagnostics_updates_footer">Проверка загружает только сведения о релизе с GitHub без телеметрии.</string>
+    <string name="v5_diagnostics_auto_updates_title">Проверять обновления автоматически</string>
+    <string name="v5_diagnostics_auto_updates_summary">Проверять новые версии Vola при запуске</string>
+    <string name="v5_diagnostics_check_updates_title">Проверить обновления</string>
+    <string name="v5_diagnostics_checking_updates">Проверка…</string>
+    <string name="v5_diagnostics_up_to_date">Установлена последняя версия</string>
+    <string name="v5_diagnostics_crashes_header">Диагностика</string>
+    <string name="v5_diagnostics_crashes_footer">Отчёты о сбоях хранятся только на этом устройстве и не отправляются автоматически.</string>
+    <string name="v5_diagnostics_crash_reports_title">Локальные отчёты о сбоях</string>
+    <string name="v5_diagnostics_crashes_empty">Локальных отчётов о сбоях нет.</string>
+    <string name="v5_diagnostics_crashes_clear">Очистить отчёты</string>
+    <string name="v5_diagnostics_crashes_cleared">Отчёты о сбоях очищены</string>
 </resources>

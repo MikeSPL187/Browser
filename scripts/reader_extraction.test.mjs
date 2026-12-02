@@ -67,8 +67,28 @@ class FakeElement {
     return this.attributes.id || "";
   }
 
+  get className() {
+    return this.attributes.class || "";
+  }
+
   get href() {
     return this.attributes.href || "";
+  }
+
+  get src() {
+    return this.attributes.src || "";
+  }
+
+  get alt() {
+    return this.attributes.alt || "";
+  }
+
+  get lang() {
+    return this.attributes.lang || "";
+  }
+
+  getAttribute(name) {
+    return name in this.attributes ? this.attributes[name] : null;
   }
 
   get content() {
@@ -129,9 +149,19 @@ class FakeElement {
 const h = (tag, attributes, ...children) => new FakeElement(tag, attributes, children);
 
 function pageContext(...content) {
-  const body = h("body", {}, ...content);
-  const html = h("html", {}, body);
+  let htmlAttrs = {};
+  let headNodes = [];
+  let bodyNodes = content;
+  if (content.length === 1 && content[0]?.__pageConfig) {
+    htmlAttrs = content[0].htmlAttrs || {};
+    headNodes = content[0].head || [];
+    bodyNodes = content[0].body || [];
+  }
+  const head = h("head", {}, ...headNodes);
+  const body = h("body", {}, ...bodyNodes);
+  const html = h("html", htmlAttrs, head, body);
   const document = {
+    documentElement: html,
     body,
     title: "Nested article",
     querySelector: (selector) => html.querySelector(selector),
@@ -141,6 +171,7 @@ function pageContext(...content) {
     document,
     location: { href: "https://news.example/nested", hostname: "news.example" },
     getComputedStyle: () => ({}),
+    URL,
   });
 }
 
@@ -183,6 +214,7 @@ const expectedBlocks = [
     level: 0,
     text: "Inner item with a link",
     links: [{ label: "a link", url: "https://docs.example/inner" }],
+    spans: [{ start: 16, end: 22, style: "link", url: "https://docs.example/inner" }],
   },
   { kind: "listitem", level: 0, text: "Item with a paragraph", links: [] },
 ];
@@ -273,5 +305,95 @@ for (const [engine, extract] of [["Gecko", extractWithGecko], ["System WebView",
       JSON.parse(JSON.stringify(extract(teaser, story).blocks.map((block) => block.text))),
       ["The story itself, with more text than any teaser on the page around it."],
     );
+  });
+
+  test(`${engine} reader extraction penalizes comments, sidebars and link-heavy navs`, () => {
+    const linkList = h(
+      "div",
+      { class: "sidebar-related" },
+      h("p", {}, h("a", { href: "https://news.example/1" }, "Trending one with lots of anchor text")),
+      h("p", {}, h("a", { href: "https://news.example/2" }, "Trending two with lots of anchor text")),
+      h("p", {}, h("a", { href: "https://news.example/3" }, "Trending three with lots of anchor text")),
+    );
+    const story = h(
+      "div",
+      { class: "article-content" },
+      h("p", {}, "First real paragraph of the story, rich in prose, punctuation, and meaning."),
+      h("p", {}, "Second real paragraph continuing the report without boilerplate noise."),
+      h("div", { id: "comments" }, h("p", {}, "User comment that should be stripped out.")),
+    );
+
+    const payload = extract(linkList, story);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(payload.blocks.map((block) => block.text))),
+      [
+        "First real paragraph of the story, rich in prose, punctuation, and meaning.",
+        "Second real paragraph continuing the report without boilerplate noise.",
+      ],
+    );
+  });
+
+  test(`${engine} reader extraction emits structured inline spans, figures, byline and lang without innerHTML`, () => {
+    const page = {
+      __pageConfig: true,
+      htmlAttrs: { lang: "en-US" },
+      head: [h("meta", { name: "author", content: "Ada Lovelace" })],
+      body: [
+        h(
+          "article",
+          {},
+          h(
+            "p",
+            {},
+            "Use ",
+            h("strong", {}, "bold"),
+            ", ",
+            h("em", {}, "italic"),
+            ", ",
+            h("code", {}, "val x = 1"),
+            ", and ",
+            h("a", { href: "https://docs.example/spec" }, "the spec"),
+            " plus ",
+            h("a", { href: "javascript:alert(1)" }, "ignored"),
+            ".",
+          ),
+          h(
+            "figure",
+            {},
+            h("img", { src: "https://cdn.example/photo.jpg", alt: "Mountain ridge" }),
+            h("figcaption", {}, "Morning fog over the ridge"),
+          ),
+          h(
+            "figure",
+            {},
+            h("img", { src: "javascript:alert(2)", alt: "Bad" }),
+          ),
+        ),
+      ],
+    };
+
+    const payload = extract(page);
+    assert.equal(payload.byline, "Ada Lovelace");
+    assert.equal(payload.lang, "en-US");
+    assert.equal(payload.blocks.length, 2);
+
+    const para = JSON.parse(JSON.stringify(payload.blocks[0]));
+    assert.equal(para.text, "Use bold, italic, val x = 1, and the spec plus ignored.");
+    assert.deepEqual(para.spans, [
+      { start: 4, end: 8, style: "bold" },
+      { start: 10, end: 16, style: "italic" },
+      { start: 18, end: 27, style: "code" },
+      { start: 33, end: 41, style: "link", url: "https://docs.example/spec" },
+    ]);
+
+    const fig = JSON.parse(JSON.stringify(payload.blocks[1]));
+    assert.deepEqual(fig, {
+      kind: "figure",
+      level: 0,
+      text: "Morning fog over the ridge",
+      links: [],
+      imageUrl: "https://cdn.example/photo.jpg",
+      imageCaption: "Morning fog over the ridge",
+    });
   });
 }

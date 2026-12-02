@@ -18,6 +18,8 @@ data class V5OverviewTab(
     val title: String,
     val url: String,
     val isPrivate: Boolean,
+    val profileId: String? = null,
+    val profileName: String? = null,
 )
 
 data class V5OverviewCounts(val regular: Int, val private: Int)
@@ -95,6 +97,44 @@ object V5TabOverviewRules {
         title = V5OverviewTab::title,
         url = V5OverviewTab::url,
     )
+
+    /**
+     * Searches tabs across all unlocked profiles when [query] is non-blank in the regular segment.
+     * Locked profiles are strictly excluded; active profile matches appear first.
+     */
+    fun crossProfileVisibleTabs(
+        allTabs: List<V5OverviewTab>,
+        activeProfileId: String,
+        unlockedProfileIds: Set<String>,
+        privateSegment: Boolean,
+        query: String,
+        hidden: (V5OverviewTab) -> Boolean,
+    ): List<V5OverviewTab> {
+        if (query.isBlank() || privateSegment) {
+            return visibleTabs(
+                tabs = allTabs.filter { it.profileId == null || it.profileId == activeProfileId },
+                privateSegment = privateSegment,
+                query = query,
+                hidden = hidden,
+            )
+        }
+        val activeMatches = visibleTabs(
+            tabs = allTabs.filter { it.profileId == null || it.profileId == activeProfileId },
+            privateSegment = false,
+            query = query,
+            hidden = hidden,
+        )
+        val otherMatches = visibleTabs(
+            tabs = allTabs.filter { tab ->
+                val pid = tab.profileId
+                pid != null && pid != activeProfileId && pid in unlockedProfileIds
+            },
+            privateSegment = false,
+            query = query,
+            hidden = hidden,
+        )
+        return activeMatches + otherMatches
+    }
 
     /**
      * The segment to open on: the selected tab's, so the overview starts where the user is. With

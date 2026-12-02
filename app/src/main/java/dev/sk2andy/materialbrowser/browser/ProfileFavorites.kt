@@ -10,9 +10,11 @@ import dev.sk2andy.materialbrowser.data.BrowsingLibraryRules
 import dev.sk2andy.materialbrowser.data.CanonicalWebUrl
 import dev.sk2andy.materialbrowser.data.FavoriteBookmarkMergeResult
 import dev.sk2andy.materialbrowser.data.FavoriteEntry
+import dev.sk2andy.materialbrowser.data.FavoriteFolder
 import dev.sk2andy.materialbrowser.data.FavoriteLibrary
 import dev.sk2andy.materialbrowser.data.FavoriteMutation
 import dev.sk2andy.materialbrowser.data.FavoriteUndoRules
+import java.util.UUID
 
 /**
  * The favorites of the active profile (v5 V11: every profile keeps its own, as in Safari). Selecting
@@ -54,6 +56,49 @@ internal class ProfileFavorites(
     private val undoSnapshots = mutableMapOf<Long, FavoriteLibrary>()
 
     fun isFavorite(url: String): Boolean = BrowsingLibraryRules.isFavorite(favorites, url)
+
+    fun folderIdForUrl(url: String): String? {
+        val key = CanonicalWebUrl.key(url) ?: return null
+        return library.favorites.firstOrNull { CanonicalWebUrl.key(it.url) == key }?.parentFolderId
+    }
+
+    fun folderNameForUrl(url: String): String? {
+        val folderId = folderIdForUrl(url) ?: return null
+        return library.folders.firstOrNull { it.id == folderId }?.title
+    }
+
+    /** Moves an already-starred [url] into [destinationFolderId] (null for top-level Favorites). */
+    fun moveToFolder(url: String, destinationFolderId: String?): Boolean {
+        val id = profileId ?: return false
+        if (importInFlight) return false
+        val key = CanonicalWebUrl.key(url) ?: return false
+        val entry = library.favorites.firstOrNull { CanonicalWebUrl.key(it.url) == key } ?: return false
+        val updated = BrowsingFavoritesRules.move(library, entry.id, destinationFolderId)
+        if (updated == library) return false
+        revision++
+        undoSnapshots.clear()
+        apply(updated)
+        val snapshot = library
+        runInBackground { storage.save(id, snapshot) }
+        return true
+    }
+
+    /** Creates a new folder under [parentFolderId] and persists the active profile's favorites. */
+    fun createFolder(title: String, parentFolderId: String? = null): FavoriteFolder? {
+        val id = profileId ?: return null
+        if (importInFlight) return null
+        val safeTitle = title.trim().take(BrowsingFavoritesRules.MAX_FOLDER_TITLE_CHARS)
+        if (safeTitle.isEmpty()) return null
+        val folder = FavoriteFolder(id = UUID.randomUUID().toString(), title = safeTitle, parentFolderId = parentFolderId)
+        val updated = BrowsingFavoritesRules.addFolder(library, folder)
+        if (updated == library) return null
+        revision++
+        undoSnapshots.clear()
+        apply(updated)
+        val snapshot = library
+        runInBackground { storage.save(id, snapshot) }
+        return updated.folders.firstOrNull { it.id == folder.id }
+    }
 
     fun select(profileId: String) {
         requested = profileId

@@ -93,6 +93,7 @@ import kotlinx.coroutines.launch
 
 object V5NewTabTestTags {
     const val Page = "v5_new_tab"
+    const val Profile = "v5_new_tab_profile"
     const val Edit = "v5_new_tab_edit"
     const val Add = "v5_new_tab_add"
     const val Report = "v5_new_tab_report"
@@ -153,6 +154,8 @@ fun V5NewTab(
     onMovePinned: (id: String, toIndex: Int) -> Unit = { _, _ -> },
     onCopyFavorites: () -> Unit = {},
     onMoveTabs: () -> Unit = {},
+    /** Opens the profiles sheet when the profile chip is tapped; null keeps it non-interactive. */
+    onProfiles: (() -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -183,7 +186,7 @@ fun V5NewTab(
                 .padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space4),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
-            state.profileLabel?.let { ProfileChip(it, state.profileIcon) }
+            state.profileLabel?.let { ProfileChip(it, state.profileIcon, onProfiles) }
             state.fresh?.let { V5FreshTitle(it) }
             Pinned(
                 state = state,
@@ -206,12 +209,23 @@ fun V5NewTab(
 }
 
 @Composable
-private fun ProfileChip(label: String, icon: ImageVector?) {
+private fun ProfileChip(label: String, icon: ImageVector?, onClick: (() -> Unit)? = null) {
     val colors = V5Theme.colors
+    val chooseLabel = stringResource(R.string.v5_profiles_choose)
     Row(
         Modifier
+            .heightIn(min = V5Sizes.touchTarget)
             .clip(V5Theme.shapes.full)
             .background(colors.surface)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clickable(role = Role.Button, onClickLabel = chooseLabel, onClick = onClick)
+                        .testTag(V5NewTabTestTags.Profile)
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = V5Spacing.space1, end = V5Spacing.space4, top = V5Spacing.space1, bottom = V5Spacing.space1),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),

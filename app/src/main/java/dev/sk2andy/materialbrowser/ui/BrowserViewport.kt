@@ -542,6 +542,7 @@ internal fun BrowserViewport(
                         )
                     } else {
                         val profile = controller.profiles.firstOrNull { it.id == profileId }
+                        var newTabProfileSheet by remember { mutableStateOf(false) }
                         BrowserNewTabV5(
                             essentials = essentials.entriesFor(profileId),
                             essentialIcons = essentials.iconsByUrl,
@@ -571,6 +572,12 @@ internal fun BrowserViewport(
                             },
                             contentPadding = newTabPadding,
                             fresh = rememberNewTabFreshStart(controller, profileId, selectedTab.id),
+                            onProfiles = { newTabProfileSheet = true }.takeIf { controller.profilesEnabled },
+                        )
+                        BrowserProfileSheetV5(
+                            controller = controller,
+                            visible = newTabProfileSheet,
+                            onDismiss = { newTabProfileSheet = false },
                         )
                     }
                 }

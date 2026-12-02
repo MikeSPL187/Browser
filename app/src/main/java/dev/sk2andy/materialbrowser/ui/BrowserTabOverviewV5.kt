@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -55,10 +57,15 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.WorkspaceIcons
+import dev.sk2andy.materialbrowser.browser.AddressResolver
+import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import dev.sk2andy.materialbrowser.browser.isSynced
 import dev.sk2andy.materialbrowser.data.TabDeletionRules
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.v5.V5OverviewPrivateLock
 import dev.sk2andy.materialbrowser.ui.v5.V5ProfileDots
 import dev.sk2andy.materialbrowser.ui.v5.V5ProfileDotsRules
@@ -67,7 +74,9 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5OverviewTab
+import dev.sk2andy.materialbrowser.ui.v5.V5RecentlyClosedSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5TabCard
+import dev.sk2andy.materialbrowser.ui.v5.V5TabCardActionsSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5TabOverview
 import dev.sk2andy.materialbrowser.ui.v5.V5TabOverviewRules
 
@@ -174,12 +183,23 @@ private fun OverviewContent(
         heroFades = false
     }
     val browserTabs = controller.activeTabs
-    val byId = browserTabs.associateBy { it.id }
-    val tabs = browserTabs.map { V5OverviewTab(it.id, it.title, it.url, it.isIncognito) }
-    val lockedIds = browserTabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
+    val allTabsById = controller.tabs.associateBy { it.id }
+    val profileNames = controller.profiles.associate { item ->
+        item.id to (item.name.ifBlank { null } ?: stringResource(R.string.v5_profile_untitled))
+    }
+    val unlockedProfileIds = controller.profiles
+        .mapTo(hashSetOf()) { it.id }
+        .apply { removeAll(controller.lockedProfileIds) }
+    val activeTabsModel = browserTabs.map {
+        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    }
+    val allTabsModel = controller.tabs.map {
+        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    }
+    val lockedIds = controller.tabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
     val hidden: (V5OverviewTab) -> Boolean = { it.id in lockedIds }
-    val counts = V5TabOverviewRules.counts(tabs)
-    val lockedPrivate = V5TabOverviewRules.lockedPrivate(tabs, hidden)
+    val counts = V5TabOverviewRules.counts(activeTabsModel)
+    val lockedPrivate = V5TabOverviewRules.lockedPrivate(activeTabsModel, hidden)
     var query by rememberSaveable { mutableStateOf("") }
     var privateSegment by rememberSaveable {
         mutableStateOf(V5TabOverviewRules.initialSegmentIsPrivate(controller.selectedTab.isIncognito, counts))
@@ -190,8 +210,21 @@ private fun OverviewContent(
     }
     // The tabs «Close all» asked about: the ones on screen when it was chosen (О-1).
     var closeAllIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    val cards = V5TabOverviewRules.visibleTabs(tabs, privateSegment, query, hidden).mapNotNull { item ->
-        val tab = byId[item.id] ?: return@mapNotNull null
+    val visibleModel = if (controller.profilesEnabled) {
+        V5TabOverviewRules.crossProfileVisibleTabs(
+            allTabs = allTabsModel,
+            activeProfileId = controller.activeProfileId,
+            unlockedProfileIds = unlockedProfileIds,
+            privateSegment = privateSegment,
+            query = query,
+            hidden = hidden,
+        )
+    } else {
+        V5TabOverviewRules.visibleTabs(activeTabsModel, privateSegment, query, hidden)
+    }
+    val cards = visibleModel.mapNotNull { item ->
+        val tab = allTabsById[item.id] ?: return@mapNotNull null
+        val otherProfile = tab.profileId != controller.activeProfileId
         V5TabCard(
             id = tab.id,
             title = displayTabTitle(tab),
@@ -200,6 +233,7 @@ private fun OverviewContent(
             preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito || it.isRecycled }?.asImageBitmap(),
             favicon = controller.favicons[tab.id]?.takeUnless(Bitmap::isRecycled)?.asImageBitmap(),
             closable = TabDeletionRules.canDelete(tab),
+            profileBadge = item.profileName.takeIf { otherProfile },
         )
     }
     // Closed tabs and other segments leave no bounds behind for a hero to fly to.
@@ -208,6 +242,9 @@ private fun OverviewContent(
     // The profile's tab groups (V12a): the same groups the data keeps, in their order.
     val groups = controller.tabStackController.activeStacks.map { it.v5Group() }
     var groupSheet by remember { mutableStateOf<TabGroupSheetTarget?>(null) }
+    var cardActionsTabId by remember { mutableStateOf<String?>(null) }
+    var moveToProfileTabId by remember { mutableStateOf<String?>(null) }
+    var recentlyClosedVisible by remember { mutableStateOf(false) }
     var profileSheet by remember { mutableStateOf(false) }
     val profile = controller.profiles.firstOrNull { it.id == controller.activeProfileId }
     // The profiles the bar pages through, in the sheet's order (canvas «Overview»: dots on the chip).
@@ -248,6 +285,15 @@ private fun OverviewContent(
                 // the card grows back into the page.
                 onSelect = select@{ tabId ->
                     if (exiting) return@select
+                    val targetTab = allTabsById[tabId]
+                    if (targetTab != null && targetTab.profileId != controller.activeProfileId) {
+                        exiting = true
+                        if (controller.selectProfile(targetTab.profileId)) {
+                            onSelect(tabId)
+                        }
+                        onClose()
+                        return@select
+                    }
                     exiting = true
                     if (V5Motion.animationsEnabled && heroTabId == null &&
                         heroPreview(controller, tabId) != null && cardBounds[tabId] != null
@@ -294,9 +340,10 @@ private fun OverviewContent(
                 onCardBounds = { id, bounds -> if (cardBounds[id] != bounds) cardBounds[id] = bounds },
                 heroCardId = heroTabId,
                 onToggleGroup = { id -> if (!exiting) controller.tabStackController.toggleCollapsed(id) },
-                onCardLongPress = { id -> if (!exiting) groupSheet = TabGroupSheetTarget.Move(id) },
+                onCardLongPress = { id -> if (!exiting) cardActionsTabId = id },
                 onGroupLongPress = { id -> if (!exiting) groupSheet = TabGroupSheetTarget.Edit(id) },
                 onProfiles = { if (!exiting) profileSheet = true }.takeIf { controller.profilesEnabled },
+                onRecentlyClosed = { if (!exiting) recentlyClosedVisible = true },
             )
             val heroId = heroTabId
             val heroBitmap = heroId?.let { heroPreview(controller, it) }
@@ -308,6 +355,82 @@ private fun OverviewContent(
                     progress = hero.value,
                 )
             }
+            val actionTab = cardActionsTabId?.let(allTabsById::get)
+            val canMoveActionTabToProfile = actionTab != null &&
+                controller.profilesEnabled &&
+                controller.profiles.any { candidate ->
+                    candidate.id != actionTab.profileId &&
+                        (!actionTab.isIncognito || !candidate.isSynced)
+                }
+            val actionTabInActiveProfile = actionTab?.profileId == controller.activeProfileId
+            V5TabCardActionsSheet(
+                visible = actionTab != null,
+                title = actionTab?.let(::displayTabTitle).orEmpty(),
+                subtitle = actionTab?.url?.takeUnless { it == BLANK_URL }?.let(AddressResolver::displayText),
+                isPinned = actionTab?.isPinned == true,
+                canMoveToGroup = actionTabInActiveProfile,
+                canPin = actionTab != null && actionTabInActiveProfile && !actionTab.isIncognito,
+                canMoveToProfile = canMoveActionTabToProfile,
+                canCopyUrl = actionTab != null && actionTab.url != BLANK_URL,
+                canDuplicate = actionTab != null && actionTab.url != BLANK_URL,
+                onMoveToGroup = {
+                    val id = actionTab?.id ?: return@V5TabCardActionsSheet
+                    groupSheet = TabGroupSheetTarget.Move(id)
+                },
+                onTogglePin = {
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
+                    if (controller.tabOrder.setPinned(tab.id, !tab.isPinned)) {
+                        rootView.performV5Haptic(V5Haptic.Confirm)
+                    }
+                },
+                onMoveToProfile = {
+                    val id = actionTab?.id ?: return@V5TabCardActionsSheet
+                    moveToProfileTabId = id
+                },
+                onCopyUrl = {
+                    val url = actionTab?.url ?: return@V5TabCardActionsSheet
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(url, url))
+                    V5Feedback.show(context, R.string.v5_tab_url_copied)
+                },
+                onDuplicate = {
+                    val tab = actionTab ?: return@V5TabCardActionsSheet
+                    if (tab.profileId != controller.activeProfileId) {
+                        controller.selectProfile(tab.profileId)
+                    }
+                    if (tab.id != controller.selectedTabId) {
+                        controller.selectTab(tab.id)
+                    }
+                    controller.duplicateSelectedTab()
+                    rootView.performV5Haptic(V5Haptic.Confirm)
+                },
+                onDismiss = { cardActionsTabId = null },
+            )
+            val moveProfileTab = moveToProfileTabId?.let(allTabsById::get)
+            if (moveProfileTab != null) {
+                MoveTabToProfileDialog(
+                    tab = moveProfileTab,
+                    profiles = controller.profiles,
+                    onMove = { destinationProfileId ->
+                        controller.moveTabToProfile(moveProfileTab.id, destinationProfileId)
+                        moveToProfileTabId = null
+                    },
+                    onDismiss = { moveToProfileTabId = null },
+                )
+            }
+            V5RecentlyClosedSheet(
+                visible = recentlyClosedVisible,
+                entries = controller.closedTabsHistory.entriesForProfile(controller.activeProfileId),
+                onReopen = { record ->
+                    controller.closedTabsHistory.remove(record.id)
+                    val newTabId = controller.createTab(initialUrl = record.url, isIncognito = false)
+                    exiting = true
+                    onSelect(newTabId)
+                    onClose()
+                },
+                onClear = { controller.closedTabsHistory.clearProfile(controller.activeProfileId) },
+                onDismiss = { recentlyClosedVisible = false },
+            )
             BrowserTabGroupSheetsV5(controller, groupSheet, onTargetChange = { groupSheet = it })
             BrowserProfileSheetV5(controller, visible = profileSheet, onDismiss = { profileSheet = false })
         }

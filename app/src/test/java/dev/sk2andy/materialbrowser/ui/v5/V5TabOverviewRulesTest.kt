@@ -211,4 +211,34 @@ class V5TabOverviewRulesTest {
         assertEquals(4, V5TabOverviewRules.columns(availableWidthPx = 768, minCardPx = 180, gapPx = 12))
         assertEquals(6, V5TabOverviewRules.columns(availableWidthPx = 1248, minCardPx = 180, gapPx = 12))
     }
+
+    @Test
+    fun `cross-profile search includes unlocked profiles only and prioritizes active profile`() {
+        val activeMatch = V5OverviewTab("a1", "Kotlin Docs", "https://kotlinlang.org", false, "p1", "Personal")
+        val workMatch = V5OverviewTab("w1", "Kotlin Roadmap", "https://work.example/kotlin", false, "p2", "Work")
+        val lockedMatch = V5OverviewTab("l1", "Kotlin Secret", "https://locked.example/kotlin", false, "p3", "Vault")
+        val privateMatch = V5OverviewTab("pr1", "Kotlin Private", "https://priv.example/kotlin", true, "p2", "Work")
+        val all = listOf(workMatch, lockedMatch, privateMatch, activeMatch)
+
+        val found = V5TabOverviewRules.crossProfileVisibleTabs(
+            allTabs = all,
+            activeProfileId = "p1",
+            unlockedProfileIds = setOf("p1", "p2"),
+            privateSegment = false,
+            query = "kotlin",
+            hidden = { false },
+        )
+        assertEquals(listOf(activeMatch, workMatch), found)
+
+        // Blank query stays scoped to the active profile only.
+        val idle = V5TabOverviewRules.crossProfileVisibleTabs(
+            allTabs = all,
+            activeProfileId = "p1",
+            unlockedProfileIds = setOf("p1", "p2"),
+            privateSegment = false,
+            query = "",
+            hidden = { false },
+        )
+        assertEquals(listOf(activeMatch), idle)
+    }
 }

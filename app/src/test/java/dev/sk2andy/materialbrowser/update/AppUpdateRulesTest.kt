@@ -1,11 +1,19 @@
 package dev.sk2andy.materialbrowser.update
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppUpdateRulesTest {
+    @Test
+    fun `automatic update checks require both build flag and user preference`() {
+        assertTrue(AppUpdateRules.shouldCheckAutomatically(buildUpdatesEnabled = true, autoUpdateChecksEnabled = true))
+        assertFalse(AppUpdateRules.shouldCheckAutomatically(buildUpdatesEnabled = true, autoUpdateChecksEnabled = false))
+        assertFalse(AppUpdateRules.shouldCheckAutomatically(buildUpdatesEnabled = false, autoUpdateChecksEnabled = true))
+        assertFalse(AppUpdateRules.shouldCheckAutomatically(buildUpdatesEnabled = false, autoUpdateChecksEnabled = false))
+    }
     @Test
     fun `certificate trust selects matching release channel`() {
         assertEquals(

@@ -349,7 +349,7 @@ class BrowserController(
     val favicons = mutableStateMapOf<String, Bitmap>()
     val history = mutableStateListOf<HistoryEntry>()
     // Each local profile keeps its own favorites (v5 V11); a synced one shows those persist() keeps.
-    private val profileFavorites by lazy {
+    internal val profileFavorites by lazy {
         ProfileFavorites(
             storage = ProfileFavoritesStore(store),
             ownerOf = { id -> id.takeIf { localProfiles.any { it.id == id } } ?: localProfiles.firstOrNull()?.id ?: id },
@@ -468,7 +468,7 @@ class BrowserController(
         get() = recall.isEnabled
     internal var historyRecordingMode by mutableStateOf(HistoryRecordingMode.Enabled)
         private set
-    var searchSuggestionProvider by mutableStateOf(defaultSearchSuggestionProvider())
+    var searchSuggestionProvider by mutableStateOf(defaultSearchSuggestionProvider(searchEngine))
         private set
     var isHistorySuggestionsEnabled by mutableStateOf(true)
         private set
@@ -484,6 +484,7 @@ class BrowserController(
         private set
     var isClosedTabUndoEnabled by mutableStateOf(false)
         private set
+    internal val closedTabsHistory = ClosedTabsHistory()
     private val closedTabUndo = ClosedTabUndo<Bitmap>(
         postDelayed = { task, delayMillis -> mainHandler.postDelayed(task, delayMillis) },
         removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
@@ -1805,9 +1806,7 @@ class BrowserController(
         recall.restore(store.loadRecallEnabled())
         historyRecordingMode = historyRepository.recordingMode()
         if (!isRecallEnabled) recallRepository.clearAsync()
-        searchSuggestionProvider = store.loadSearchSuggestionProvider(
-            fallback = defaultSearchSuggestionProvider(),
-        )
+        searchSuggestionProvider = store.loadSearchSuggestionProvider(defaultSearchSuggestionProvider(searchEngine))
         isHistorySuggestionsEnabled = store.loadHistorySuggestionsEnabled()
         dismissResistancePercent = store.loadDismissResistancePercent()
         tabOverviewMode = store.loadTabOverviewMode()
@@ -5778,6 +5777,7 @@ class BrowserController(
         if (index < 0) return
         val closingTab = tabs[index]
         if (!TabDeletionRules.canDelete(closingTab)) return
+        closedTabsHistory.record(closingTab, nowMillis)
         val canUndo = ClosedTabUndoRules.canOffer(offerUndo, isClosedTabUndoEnabled, isSessionEphemeralTab(tabId),
             isSyncedProfile(closingTab.profileId), hiddenByLock = privateTabsLock.hides(closingTab))
         if (offerUndo) dismissClosedTabUndo()
@@ -6897,6 +6897,7 @@ class BrowserController(
     fun updateSearchEngine(engine: SearchEngine) {
         searchEngine = engine
         store.saveSearchEngine(engine)
+        if (!store.hasExplicitSearchSuggestionProvider()) searchSuggestionProvider = defaultSearchSuggestionProvider(engine)
     }
 
     fun updatePageTranslationProvider(provider: PageTranslationProvider) {
@@ -9671,6 +9672,5 @@ class BrowserController(
     }
 }
 
-// Private by default: typed text is only sent to a suggestion provider after the user opts in.
-private fun defaultSearchSuggestionProvider(): SearchSuggestionProvider =
-    SearchSuggestionProvider.None
+private fun defaultSearchSuggestionProvider(engine: SearchEngine): SearchSuggestionProvider =
+    SearchSuggestionProvider.forSearchEngine(engine)

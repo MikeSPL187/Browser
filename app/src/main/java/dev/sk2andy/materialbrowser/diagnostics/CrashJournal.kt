@@ -35,6 +35,17 @@ internal object CrashJournalStorage {
             runCatching { File(directory, file.fileName).readText() }.getOrNull()
         },
     )
+
+    fun clearAll(directory: File): Int {
+        val files = listReports(directory)
+        var deleted = 0
+        files.forEach { report ->
+            if (runCatching { File(directory, report.fileName).delete() }.getOrDefault(false)) {
+                deleted++
+            }
+        }
+        return deleted
+    }
 }
 
 /**
@@ -106,6 +117,18 @@ internal class CrashJournal(context: Context) {
     /** Every stored report, newest first, as one text. */
     @WorkerThread
     fun combinedText(): String = CrashJournalStorage.readCombined(directory)
+
+    /** Number of locally stored crash reports. */
+    @WorkerThread
+    fun reportCount(): Int = reportFiles().size
+
+    /** Deletes all locally stored crash reports and resets the last-seen marker. */
+    @WorkerThread
+    fun clearAll(): Int {
+        val deleted = CrashJournalStorage.clearAll(directory)
+        preferences.edit { remove(KEY_LAST_SEEN) }
+        return deleted
+    }
 
     fun markSeen() {
         val newest = reportFiles().maxOfOrNull(CrashReportFile::timeMillis) ?: return

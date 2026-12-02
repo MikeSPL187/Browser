@@ -65,11 +65,30 @@ class V5SuggestionLayoutTest {
     }
 
     @Test
-    fun `groups keep the order the suggestions came in`() {
-        val other = AddressSuggestionItem.Navigation(AddressSuggestion("https://a.ru", "A"))
-        val layout = V5SuggestionLayoutRules.layout(listOf(history, other, openTab), query = "a")
-        assertEquals(listOf(history, other), layout.sections.single().items)
+    fun `groups keep input order on equal match strength`() {
+        val first = AddressSuggestionItem.Navigation(AddressSuggestion("https://one.ru", "Alpha one"))
+        val second = AddressSuggestionItem.Navigation(AddressSuggestion("https://two.ru", "Alpha two"))
+        val layout = V5SuggestionLayoutRules.layout(listOf(first, second, openTab), query = "alpha")
+        assertEquals(listOf(first, second), layout.sections.single().items)
         assertTrue(V5SuggestionLayoutRules.layout(emptyList(), "a").isEmpty)
+    }
+
+    @Test
+    fun `local suggestions rank by match strength host prefix then host substring then title prefix then title substring`() {
+        val titleSubstring = AddressSuggestionItem.Navigation(AddressSuggestion("https://z.example", "My news hub"))
+        val titlePrefix = AddressSuggestionItem.Navigation(AddressSuggestion("https://y.example", "News daily"))
+        val hostSubstring = AddressSuggestionItem.Navigation(AddressSuggestion("https://mynews.example", "Portal"))
+        val hostPrefix = AddressSuggestionItem.Navigation(AddressSuggestion("https://news.example", "Front"))
+
+        val layout = V5SuggestionLayoutRules.layout(
+            listOf(titleSubstring, titlePrefix, hostSubstring, hostPrefix),
+            query = "news",
+        )
+        assertEquals(hostPrefix, layout.best)
+        assertEquals(
+            listOf(hostSubstring, titlePrefix, titleSubstring),
+            layout.sections.single().items,
+        )
     }
 
     @Test

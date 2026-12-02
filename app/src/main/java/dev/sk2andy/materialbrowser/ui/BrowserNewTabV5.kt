@@ -51,6 +51,7 @@ internal fun BrowserNewTabV5(
     protection: NewTabProtection?,
     contentPadding: PaddingValues,
     fresh: NewTabFreshStart? = null,
+    onProfiles: (() -> Unit)? = null,
 ) {
     var reportVisible by rememberSaveable { mutableStateOf(false) }
     var addVisible by rememberSaveable { mutableStateOf(false) }
@@ -97,6 +98,7 @@ internal fun BrowserNewTabV5(
             contentPadding = contentPadding,
             onCopyFavorites = { fresh?.onCopyFavorites?.invoke() },
             onMoveTabs = { moveVisible = true },
+            onProfiles = onProfiles,
         )
         if (fresh != null) {
             val movableIcons = rememberImageBitmaps(fresh.favicons)

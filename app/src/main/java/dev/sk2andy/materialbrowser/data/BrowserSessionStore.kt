@@ -1123,6 +1123,10 @@ class BrowserSessionStore internal constructor(
         }
     }
 
+    fun hasExplicitSearchSuggestionProvider(): Boolean = synchronized(STORE_LOCK) {
+        preferences.contains(KEY_SEARCH_SUGGESTION_PROVIDER)
+    }
+
     fun loadSearchSuggestionProvider(
         fallback: SearchSuggestionProvider = SearchSuggestionProvider.DuckDuckGo,
     ): SearchSuggestionProvider = synchronized(STORE_LOCK) {
@@ -1339,6 +1343,30 @@ class BrowserSessionStore internal constructor(
         synchronized(COMMIT_LOCK) {
             synchronized(STORE_LOCK) {
                 preferences.edit().putString(KEY_EXTERNAL_APP_LINK_HANDLING, handling.stableId).apply()
+            }
+        }
+    }
+
+    fun loadListenSpeechSpeed(): Float = synchronized(STORE_LOCK) {
+        preferences.getFloat(KEY_LISTEN_SPEECH_SPEED, 1f)
+    }
+
+    fun saveListenSpeechSpeed(speed: Float) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putFloat(KEY_LISTEN_SPEECH_SPEED, speed).apply()
+            }
+        }
+    }
+
+    fun loadAutoUpdateChecksEnabled(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(KEY_AUTO_UPDATE_CHECKS_ENABLED, true)
+    }
+
+    fun saveAutoUpdateChecksEnabled(enabled: Boolean) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_AUTO_UPDATE_CHECKS_ENABLED, enabled).apply()
             }
         }
     }
@@ -2016,6 +2044,8 @@ class BrowserSessionStore internal constructor(
         const val KEY_COMPACT_MODE = "compact_mode"
         const val KEY_EXTERNAL_LINK_PREVIEW_ENABLED = "external_link_preview_enabled"
         const val KEY_EXTERNAL_APP_LINK_HANDLING = "external_app_link_handling"
+        const val KEY_LISTEN_SPEECH_SPEED = "listen_speech_speed"
+        const val KEY_AUTO_UPDATE_CHECKS_ENABLED = "auto_update_checks_enabled"
         const val KEY_LINK_LONG_PRESS_ACTION = "link_long_press_action"
         const val KEY_ADDRESS_BAR_LONG_PRESS_ACTION = "address_bar_long_press_action"
         const val KEY_ADDRESS_BAR_ACTION_LAYOUT = "address_bar_action_layout"

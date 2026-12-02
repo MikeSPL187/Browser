@@ -324,6 +324,16 @@ internal fun BoxScope.BrowserAddressChrome(
     // them show through while empty (V28, B6a). A command's answer is a line in the editor above
     // the field, as above the bar.
     if (addressEditorVisible) {
+        val tabFaviconsByUrl = remember(controller.tabs.toList(), controller.favicons.toMap()) {
+            buildMap {
+                controller.tabs.forEach { tab ->
+                    val bitmap = controller.favicons[tab.id]
+                    if (bitmap != null && !bitmap.isRecycled && tab.url != BLANK_URL) {
+                        put(tab.url, bitmap)
+                    }
+                }
+            }
+        }
         BrowserV5AddressEditor(
             selectedTab = selectedTab,
             accent = controller.v5Accent,
@@ -343,6 +353,7 @@ internal fun BoxScope.BrowserAddressChrome(
             commandFeedback = commandFeedback,
             searchEngine = controller.searchEngine.displayName,
             backdrop = rememberPageBackdrop(controller, selectedTab, visible = true),
+            tabFaviconsByUrl = tabFaviconsByUrl,
             onFindOnPage = { query ->
                 onAddressEditorDismiss()
                 if (controller.openFindInPage()) controller.updateFindInPageQuery(query)
