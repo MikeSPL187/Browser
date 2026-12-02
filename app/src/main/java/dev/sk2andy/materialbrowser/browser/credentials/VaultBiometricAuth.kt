@@ -1,7 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.credentials
 
 import android.content.Context
-import androidx.annotation.StringRes
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -94,7 +93,7 @@ internal object VaultBiometricPromptRunner {
         onPromptUpdated: (BiometricPrompt?) -> Unit = {},
         onWrapperReady: (VaultKeyWrapper) -> Unit,
         onNoScreenLock: () -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         if (isClosed()) {
             onError(null)
@@ -124,7 +123,7 @@ internal object VaultBiometricPromptRunner {
         onWrapperReady: (VaultKeyWrapper) -> Unit,
         onNoScreenLock: () -> Unit,
         onKeyLostOrRefused: (VaultOpenResult) -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         if (isClosed()) {
             onError(null)
@@ -164,7 +163,7 @@ internal object VaultBiometricPromptRunner {
         isClosed: () -> Boolean,
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onWrapperReady: (VaultKeyWrapper) -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         if (isClosed()) {
             onError(null)
@@ -224,7 +223,7 @@ internal object VaultBiometricPromptRunner {
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onWrapperReady: (VaultKeyWrapper) -> Unit,
         onKeyLostOrRefused: (VaultOpenResult) -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         if (isClosed()) {
             onError(null)
@@ -290,7 +289,7 @@ internal object VaultBiometricPromptRunner {
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onSucceeded: (javax.crypto.Cipher?) -> Unit,
         onFallback: () -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         val negativeText = activity.getString(
             if (hasFallback) R.string.passwords_use_screen_lock else R.string.action_cancel,
@@ -342,7 +341,7 @@ internal object VaultBiometricPromptRunner {
         authenticators: Int,
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onSucceeded: () -> Unit,
-        onError: (@StringRes Int?) -> Unit,
+        onError: (Int?) -> Unit,
     ) {
         val prompt = BiometricPrompt(
             activity,
