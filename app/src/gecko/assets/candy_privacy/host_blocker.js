@@ -34,45 +34,79 @@
     return hosts;
   }
 
-  // A strictly sorted host list, searched in place (SortedHostIndex in Kotlin).
+  // A strictly sorted host list, packed into one ASCII Uint8Array + Uint32Array(count + 1) offsets
+  // (matching SortedHostIndex in Kotlin), so the source string is collected immediately.
   function sortedHostIndex(text) {
     const source = String(text || "");
-    const starts = [];
-    const ends = [];
+    let count = 0;
+    let totalBytes = 0;
+    let prevStart = -1;
+    let prevEnd = -1;
     let start = 0;
     while (start < source.length) {
       let end = source.indexOf("\n", start);
       if (end < 0) end = source.length;
       const contentEnd = end > start && source.charCodeAt(end - 1) === 13 ? end - 1 : end;
       if (contentEnd > start && source.charCodeAt(start) !== 35) {
-        if (starts.length > 0 &&
-          compareRange(source, starts[starts.length - 1], ends[ends.length - 1], start, contentEnd) >= 0) {
+        if (prevStart >= 0 &&
+          compareRange(source, prevStart, prevEnd, start, contentEnd) >= 0) {
           throw new Error("Host index must be strictly sorted");
         }
-        starts.push(start);
-        ends.push(contentEnd);
+        prevStart = start;
+        prevEnd = contentEnd;
+        count++;
+        totalBytes += contentEnd - start;
       }
       start = end + 1;
     }
-    const startOffsets = Uint32Array.from(starts);
-    const endOffsets = Uint32Array.from(ends);
+    if (count === 0) {
+      return {
+        size: 0,
+        has() {
+          return false;
+        },
+      };
+    }
+    const bytes = new Uint8Array(totalBytes);
+    const offsets = new Uint32Array(count + 1);
+    let entryIndex = 0;
+    let writePos = 0;
+    start = 0;
+    while (start < source.length) {
+      let end = source.indexOf("\n", start);
+      if (end < 0) end = source.length;
+      const contentEnd = end > start && source.charCodeAt(end - 1) === 13 ? end - 1 : end;
+      if (contentEnd > start && source.charCodeAt(start) !== 35) {
+        for (let offset = start; offset < contentEnd; offset++) {
+          const code = source.charCodeAt(offset);
+          if (code > 127) throw new Error("Host index must be ASCII");
+          bytes[writePos++] = code;
+        }
+        offsets[++entryIndex] = writePos;
+      }
+      start = end + 1;
+    }
 
     function compareHost(host, index) {
-      const lineStart = startOffsets[index];
-      const length = endOffsets[index] - lineStart;
+      const lineStart = offsets[index];
+      const length = offsets[index + 1] - lineStart;
       const common = Math.min(host.length, length);
       for (let offset = 0; offset < common; offset++) {
-        const difference = host.charCodeAt(offset) - source.charCodeAt(lineStart + offset);
+        const difference = host.charCodeAt(offset) - bytes[lineStart + offset];
         if (difference !== 0) return difference;
       }
       return host.length - length;
     }
 
     return {
-      size: startOffsets.length,
+      size: count,
       has(host) {
+        if (typeof host !== "string") return false;
+        for (let offset = 0; offset < host.length; offset++) {
+          if (host.charCodeAt(offset) > 127) return false;
+        }
         let low = 0;
-        let high = startOffsets.length - 1;
+        let high = count - 1;
         while (low <= high) {
           const middle = (low + high) >>> 1;
           const comparison = compareHost(host, middle);

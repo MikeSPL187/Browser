@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 // The same cases as RequestBlockerTest.kt: both engines must block the same hosts.
-const context = vm.createContext({ Map, Set, URL, Uint32Array, Math, String, Error, atob, TextDecoder });
+const context = vm.createContext({ Map, Set, URL, Uint8Array, Uint32Array, Math, String, Error, atob, TextDecoder });
 for (const script of ["rules.js", "host_blocker.js"]) {
   vm.runInContext(
     fs.readFileSync(new URL(`../app/src/gecko/assets/candy_privacy/${script}`, import.meta.url), "utf8"),

@@ -135,9 +135,10 @@ test("safe-area policy push has a bounded content-side race fallback", () => {
     "utf8",
   );
 
-  assert.match(background, /contentPolicyRetryDelaysMillis/);
-  assert.match(background, /scheduleContentPolicy\(details\.tabId\)/);
-  assert.match(background, /const currentPolicy = token && policiesByToken\.get\(token\)/);
+  assert.doesNotMatch(background, /contentPolicyRetryDelaysMillis/);
+  assert.doesNotMatch(background, /scheduleContentPolicy/);
+  assert.match(background, /message\.type === "content-policy-request"/);
+  assert.match(background, /publishContentPolicy\(message\.token, readyPolicy\)/);
   assert.match(background, /latestPolicyRevisionByToken/);
   assert.match(background, /message\.revision < latestRevision/);
   assert.match(bridge, /policyRetryDelaysMillis/);

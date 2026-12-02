@@ -27,7 +27,7 @@ function candidateHarness() {
   });
   const source = asset("background.js")
     .split("function publishInlineVideoState(tabId) {")[1]
-    .split("function scheduleContentPolicy(tabId) {")[0];
+    .split("function queueEvent(token, revision, event) {")[0];
   vm.runInContext(`function publishInlineVideoState(tabId) {${source}`, context);
   return { context, posted };
 }

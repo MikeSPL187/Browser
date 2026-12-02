@@ -9,18 +9,18 @@ const latestPolicyRevisionByToken = new Map();
 const tokenByTab = new Map();
 const pendingEvents = new Map();
 const mainFrameRequestsById = new Map();
-const contentPolicyTimersByTab = new Map();
 const inlineVideosByTab = new Map();
 const inlineVideoGestureHapticPhases = new Set([
   "rubberband-start",
   "rubberband-stop",
   "confirm",
 ]);
-const contentPolicyRetryDelaysMillis = [25, 50, 100, 200, 400, 800, 1200];
 const RECONNECT_DELAYS_MILLIS = [100, 250, 500, 1000, 2000];
 let nativePort = null;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
+let hasBeforeSendHeadersListener = false;
+let registeredBeforeSendHeadersListener = false;
 let cookieRules = null;
 let cookieRulesPromise = null;
 // Vola's own Gecko blocker (network_blocker.js): lists load once, on the first policy that asks.
@@ -341,16 +341,19 @@ function cosmeticRulesFor(policy) {
   ]).catch(() => cookieRules);
 }
 
-function networkDecision(details, token, policy, pageHost) {
+function networkDecision(details, token, policy, pageHost, parsedRequestUrl = null, documentHost = undefined) {
   const apply = (blocker) => {
+    const resolvedDocumentHost = documentHost !== undefined ?
+      documentHost : hostFromUrl(details.documentUrl);
     const decision = blocker.decide(details.url, pageHost, {
       strict: policy.strictBlocking === true,
       userRules: policy.rules,
       type: details.type,
-      documentHost: hostFromUrl(details.documentUrl),
+      documentHost: resolvedDocumentHost,
       // Every enclosing frame, so a bank's page inside a payment provider's frame is left alone too.
       frameHosts: Array.isArray(details.frameAncestors) ?
         details.frameAncestors.map((ancestor) => hostFromUrl(ancestor.url)) : [],
+      ...(parsedRequestUrl ? { parsedUrl: parsedRequestUrl } : {}),
     });
     if (decision === null) return {};
     queueEvent(token, policy.revision, {
@@ -375,14 +378,26 @@ function hostMatches(host, expected) {
   return CandyPrivacyRules.hostMatches(host, expected);
 }
 
-function hostFromUrl(rawUrl) {
+function parseWebUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
   try {
     const value = new URL(rawUrl);
-    return value.protocol === "http:" || value.protocol === "https:" ?
-      value.hostname.toLowerCase().replace(/\.$/, "") : null;
+    if (value.protocol !== "http:" && value.protocol !== "https:") return null;
+    const host = value.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host) return null;
+    return {
+      url: rawUrl,
+      host,
+      pathnameSearch: value.pathname + value.search,
+      protocol: value.protocol,
+    };
   } catch (_) {
     return null;
   }
+}
+
+function hostFromUrl(rawUrl) {
+  return parseWebUrl(rawUrl)?.host || null;
 }
 
 function isPaused(policy, pageHost) {
@@ -454,6 +469,24 @@ function contentPolicy(policy) {
       Number.isSafeInteger(policy?.safeAreaRequiredFailureCount) ?
         Math.min(5, Math.max(2, policy.safeAreaRequiredFailureCount)) : 3,
   };
+}
+
+function contentPolicyChanged(previousPolicy, nextPolicy) {
+  if (!previousPolicy) return true;
+  const previous = contentPolicy(previousPolicy);
+  const next = contentPolicy(nextPolicy);
+  for (const key of Object.keys(next)) {
+    const left = previous[key];
+    const right = next[key];
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length || left.some((value, index) => value !== right[index])) {
+        return true;
+      }
+    } else if (left !== right) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function publishContentPolicy(token, policy) {
@@ -648,17 +681,6 @@ function forwardInlineVideoGestureHaptic(message, sender) {
   return true;
 }
 
-function scheduleContentPolicy(tabId) {
-  const previousTimers = contentPolicyTimersByTab.get(tabId) || [];
-  previousTimers.forEach(clearTimeout);
-  const timers = contentPolicyRetryDelaysMillis.map((delayMillis) => setTimeout(() => {
-    const token = tokenByTab.get(tabId);
-    const currentPolicy = token && policiesByToken.get(token);
-    browser.tabs.sendMessage(tabId, contentPolicy(currentPolicy)).catch(() => {});
-  }, delayMillis));
-  contentPolicyTimersByTab.set(tabId, timers);
-}
-
 function queueEvent(token, revision, event) {
   const key = `${token}\0${revision}`;
   const batch = pendingEvents.get(key) || { token, revision, events: [] };
@@ -688,14 +710,15 @@ function isExtensionContextRequest(details) {
     details.frameAncestors.some((ancestor) => isExtensionUrl(ancestor?.url));
 }
 
-function topFrameHostFromDetails(details) {
+function topFrameHostFromDetails(details, documentHost) {
   if (Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0) {
     const topAncestor = details.frameAncestors.find((ancestor) => ancestor?.frameId === 0) ||
       details.frameAncestors[details.frameAncestors.length - 1];
     return hostFromUrl(topAncestor?.url);
   }
   if (details?.frameId === 0 || details?.type === "sub_frame") {
-    return hostFromUrl(details.documentUrl) || hostFromUrl(details.originUrl);
+    return (documentHost !== undefined ? documentHost : hostFromUrl(details.documentUrl)) ||
+      hostFromUrl(details.originUrl);
   }
   return null;
 }
@@ -708,7 +731,6 @@ browser.webNavigation?.onCommitted?.addListener((details) => {
   const policy = token && policiesByToken.get(token);
   if (policy) {
     policy.pageHost = hostFromUrl(details.url);
-    scheduleContentPolicy(details.tabId);
   }
 });
 
@@ -736,7 +758,6 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
         revision: policy.revision,
         navigationGeneration: policy.navigationGeneration,
       });
-      scheduleContentPolicy(details.tabId);
     }
     return {};
   }
@@ -744,9 +765,13 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
     return isExtensionContextRequest(details) ? {} : { cancel: true };
   }
   if (isExtensionUrl(details.originUrl)) return {};
-  const requestHost = hostFromUrl(details.url);
-  const pageHost = topFrameHostFromDetails(details) || policy.pageHost;
+  const parsedRequestUrl = parseWebUrl(details.url);
+  const requestHost = parsedRequestUrl ? parsedRequestUrl.host : null;
   if (!requestHost) return {};
+  const hasAncestors = Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0;
+  const documentHost = !hasAncestors && (details?.frameId === 0 || details?.type === "sub_frame") ?
+    hostFromUrl(details.documentUrl) : undefined;
+  const pageHost = topFrameHostFromDetails(details, documentHost) || policy.pageHost;
   const observesCompatibility = Array.isArray(policy.compatibilityRequestHosts) &&
     policy.compatibilityRequestHosts.some((host) => hostMatches(requestHost, host));
   if (observesCompatibility) {
@@ -768,11 +793,14 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
     });
     return { cancel: true };
   }
-  if (policy.blockAds === true) return networkDecision(details, token, policy, pageHost);
+  if (policy.blockAds === true) {
+    return networkDecision(details, token, policy, pageHost, parsedRequestUrl, documentHost);
+  }
   return {};
 }, { urls: ["http://*/*", "https://*/*"] }, ["blocking"]);
 
-browser.webRequest.onBeforeSendHeaders.addListener((details) => {
+function handleBeforeSendHeaders(details) {
+  if (!hasBeforeSendHeadersListener) return {};
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (!policy) return {};
@@ -784,7 +812,47 @@ browser.webRequest.onBeforeSendHeaders.addListener((details) => {
       details.originUrl,
     ),
   };
-}, { urls: ["http://*/*", "https://*/*"] }, ["blocking", "requestHeaders"]);
+}
+
+function anyPolicyNeedsBeforeSendHeaders() {
+  for (const policy of policiesByToken.values()) {
+    if (policy?.doNotTrackEnabled === true || policy?.trimCrossSiteReferrer === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function reconcileBeforeSendHeadersListener() {
+  const beforeSendHeaders = browser.webRequest?.onBeforeSendHeaders;
+  if (!beforeSendHeaders || typeof beforeSendHeaders.addListener !== "function") return;
+  const needed = anyPolicyNeedsBeforeSendHeaders();
+  if (typeof beforeSendHeaders.removeListener !== "function") {
+    if (needed && !registeredBeforeSendHeadersListener) {
+      beforeSendHeaders.addListener(
+        handleBeforeSendHeaders,
+        { urls: ["http://*/*", "https://*/*"] },
+        ["blocking", "requestHeaders"],
+      );
+      registeredBeforeSendHeadersListener = true;
+    }
+    hasBeforeSendHeadersListener = needed;
+    return;
+  }
+  if (needed && !hasBeforeSendHeadersListener) {
+    beforeSendHeaders.addListener(
+      handleBeforeSendHeaders,
+      { urls: ["http://*/*", "https://*/*"] },
+      ["blocking", "requestHeaders"],
+    );
+    hasBeforeSendHeadersListener = true;
+    registeredBeforeSendHeadersListener = true;
+  } else if (!needed && hasBeforeSendHeadersListener) {
+    beforeSendHeaders.removeListener(handleBeforeSendHeaders);
+    hasBeforeSendHeadersListener = false;
+    registeredBeforeSendHeadersListener = false;
+  }
+}
 
 browser.webRequest.onHeadersReceived.addListener((details) => {
   if (details.type !== "main_frame" || !nativePort || !Number.isInteger(details.statusCode)) {
@@ -979,14 +1047,13 @@ browser.runtime.onMessage.addListener((message, sender) => {
 });
 
 browser.tabs.onRemoved.addListener((tabId) => {
-  (contentPolicyTimersByTab.get(tabId) || []).forEach(clearTimeout);
-  contentPolicyTimersByTab.delete(tabId);
   const token = tokenByTab.get(tabId);
   tokenByTab.delete(tabId);
   inlineVideosByTab.delete(tabId);
   if (token) {
     policiesByToken.delete(token);
     latestPolicyRevisionByToken.delete(token);
+    reconcileBeforeSendHeadersListener();
   }
 });
 
@@ -1447,6 +1514,7 @@ function connectNative() {
         }
         const previousPolicy = policiesByToken.get(message.token);
         policiesByToken.set(message.token, readyPolicy);
+        reconcileBeforeSendHeadersListener();
         if (
           Number.isSafeInteger(message.tabId) &&
           message.tabId >= 0 &&
@@ -1470,7 +1538,9 @@ function connectNative() {
           inlineVideosByTab.delete(tabEntry[0]);
           publishInlineVideoState(tabEntry[0]);
         }
-        publishContentPolicy(message.token, readyPolicy);
+        if (contentPolicyChanged(previousPolicy, readyPolicy)) {
+          publishContentPolicy(message.token, readyPolicy);
+        }
         acknowledgePolicy();
       };
       const policyReady = documentPoliciesReady.then(async (readyPolicy) => {
@@ -1492,6 +1562,7 @@ function connectNative() {
     } else if (message.type === "remove" && typeof message.token === "string") {
       policiesByToken.delete(message.token);
       latestPolicyRevisionByToken.delete(message.token);
+      reconcileBeforeSendHeadersListener();
       for (const [tabId, token] of tokenByTab) {
         if (token === message.token) {
           tokenByTab.delete(tabId);

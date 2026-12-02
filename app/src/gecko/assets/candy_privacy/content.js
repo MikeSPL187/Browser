@@ -2714,26 +2714,80 @@ window.addEventListener("orientationchange", scheduleCandyPictureInPictureAlignm
       });
     };
 
+    const MUTATION_THROTTLE_MILLIS = 120;
+    const IDLE_SETTLE_MILLIS = 10000;
     let nodes = [];
     let nodeIndex = 0;
     let scheduled = false;
+    let settled = false;
+    let complexAttached = false;
+    let throttleTimer = null;
+    let idleTimer = null;
+    let idleGeneration = 0;
+    let lastMutationDrainAt = -Infinity;
+    let mutationBurstCount = 0;
     const seen = new WeakSet();
+    const clearTimer = (id) => {
+      if (id && typeof clearTimeout === "function") clearTimeout(id);
+    };
     const schedule = () => {
-      if (scheduled) return;
+      if (scheduled || settled) return;
       scheduled = true;
       requestAnimationFrame(drain);
     };
-    const enqueue = (node) => {
+    const settleObserver = () => {
+      if (settled) return;
+      settled = true;
+      clearTimer(throttleTimer);
+      throttleTimer = null;
+      clearTimer(idleTimer);
+      idleTimer = null;
+      observer.disconnect();
+      if (nodeIndex >= nodes.length) {
+        nodes = [];
+        nodeIndex = 0;
+      }
+    };
+    const resetIdleTimer = () => {
+      if (settled || typeof setTimeout !== "function") return;
+      clearTimer(idleTimer);
+      const token = ++idleGeneration;
+      idleTimer = setTimeout(() => {
+        if (token === idleGeneration) settleObserver();
+      }, IDLE_SETTLE_MILLIS);
+      if (typeof idleTimer?.unref === "function") idleTimer.unref();
+    };
+    const scheduleCoalesced = () => {
+      if (scheduled || settled) return;
+      const now = performance.now();
+      if (mutationBurstCount === 0 || typeof setTimeout !== "function" ||
+          now - lastMutationDrainAt >= MUTATION_THROTTLE_MILLIS) {
+        mutationBurstCount++;
+        lastMutationDrainAt = now;
+        schedule();
+        return;
+      }
+      if (throttleTimer) return;
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        mutationBurstCount = 0;
+        lastMutationDrainAt = performance.now();
+        schedule();
+      }, MUTATION_THROTTLE_MILLIS);
+      if (typeof throttleTimer?.unref === "function") throttleTimer.unref();
+    };
+    const enqueue = (node, deferSchedule = false) => {
       if (!node || node.nodeType !== 1 || seen.has(node)) return;
       if (nodes.length - nodeIndex >= MAX_PENDING_NODES) return;
-      if (complexStyle) attach(complexStyle);
+      if (complexStyle && !complexAttached) complexAttached = attach(complexStyle);
       seen.add(node);
       inspect(node);
       nodes.push(node);
-      schedule();
+      if (!deferSchedule) schedule();
     };
     const drain = () => {
       scheduled = false;
+      if (complexStyle && !complexStyle.isConnected) complexAttached = attach(complexStyle);
       const started = performance.now();
       let processed = 0;
       while (nodeIndex < nodes.length && processed < 512 && performance.now() - started < 4) {
@@ -2744,6 +2798,7 @@ window.addEventListener("orientationchange", scheduleCandyPictureInPictureAlignm
       if (nodeIndex >= nodes.length) {
         nodes = [];
         nodeIndex = 0;
+        if (reported.size >= MAX_GENERIC_REPORTED) settleObserver();
       } else {
         if (nodeIndex > 4096) {
           nodes = nodes.slice(nodeIndex);
@@ -2753,13 +2808,26 @@ window.addEventListener("orientationchange", scheduleCandyPictureInPictureAlignm
       }
       send();
     };
-    new MutationObserver((records) => {
-      records.forEach((record) => {
-        if (record.type === "attributes") inspect(record.target);
-        else record.addedNodes.forEach(enqueue);
-      });
-      schedule();
-    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["id", "class"] });
+    const observer = new MutationObserver((records) => {
+      if (settled) return;
+      for (let index = 0; index < records.length; index++) {
+        const record = records[index];
+        if (record.type === "attributes") {
+          inspect(record.target);
+        } else if (record.addedNodes) {
+          record.addedNodes.forEach((added) => enqueue(added, true));
+        }
+      }
+      if (reported.size >= MAX_GENERIC_REPORTED) {
+        send();
+        settleObserver();
+        return;
+      }
+      resetIdleTimer();
+      scheduleCoalesced();
+    });
+    observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["id", "class"] });
+    resetIdleTimer();
     enqueue(document.documentElement);
   }
 
@@ -3019,6 +3087,8 @@ browser.runtime.onMessage.addListener((message) => {
 });
 
 browser.runtime.sendMessage({ type: "content-policy-request" }).then((policy) => {
-  CandyAnimationPolicy.installContentPolicy(globalThis, policy?.animationsEnabled);
+  if (!policy || policy.type !== "content-policy" || policy.ready !== true) return;
+  CandyPrivacySignals?.installDocumentSignals?.(globalThis.wrappedJSObject || globalThis, policy);
+  CandyAnimationPolicy?.installContentPolicy?.(globalThis, policy.animationsEnabled);
   if (self === top) updateCandyInlineMediaPlayerPolicy(policy);
 }).catch(() => {});

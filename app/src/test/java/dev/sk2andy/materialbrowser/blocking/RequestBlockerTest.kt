@@ -34,6 +34,26 @@ class RequestBlockerTest {
     }
 
     @Test
+    fun `sorted asset index packs contiguous entries and rejects empty or unsorted lists`() {
+        val empty = SortedHostIndex.from("# comment only\r\n\n".toByteArray())
+        assertTrue(empty.size == 0)
+        assertFalse("ads.example" in empty)
+
+        val contiguous = SortedHostIndex.from("a.example\r\na.example.com\nb.example".toByteArray())
+        assertTrue(contiguous.size == 3)
+        assertTrue("a.example" in contiguous)
+        assertTrue("a.example.com" in contiguous)
+        assertTrue("b.example" in contiguous)
+        assertFalse("a.examplea.example.com" in contiguous)
+
+        val unsorted = runCatching { SortedHostIndex.from("b.example\na.example\n".toByteArray()) }
+        assertTrue(unsorted.exceptionOrNull() is IllegalArgumentException)
+
+        val duplicate = runCatching { SortedHostIndex.from("a.example\na.example\n".toByteArray()) }
+        assertTrue(duplicate.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun `request blocker checks suffixes against sorted asset index`() {
         val indexed = RequestBlocker(
             hostRules = emptySequence(),

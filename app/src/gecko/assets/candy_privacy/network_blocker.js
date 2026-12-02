@@ -106,15 +106,29 @@
     // the bundled lists stay out.
     function decide(requestUrl, pageHost, {
       strict = false, userRules = [], type = "other", documentHost = null, frameHosts = [],
+      parsedUrl = null,
     } = {}) {
-      let requestHost;
-      try {
-        const parsed = new URL(requestUrl);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-        requestHost = parsed.hostname.toLowerCase().replace(/\.$/, "");
-      } catch (_) {
+      let parsed = parsedUrl;
+      if (!parsed || typeof parsed.host !== "string" || typeof parsed.protocol !== "string" ||
+          typeof parsed.pathnameSearch !== "string") {
+        try {
+          const url = new URL(requestUrl);
+          if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+          const host = url.hostname.toLowerCase().replace(/\.$/, "");
+          if (!host) return null;
+          parsed = {
+            url: typeof requestUrl === "string" ? requestUrl : url.href,
+            host,
+            pathnameSearch: url.pathname + url.search,
+            protocol: url.protocol,
+          };
+        } catch (_) {
+          return null;
+        }
+      } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         return null;
       }
+      const requestHost = parsed.host.toLowerCase().replace(/\.$/, "");
       if (!requestHost) return null;
       const page = typeof pageHost === "string" && pageHost ? pageHost.toLowerCase() : null;
       const context = typeof documentHost === "string" && documentHost ? documentHost.toLowerCase() : page;
@@ -127,6 +141,7 @@
         (strict ? strictCandidates : candidates)(requestHost),
         requestUrl,
         context,
+        parsed,
       );
       if (advanced === "A") return null;
       // An exception in any list beats a block in any other, as in uBlock Origin.
