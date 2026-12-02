@@ -14,8 +14,7 @@ Modification notice:
 - Literal :has-text and :remove rules use Candy-owned bounded declarative runtime.
 - +js(nowoif) is translated into Candy-owned window.open policy; no upstream JavaScript is shipped.
 - Regexes, redirects, arbitrary scriptlets, and trusted JavaScript are excluded.
-- The complete pinned input is shipped as uassets_filters_source.txt.
-- Additional advanced inputs are shipped as uassets_advanced_filters_source.txt.
+- The complete pinned input (uassets_filters_source.txt) and additional advanced inputs (uassets_advanced_filters_source.txt) are preserved in the GPLv3 §6 corresponding source repository at https://github.com/MikeSPL187/Browser (app/src/androidTest/assets/, pinned uAssets revision 05bc031ad40c2270223f068f052970201ca1bf14).
 - scripts/update_uassets_filters.sh is the corresponding transformation source.
 
                     GNU GENERAL PUBLIC LICENSE

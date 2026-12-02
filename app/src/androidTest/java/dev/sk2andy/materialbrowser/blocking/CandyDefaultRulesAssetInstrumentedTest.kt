@@ -11,8 +11,10 @@ import org.junit.runner.RunWith
 class CandyDefaultRulesAssetInstrumentedTest {
     @Test
     fun bundledAssetIsStrictlyValidAndMatchesDeclaredCount() {
-        val text = InstrumentationRegistry.getInstrumentation().targetContext.assets
-            .open("candy_default_rules.txt")
+        val text = BlockingListAssets.open(
+            InstrumentationRegistry.getInstrumentation().targetContext.assets,
+            "candy_default_rules.txt",
+        )
             .bufferedReader()
             .use { it.readText() }
         val declaredCount = text.lineSequence()

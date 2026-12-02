@@ -36,6 +36,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
+import androidx.core.view.doOnPreDraw
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.blocking.BlockerSettings
@@ -253,7 +254,9 @@ import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRefreshResult
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRepository
+import dev.sk2andy.materialbrowser.data.InactiveTabArchiveRules
 import dev.sk2andy.materialbrowser.data.UserScriptRepository
+import dev.sk2andy.materialbrowser.data.UserScriptValueStore
 import dev.sk2andy.materialbrowser.data.sync.AndroidSyncCacheStore
 import dev.sk2andy.materialbrowser.data.sync.AndroidSyncSettingsStore
 import dev.sk2andy.materialbrowser.data.sync.AndroidSyncVaultStore
@@ -289,6 +292,8 @@ import java.io.InputStream
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -318,6 +323,8 @@ class BrowserController(
         (Boolean) -> Unit,
     ) -> Unit = { _, onResult -> onResult(false) },
     private val externalApps: ExternalAppLauncher = ExternalAppLauncher(activity),
+    private val startupBackgroundExecutor: Executor =
+        Executors.newSingleThreadExecutor { task -> Thread(task, "browser-startup-io") },
 ) {
     private val closeAllPrivateTabsCallback: () -> Int = ::closeAllPrivateTabs
 
@@ -1018,7 +1025,8 @@ class BrowserController(
             AndroidBrowserEngineKind.SystemWebView ->
                 SystemWebViewBrowserEngineFactory(activity)
         }
-        factory.also { it.setFingerprintingProtectionExceptions(fingerprintingExceptionHosts()) }
+        attachEngineFactory(factory)
+        factory
     }
     private val browserEngineSessionFactory: AndroidBrowserEngineFactory by browserEngineSessionFactoryLazy
     private var residentSessionTrimScheduled = false
@@ -1168,6 +1176,13 @@ class BrowserController(
     internal val pageUrls = ConcurrentHashMap<String, String>()
     private val historyVisits = mutableMapOf<String, HistoryEntry>() // last saved visit per tab
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val startupCoordinator = BrowserStartupCoordinator(
+        backgroundExecutor = startupBackgroundExecutor,
+        postToMainThread = { task -> mainHandler.post(task) },
+        isDestroyed = { destroyed },
+    )
+    private var hasResumedOnce = false
+    private var deferredStaleTabPrunePending = false
     private val residentSessionAccess = BrowserSessionIdleUnload(
         postDelayed = { tick, delayMillis -> mainHandler.postDelayed(tick, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
@@ -1370,16 +1385,24 @@ class BrowserController(
 
             override fun onDockPlacementChanging() = collapseBottomBar()
 
-            override fun suggestionSources() = AddressSuggestionSources(
-                activeTabs = activeTabs,
-                otherWorkspaceTabs = tabs.filter { tab ->
-                    profilesEnabled && tab.profileId != activeProfileId &&
-                        tab.profileId !in lockedProfileIds && tab.id !in transientPopupTabIds
-                },
-                history = history,
-                favorites = favorites,
-                includeHistory = isHistorySuggestionsEnabled,
-            )
+            override fun suggestionSources(): AddressSuggestionSources {
+                if (isHistorySuggestionsEnabled && !startupCoordinator.isHistoryApplied) {
+                    startupCoordinator.ensureHistoryApplied(
+                        loadHistory = historyRepository::snapshot,
+                        applyHistory = ::showHistory,
+                    )
+                }
+                return AddressSuggestionSources(
+                    activeTabs = activeTabs,
+                    otherWorkspaceTabs = tabs.filter { tab ->
+                        profilesEnabled && tab.profileId != activeProfileId &&
+                            tab.profileId !in lockedProfileIds && tab.id !in transientPopupTabIds
+                    },
+                    history = history,
+                    favorites = favorites,
+                    includeHistory = isHistorySuggestionsEnabled,
+                )
+            }
         },
         postDelayed = { runnable, delayMillis -> mainHandler.postDelayed(runnable, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
@@ -2033,64 +2056,43 @@ class BrowserController(
     fun exportFilterRules(): String = filterBook.export()
 
 
-    init {
-        fileChooserValidationExecutor.executeIfRunning { geckoFileUploadStager.clearOrphans(); fileCaptures.clearOrphans() }
-        filterRules += StartupTimeline.section("LoadFilterRules") { candyRuleRepository.load() }
-        userScriptRepository.loadAsync { loaded ->
-            mainHandler.post {
-                if (destroyed || userScriptMutationPending || userScripts.isNotEmpty() || loaded.isEmpty()) return@post
-                userScripts += loaded
-                browserEngineSessionFactory.reconcileToppings(loaded)
-            }
-        }
-        browserEngineSessionFactory.setBlockThirdPartyCookies(workerSettings.blockThirdPartyCookies)
-        webRtcProtectionMode = store.loadWebRtcProtectionMode()
-        browserEngineSessionFactory.setWebRtcProtectionMode(webRtcProtectionMode)
-        privacySignalSettings = store.loadPrivacySignalSettings()
-        isAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
-        dnsOverHttpsSettings = store.loadDnsOverHttpsSettings()
-        browserEngineSessionFactory.setDnsOverHttpsSettings(dnsOverHttpsSettings)
-        httpsOnlyMode = store.loadHttpsOnlyMode()
-        browserEngineSessionFactory.setHttpsOnlyMode(httpsOnlyMode)
+    internal fun onFirstFrameRendered() =
+        startupCoordinator.onFirstFrameRendered(::persist) { browserEngineSessionFactory }
+
+    private fun retainedSessionStateTabIds(): Set<String> =
+        (tabs.asSequence() + unreadableWorkspaceTabs + snoozedTabs.asSequence().map(SnoozedTab::tab))
+            .filterNot(BrowserTab::isIncognito)
+            .mapTo(linkedSetOf(), BrowserTab::id)
+
+    private fun attachEngineFactory(factory: AndroidBrowserEngineFactory) {
         if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
-            browserEngineSessionFactory.setExtensionChromeHost(
+            factory.setExtensionChromeHost(
                 object : GeckoExtensionChromeHost {
                     override fun currentSessionIdentity(): GeckoExtensionSessionIdentity? =
-                        browserEngineSessionFactory.extensionSessionIdentity(selectedTabId)
+                        factory.extensionSessionIdentity(selectedTabId)
                             ?.takeIf { browserEngineSessions.containsKey(it.tabId) }
 
                     override fun isCurrentSession(identity: GeckoExtensionSessionIdentity): Boolean =
                         browserEngineSessions.containsKey(identity.tabId) &&
-                            browserEngineSessionFactory.extensionSessionIdentity(identity.tabId) == identity
+                            factory.extensionSessionIdentity(identity.tabId) == identity
 
-                    override fun createTab(
-                        request: GeckoExtensionCreateTabRequest,
-                        session: BrowserEnginePreparedSession,
-                    ): String? {
+                    override fun createTab(request: GeckoExtensionCreateTabRequest, session: BrowserEnginePreparedSession): String? {
                         val existingTabIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
                         val source = request.source
                         val tabId = if (request.active) {
-                            this@BrowserController.createTab(
-                                isIncognito = source?.isPrivate == true,
-                                openerTabId = source?.tabId,
-                            )
+                            this@BrowserController.createTab(isIncognito = source?.isPrivate == true, openerTabId = source?.tabId)
                         } else {
-                            this@BrowserController.createBackgroundTab(
-                                initialUrl = BLANK_URL,
-                                openerTabId = source?.tabId,
-                                isIncognito = source?.isPrivate == true,
-                            ) ?: return null
+                            this@BrowserController.createBackgroundTab(BLANK_URL, openerTabId = source?.tabId, isIncognito = source?.isPrivate == true) ?: return null
                         }
                         if (tabId in existingTabIds) return null
                         if (request.pinned) this@BrowserController.tabOrder.setPinned(tabId, true)
-                        if (
-                            !this@BrowserController.automaticTabSortingEnabled &&
+                        if (!this@BrowserController.automaticTabSortingEnabled &&
                             request.index?.let { index -> !this@BrowserController.tabOrder.positionCreatedTab(tabId, index) } == true
                         ) {
                             this@BrowserController.closeTab(tabId)
                             return null
                         }
-                        if (!browserEngineSessionFactory.prepareSession(tabId, session)) {
+                        if (!factory.prepareSession(tabId, session)) {
                             this@BrowserController.closeTab(tabId)
                             return null
                         }
@@ -2100,21 +2102,11 @@ class BrowserController(
 
                     override fun updateTab(request: GeckoExtensionUpdateTabRequest): Boolean {
                         if (!isCurrentSession(request.target)) return false
-                        request.pinned?.let { pinned ->
-                            this@BrowserController.tabOrder.setPinned(request.target.tabId, pinned)
-                        }
+                        request.pinned?.let { pinned -> this@BrowserController.tabOrder.setPinned(request.target.tabId, pinned) }
                         request.muted?.let { muted ->
-                            if (!this@BrowserController.setExtensionTabMuted(
-                                    tabId = request.target.tabId,
-                                    muted = muted,
-                                )
-                            ) {
-                                return false
-                            }
+                            if (!this@BrowserController.setExtensionTabMuted(request.target.tabId, muted)) return false
                         }
-                        if (request.active == true) {
-                            this@BrowserController.selectTab(request.target.tabId)
-                        }
+                        if (request.active == true) this@BrowserController.selectTab(request.target.tabId)
                         return true
                     }
 
@@ -2125,69 +2117,57 @@ class BrowserController(
                         return tabs.size < before
                     }
 
-                    override fun openPopup(
-                        popup: GeckoExtensionPopupIdentity,
-                        session: BrowserEnginePreparedSession,
-                        toggle: Boolean,
-                    ): Boolean {
+                    override fun openPopup(popup: GeckoExtensionPopupIdentity, session: BrowserEnginePreparedSession, toggle: Boolean): Boolean {
                         if (!isCurrentSession(popup.owner)) return false
                         this@BrowserController.releaseFirefoxExtensionPopupView()
-                        val view = browserEngineSessionFactory.createExtensionPopupView(
-                            activity,
-                            session,
-                        ) ?: return false
+                        val view = factory.createExtensionPopupView(activity, session) ?: return false
                         firefoxExtensionPopupIdentity = popup
                         firefoxExtensionPopupView = view
                         return true
                     }
 
                     override fun closePopup(popup: GeckoExtensionPopupIdentity) {
-                        if (firefoxExtensionPopupIdentity != popup) return
-                        this@BrowserController.releaseFirefoxExtensionPopupView()
+                        if (firefoxExtensionPopupIdentity == popup) this@BrowserController.releaseFirefoxExtensionPopupView()
                     }
 
-                    override fun openOptionsPage(
-                        extensionId: String,
-                        title: String,
-                        owner: GeckoExtensionSessionIdentity,
-                        url: String,
-                        openInTab: Boolean,
-                    ): String? = openFirefoxExtensionOptionsPage(owner, title, url)
+                    override fun openOptionsPage(extensionId: String, title: String, owner: GeckoExtensionSessionIdentity, url: String, openInTab: Boolean): String? =
+                        openFirefoxExtensionOptionsPage(owner, title, url)
 
                     override fun onActionsChanged(actions: List<GeckoExtensionActionState>) {
                         firefoxExtensionActions.clear()
                         firefoxExtensionActions.addAll(actions)
                     }
-
                 },
             )
         }
-        browserEngineSessionFactory.setToppingInteractionDelegate(
+        factory.setToppingInteractionDelegate(
             object : GeckoToppingInteractionDelegate {
-                override fun onMenuCommandsChanged(
-                    tabId: String,
-                    commands: List<UserScriptMenuCommand>,
-                ) {
-                    if (commands.isEmpty()) {
-                        userScriptCommandsByTab.remove(tabId)
-                    } else {
-                        userScriptCommandsByTab[tabId] = commands
-                    }
+                override fun onMenuCommandsChanged(tabId: String, commands: List<UserScriptMenuCommand>) {
+                    if (commands.isEmpty()) userScriptCommandsByTab.remove(tabId) else userScriptCommandsByTab[tabId] = commands
                 }
 
-                override fun onOpenTab(request: UserScriptOpenTabRequest) {
-                    openUserScriptTab(request)
-                }
+                override fun onOpenTab(request: UserScriptOpenTabRequest) = openUserScriptTab(request)
             },
         )
-        browserEngineSessionFactory.setToppingHostStateListener { state ->
-            isUserScriptSupportedState = state == GeckoToppingHostState.Ready
+        factory.setToppingHostStateListener { state -> isUserScriptSupportedState = state == GeckoToppingHostState.Ready }
+        startupCoordinator.attachEngine(factory.asPolicyTarget())
+    }
+
+    init {
+        fileChooserValidationExecutor.executeIfRunning { geckoFileUploadStager.clearOrphans(); fileCaptures.clearOrphans() }
+        userScriptRepository.loadAsync { loaded ->
+            mainHandler.post {
+                if (destroyed || userScriptMutationPending || userScripts.isNotEmpty() || loaded.isEmpty()) return@post
+                userScripts += loaded
+                startupCoordinator.updateUserScripts(loaded)
+            }
         }
-        browserEngineSessionFactory.reconcileToppings(userScripts)
-        rebuildCandyMatcher()
+        webRtcProtectionMode = store.loadWebRtcProtectionMode()
+        privacySignalSettings = store.loadPrivacySignalSettings()
+        isAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
+        dnsOverHttpsSettings = store.loadDnsOverHttpsSettings()
+        httpsOnlyMode = store.loadHttpsOnlyMode()
         val nowMillis = System.currentTimeMillis()
-        snoozedTabs += StartupTimeline.section("LoadSnoozedTabs") { snoozedTabStore.load() }
-        StartupTimeline.section("TrailRedactions") { candyTrailRepository.processPendingRedactions() }
         blockerSettings = workerSettings
         inactiveTabLifetime = store.loadInactiveTabLifetime()
         searxngSettings = store.loadSearxngSettings()
@@ -2230,10 +2210,6 @@ class BrowserController(
         isVideoAutoplayBlocked =
             isVideoAutoplayBlockingSupported && store.loadVideoAutoplayBlocked()
         appearanceSettings = store.loadAppearanceSettings()
-        applyWebContentAppearance(appearanceSettings)
-        browserEngineSessionFactory.setWebContentFontSizeFactor(
-            appearanceSettings.webContentFontSizePercent / 100f,
-        )
         downloadSettings = store.loadDownloadSettings()
         downloadRouter.refreshManagers()
         store.clearLegacyWebContentEdgeToEdgePreference()
@@ -2260,6 +2236,17 @@ class BrowserController(
             }
         }
         siteDomainSettings.forEach { it.keepProfiles(restoredProfileIds, storedProfiles.hasUnreadableEntries) }
+        startupCoordinator.seedInitialEnginePolicies(
+            blockThirdPartyCookies = workerSettings.blockThirdPartyCookies,
+            webRtcProtectionMode = webRtcProtectionMode,
+            dnsOverHttpsSettings = dnsOverHttpsSettings,
+            httpsOnlyMode = httpsOnlyMode,
+            globalPrivacyControlEnabled = privacySignalSettings.globalPrivacyControlEnabled,
+            fingerprintingExceptions = fingerprintingExceptionHosts(),
+            webContentColorScheme = appearanceSettings.appearanceMode.toEngineColorScheme(),
+            forceDarkWebsites = appearanceSettings.forceDarkWebsites,
+            webContentFontSizeFactor = appearanceSettings.webContentFontSizePercent / 100f,
+        )
         activeProfileId = if (profilesEnabled) {
             restoredActiveProfileId.takeIf { id -> profiles.any { it.id == id } }
         } else {
@@ -2283,7 +2270,6 @@ class BrowserController(
         }
         profileWallpapers.refreshNewTab()
         val (restoredTabs, restoredSelection) = StartupTimeline.section("LoadTabs") { store.loadTabs(nowMillis) }
-        history += StartupTimeline.section("LoadHistory") { historyRepository.snapshot() }
         StartupTimeline.section("LoadFavorites") { profileFavorites.select(activeProfileId) }
         StartupTimeline.section("RestoreEssentials") { essentials.restore() }
         StartupTimeline.section("RestoreProtectionReport") { protectionReport.restore() }
@@ -2296,25 +2282,6 @@ class BrowserController(
         )
         tabs += restoredOwners.live
         unreadableWorkspaceTabs = restoredOwners.held
-        val tabsBeforeInitialSnoozeRestore = tabs.toList()
-        val snoozedBeforeInitialRestore = snoozedTabs.toList()
-        val initialSnoozeRestore = SnoozeRestoreRules.restoreDue(
-            tabs = tabs,
-            snoozedTabs = snoozedTabs,
-            profiles = profiles,
-            activeProfileId = activeProfileId,
-            nowMillis = nowMillis,
-            maxTabs = MAX_TABS,
-        )
-        if (initialSnoozeRestore.completedTabIds.isNotEmpty()) {
-            tabs.clear()
-            tabs += initialSnoozeRestore.tabs
-            val remaining = snoozedTabs.filterNot {
-                it.tab.id in initialSnoozeRestore.completedTabIds
-            }
-            snoozedTabs.clear()
-            snoozedTabs += remaining
-        }
         if (activeTabs.isEmpty()) {
             val fallbackTab = newTabState(nowMillis = nowMillis)
             tabs += fallbackTab
@@ -2326,65 +2293,64 @@ class BrowserController(
             ?: restoredSelection?.takeIf { id -> activeTabs.any { it.id == id } }
             ?: activeTabs.first().id
         rememberSelectedTab(activeProfileId, selectedTabId)
-        pruneStaleTabs(nowMillis, persistChanges = false)
-        touchTab(selectedTabId, nowMillis)
-        if (initialSnoozeRestore.completedTabIds.isNotEmpty()) {
-            val snapshotPersisted = store.saveTabsAndSnoozedImmediately(
-                tabs = persistableTabs(tabs),
-                selectedTabId = selectedTabId,
-                snoozedTabs = snoozedTabs,
-            )
-            val startupSnapshot = SnoozeRestoreRules.settleStartupRestore(
-                originalTabs = tabsBeforeInitialSnoozeRestore,
-                originalSnoozedTabs = snoozedBeforeInitialRestore,
-                restoredTabs = tabs.toList(),
-                remainingSnoozedTabs = snoozedTabs.toList(),
-                snapshotPersisted = snapshotPersisted,
-            )
-            if (snapshotPersisted) {
-                SnoozeWakeNotifier(activity).notifyRestored(
-                    SnoozeRestoreCoordinator.restoredNotificationTabs(
-                        tabs, initialSnoozeRestore.restoredTabIds, profiles, profilesEnabled,
-                    ),
-                )
-            } else {
-                tabs.clear()
-                tabs += startupSnapshot.tabs
-                snoozedTabs.clear()
-                snoozedTabs += startupSnapshot.snoozedTabs
-                if (activeTabs.isEmpty()) {
-                    val fallbackTab = newTabState(nowMillis = nowMillis)
-                    tabs += fallbackTab
-                    createdFallbackBlankTabId = fallbackTab.id
-                }
-                selectedTabId = rememberedSelection
-                    ?.takeIf { id -> activeTabs.any { it.id == id } }
-                    ?: restoredSelection?.takeIf { id -> activeTabs.any { it.id == id } }
-                    ?: activeTabs.first().id
-                rememberSelectedTab(activeProfileId, selectedTabId)
-                touchTab(selectedTabId, nowMillis)
-            }
+        if (
+            staleTabIds(nowMillis).isNotEmpty() &&
+            InactiveTabArchiveRules.applies(inactiveTabLifetime, inactiveTabArchive.enabled)
+        ) {
+            deferredStaleTabPrunePending = true
+        } else {
+            pruneStaleTabs(nowMillis, persistChanges = false)
         }
+        touchTab(selectedTabId, nowMillis)
         tabStacks += store.loadTabStacks(tabs)
-        persist()
-        geckoSessionStateStore.prune(
-            (tabs.asSequence() + unreadableWorkspaceTabs + snoozedTabs.asSequence().map(SnoozedTab::tab))
-                .filterNot(BrowserTab::isIncognito)
-                .mapTo(linkedSetOf(), BrowserTab::id),
-        )
-        webViewStateRepository.prune(
-            (tabs.asSequence() + unreadableWorkspaceTabs + snoozedTabs.asSequence().map(SnoozedTab::tab))
-                .filterNot(BrowserTab::isIncognito)
-                .mapTo(linkedSetOf(), BrowserTab::id),
-        )
         restorePersistedPreviews()
         tabFavicons.restore(
             tabs.asSequence().filterNot(BrowserTab::isIncognito).mapTo(linkedSetOf(), BrowserTab::id),
         )
-        restorePersistedCandyTrails()
         SnoozeRuntimeRegistry.register(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.register(closeAllPrivateTabsCallback)
-        snoozeScheduler.schedule(snoozedTabs, nowMillis)
+        activity.window?.decorView?.let { decorView ->
+            decorView.doOnPreDraw { decorView.postOnAnimation { if (!destroyed) onFirstFrameRendered() } }
+        }
+        startupCoordinator.startBackgroundLoads(
+            usesGeckoEngine = usesGeckoEngine,
+            loadFilterRules = candyRuleRepository::load,
+            applyFilterRules = { loadedRules ->
+                if (loadedRules.isNotEmpty() && filterRules.isEmpty()) {
+                    filterRules += loadedRules
+                    rebuildCandyMatcher()
+                    if (usesGeckoEngine && browserEngineSessions.isNotEmpty()) {
+                        browserEngineSessions.forEach { (tabId, session) ->
+                            geckoPrivacyPolicyFor(tabId)?.let(session::updatePrivacyPolicy)
+                        }
+                    }
+                }
+            },
+            loadSnoozedTabs = snoozedTabStore::load,
+            applySnoozedTabs = { loadedSnoozed ->
+                if (loadedSnoozed.isNotEmpty() && snoozedTabs.isEmpty()) {
+                    snoozedTabs += loadedSnoozed
+                    restoreDueSnoozedTabs(System.currentTimeMillis())
+                }
+            },
+            processPendingTrailRedactions = candyTrailRepository::processPendingRedactions,
+            pruneGeckoSessionStates = { geckoSessionStateStore.prune(retainedSessionStateTabIds()) },
+            pruneWebViewSessionStates = { webViewStateRepository.prune(retainedSessionStateTabIds()) },
+            onSnoozedAndTrailsSettled = {
+                if (deferredStaleTabPrunePending) {
+                    deferredStaleTabPrunePending = false
+                    pruneStaleTabs(System.currentTimeMillis(), persistChanges = true)
+                }
+                restorePersistedCandyTrails()
+                snoozeScheduler.schedule(snoozedTabs, System.currentTimeMillis())
+            },
+            loadHistory = historyRepository::snapshot,
+            applyHistory = { loadedHistory ->
+                if (loadedHistory.isNotEmpty() && history.isEmpty()) {
+                    history += loadedHistory
+                }
+            },
+        )
     }
 
     /** Split View's other tab in its own card; it stays active while the selected tab is too. */
@@ -5098,7 +5064,13 @@ class BrowserController(
         commitUserScripts(
             proposed = userScripts.filterNot { it.id == id },
             onComplete = onComplete,
-            onPersisted = { browserEngineSessionFactory.clearToppingValues(id) },
+            onPersisted = {
+                if (browserEngineSessionFactoryLazy.isInitialized()) {
+                    browserEngineSessionFactory.clearToppingValues(id)
+                } else {
+                    UserScriptValueStore(activity.applicationContext).clear(id)
+                }
+            },
         )
     }
 
@@ -5121,7 +5093,7 @@ class BrowserController(
                 if (persisted) {
                     userScripts.clear()
                     userScripts += snapshot
-                    browserEngineSessionFactory.reconcileToppings(snapshot)
+                    startupCoordinator.updateUserScripts(snapshot)
                 }
                 onComplete(persisted)
             }
@@ -5836,6 +5808,7 @@ class BrowserController(
             recallAlreadyDeleted = recallAlreadyDeleted,
         )
         if (!historyMutation.committed) return false
+        startupCoordinator.markHistoryMutated()
         if (historyMutation.history.size != history.size) {
             history.clear()
             history += historyMutation.history
@@ -5878,6 +5851,7 @@ class BrowserController(
             }
         }
         if (snoozedTabStore.save(reassignedSnoozed)) {
+            startupCoordinator.markSnoozedTabsMutated()
             snoozedTabs.clear()
             snoozedTabs += reassignedSnoozed
         }
@@ -7540,6 +7514,7 @@ class BrowserController(
 
         snoozedTabs.clear()
         snoozedTabs += updatedSnoozed
+        startupCoordinator.markSnoozedTabsMutated()
         snoozeScheduler.schedule(updatedSnoozed, nowMillis)
         runCatching(requestSnoozeNotificationPermission)
         contentActions.dismiss()
@@ -7613,6 +7588,7 @@ class BrowserController(
         tabs += updatedTabs
         snoozedTabs.clear()
         snoozedTabs += updatedSnoozed
+        startupCoordinator.markSnoozedTabsMutated()
         if (selectedTabId == tabId) {
             updateSelectedTabId(updatedSelection)
             rememberSelectedTab(activeProfileId, selectedTabId)
@@ -7672,6 +7648,7 @@ class BrowserController(
         }
         snoozedTabs.clear()
         snoozedTabs += result.snoozedTabs
+        startupCoordinator.markSnoozedTabsMutated()
         updateSelectedTabId(result.selectedTabId)
         if (selectedTabId == result.restoredTab.id) activeProfileId = result.restoredTab.profileId
         rememberSelectedTab(activeProfileId, selectedTabId)
@@ -7696,6 +7673,7 @@ class BrowserController(
             nowMillis = nowMillis,
         ) ?: return false
         if (!snoozedTabStore.save(updated)) return false
+        startupCoordinator.markSnoozedTabsMutated()
         snoozedTabs.clear()
         snoozedTabs += updated
         snoozeScheduler.schedule(updated, nowMillis)
@@ -7732,6 +7710,7 @@ class BrowserController(
         rememberSelectedTab(activeProfileId, tabId)
         snoozedTabs.clear()
         snoozedTabs += remaining
+        startupCoordinator.markSnoozedTabsMutated()
         reconcileCandyTrailForks(nowMillis)
         restoreSnoozedCandyTrail(restoredTab)
         syncOutbox.markTabPending(restoredTab)
@@ -7744,6 +7723,7 @@ class BrowserController(
     fun deleteSnoozedTab(tabId: String): Boolean {
         val remaining = SnoozeMutationRules.deleted(snoozedTabs, tabId) ?: return false
         if (!snoozedTabStore.save(remaining)) return false
+        startupCoordinator.markSnoozedTabsMutated()
         snoozedTabs.clear()
         snoozedTabs += remaining
         candyTrails.remove(tabId)
@@ -8299,7 +8279,7 @@ class BrowserController(
         if (webRtcProtectionMode == mode) return
         webRtcProtectionMode = mode
         store.saveWebRtcProtectionMode(mode)
-        browserEngineSessionFactory.setWebRtcProtectionMode(mode)
+        startupCoordinator.updateWebRtcProtectionMode(mode)
     }
 
     fun updatePrivacySignalSettings(settings: PrivacySignalSettings) {
@@ -8307,7 +8287,7 @@ class BrowserController(
         privacySignalRevision = PRIVACY_SIGNAL_REVISIONS.incrementAndGet()
         privacySignalSettings = settings
         store.savePrivacySignalSettings(settings)
-        browserEngineSessionFactory.setGlobalPrivacyControl(settings.globalPrivacyControlEnabled)
+        startupCoordinator.updateGlobalPrivacyControl(settings.globalPrivacyControlEnabled)
         // A later change or a navigation supersedes the reload a pending callback would do.
         val revision = privacySignalRevision
         browserEngineSessions.forEach { (tabId, session) ->
@@ -8379,14 +8359,14 @@ class BrowserController(
         if (dnsOverHttpsSettings == sanitized) return
         dnsOverHttpsSettings = sanitized
         store.saveDnsOverHttpsSettings(sanitized)
-        browserEngineSessionFactory.setDnsOverHttpsSettings(sanitized)
+        startupCoordinator.updateDnsOverHttpsSettings(sanitized)
     }
 
     fun updateHttpsOnlyMode(mode: HttpsOnlyMode) {
         if (!isHttpsOnlySupported || httpsOnlyMode == mode) return
         httpsOnlyMode = mode
         store.saveHttpsOnlyMode(mode)
-        browserEngineSessionFactory.setHttpsOnlyMode(mode)
+        startupCoordinator.updateHttpsOnlyMode(mode)
     }
 
     fun updateBrowserEngineKind(kind: AndroidBrowserEngineKind) {
@@ -8435,7 +8415,7 @@ class BrowserController(
         if (animationsChanged) applyAnimationPolicyToActiveSessions()
         if (webContentAppearanceChanged) applyWebContentAppearance(normalized)
         if (fontSizeChanged) {
-            browserEngineSessionFactory.setWebContentFontSizeFactor(
+            startupCoordinator.updateWebContentFontSizeFactor(
                 normalized.webContentFontSizePercent / 100f,
             )
             browserEngineSessions[selectedTabId]?.execute(BrowserEngineCommands.reload())
@@ -8528,7 +8508,9 @@ class BrowserController(
 
     fun onAppearanceConfigurationChanged() {
         val externalPreview = externalLinkPreviewState
-        browserEngineSessionFactory.onConfigurationChanged(activity.resources.configuration)
+        if (browserEngineSessionFactoryLazy.isInitialized()) {
+            browserEngineSessionFactory.onConfigurationChanged(activity.resources.configuration)
+        }
         applyWebContentAppearance(appearanceSettings)
         if (geckoLinkPeekBindings.isNotEmpty()) {
             contentActions.dismiss()
@@ -8545,14 +8527,10 @@ class BrowserController(
     }
 
     private fun applyWebContentAppearance(settings: AppearanceSettings) {
-        browserEngineSessionFactory.setWebContentColorScheme(
-            when (settings.appearanceMode) {
-                BrowserAppearanceMode.System -> BrowserWebContentColorScheme.System
-                BrowserAppearanceMode.Light -> BrowserWebContentColorScheme.Light
-                BrowserAppearanceMode.Dark -> BrowserWebContentColorScheme.Dark
-            },
+        startupCoordinator.updateWebContentAppearance(
+            colorScheme = settings.appearanceMode.toEngineColorScheme(),
+            forceDarkWebsites = settings.forceDarkWebsites,
         )
-        browserEngineSessionFactory.setForceDarkWebsites(settings.forceDarkWebsites)
     }
 
     fun updateDownloadSettings(settings: BrowserDownloadSettings) {
@@ -8647,7 +8625,7 @@ class BrowserController(
         store.saveBlockerSettings(settings)
         if (!refreshesSessionPolicy) return
         if (thirdPartyCookieSettingChanged) {
-            browserEngineSessionFactory.setBlockThirdPartyCookies(settings.blockThirdPartyCookies)
+            startupCoordinator.updateBlockThirdPartyCookies(settings.blockThirdPartyCookies)
         }
         browserEngineSessions.forEach { (tabId, session) ->
             updateProtectionRequestContext(tabId, pageUrls[tabId])
@@ -8976,6 +8954,7 @@ class BrowserController(
             privacyXRayRepository.clear()
         }
         filterBook.privateHits.clear()
+        startupCoordinator.markFilterRulesMutated()
         if (filterRules.any { it.hitCount > 0 }) {
             filterRules.indices.forEach { index ->
                 filterRules[index] = filterRules[index].copy(hitCount = 0)
@@ -8999,11 +8978,13 @@ class BrowserController(
         tabs.indices.forEach { index ->
             tabs[index] = tabs[index].copy(blockedCount = 0, canGoBack = false, canGoForward = false)
         }
+        startupCoordinator.markHistoryMutated()
         historyMutationExecutor.executeIfRunning {
             val mutation = historyRepository.clear()
             mainHandler.post {
                 if (!destroyed) {
                     if (mutation.committed) {
+                        startupCoordinator.markHistoryMutated()
                         history.clear()
                         Toast.makeText(
                             activity,
@@ -9022,6 +9003,7 @@ class BrowserController(
                 }
             }
         }
+        startupCoordinator.markSnoozedTabsMutated()
         snoozedTabs.clear()
         snoozedTabStore.save(emptyList())
         snoozeScheduler.schedule(emptyList())
@@ -9111,9 +9093,13 @@ class BrowserController(
         if (store.loadPendingTabClearOnTaskRemoval()) {
             store.savePendingTabClearOnTaskRemoval(pending = false)
         }
-        reloadHistory()
-        applyCandyTrailRedactions(store.loadPendingCandyTrailRedactions())
-        candyTrailRepository.processPendingRedactions()
+        val resumedPreviously = hasResumedOnce
+        hasResumedOnce = true
+        if (resumedPreviously) {
+            reloadHistory()
+            applyCandyTrailRedactions(store.loadPendingCandyTrailRedactions())
+            candyTrailRepository.processPendingRedactions()
+        }
         isActivityResumed = true
         if (!isInPictureInPicture && !pictureInPictureTransitionPending) {
             cancelPictureInPictureTransition()
@@ -9121,10 +9107,12 @@ class BrowserController(
         isDefaultBrowser = DefaultBrowserRole.isHeld(activity)
         downloadRouter.refreshManagers()
         val nowMillis = System.currentTimeMillis()
-        restoreDueSnoozedTabs(nowMillis)
-        pruneStaleTabs(nowMillis, persistChanges = false)
+        if (startupCoordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending)) {
+            restoreDueSnoozedTabs(nowMillis)
+            pruneStaleTabs(nowMillis, persistChanges = false)
+        }
         touchTab(selectedTabId, nowMillis)
-        persist()
+        if (resumedPreviously) persist()
         if (!isSelectedContentLocked) {
             if (externalLinkPreviewState == null) {
                 browserEngineSessions[selectedTabId]?.setActive(true)
@@ -9314,13 +9302,15 @@ class BrowserController(
         downloadRouter.close()
         dismissClosedTabUndo()
         connectivityMonitor.close()
-        if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
-            // The runtime is process-scoped; do not let it retain this Activity via the listener.
-            browserEngineSessionFactory.setExtensionChromeHost(null)
-            releaseFirefoxExtensionPopupView()
+        if (browserEngineSessionFactoryLazy.isInitialized()) {
+            if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && usesGeckoEngine) {
+                // The runtime is process-scoped; do not let it retain this Activity via the listener.
+                browserEngineSessionFactory.setExtensionChromeHost(null)
+                releaseFirefoxExtensionPopupView()
+            }
+            browserEngineSessionFactory.setToppingHostStateListener {}
+            browserEngineSessionFactory.setToppingInteractionDelegate(GeckoToppingInteractionDelegate.None)
         }
-        browserEngineSessionFactory.setToppingHostStateListener {}
-        browserEngineSessionFactory.setToppingInteractionDelegate(GeckoToppingInteractionDelegate.None)
         memoryPressure.close()
         SnoozeRuntimeRegistry.unregister(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.unregister(closeAllPrivateTabsCallback)
@@ -9368,6 +9358,7 @@ class BrowserController(
         profileWallpaperExecutor.shutdownNow()
         historyMutationExecutor.shutdown()
         favoriteMutationExecutor.shutdown()
+        (startupBackgroundExecutor as? ExecutorService)?.shutdownNow()
         permissionAccess.clearActive()
         permissionRepository.clearPrivateSession()
         mainHandler.removeCallbacks(blockerCountFlush)
@@ -9381,7 +9372,7 @@ class BrowserController(
         temporarySiteExceptions.clear()
         temporarySitePrivacyOverrides.clear()
         siteDomainSettings.forEach(ProfileSiteDomains::clearPrivate)
-        savePersistentFilterRules()
+        if (startupCoordinator.canPersistFilterRulesOnDestroy()) savePersistentFilterRules()
         persist()
         federatedLoginPopupTabIds.clear()
         federatedLoginCompatibilityTabIds.clear()
@@ -9391,7 +9382,9 @@ class BrowserController(
         }
         geckoViewBindings.keys.toList().forEach(::detachBrowserEngineView)
         browserEngineSessions.keys.toList().forEach(::closeBrowserEngineSession)
-        browserEngineSessionFactory.shutdown()
+        if (browserEngineSessionFactoryLazy.isInitialized()) {
+            browserEngineSessionFactory.shutdown()
+        }
         residentSessionAccess.close()
         castMediaCandidate = null
         pendingConsentCssUrls.clear()
@@ -12183,6 +12176,7 @@ class BrowserController(
     internal fun reloadHistory() = showHistory(historyRepository.snapshot())
 
     private fun showHistory(updated: List<HistoryEntry>) {
+        startupCoordinator.markHistoryMutated()
         if (updated == history) return
         history.clear()
         history += updated
@@ -12542,6 +12536,7 @@ class BrowserController(
     }
 
     private fun persist() {
+        startupCoordinator.markPersisted()
         val reconciledStacks = TabStackRules.sanitized(tabStacks, tabs)
         if (reconciledStacks != tabStacks) tabStacks.replaceWith(reconciledStacks)
         val persistentTabs = persistableTabs(tabs)
@@ -12809,6 +12804,7 @@ class BrowserController(
         if (isIncognito) incognitoMatcherSnapshot.get() else matcherSnapshot.get()
 
     private fun onFilterRulesChanged(persist: Boolean) {
+        startupCoordinator.markFilterRulesMutated()
         rebuildCandyMatcher()
         if (persist) savePersistentFilterRules()
         if (usesGeckoEngine) {
@@ -13047,6 +13043,7 @@ class BrowserController(
         updateSelectedTabId(validSelection)
         snoozedTabs.clear()
         snoozedTabs += remaining
+        startupCoordinator.markSnoozedTabsMutated()
         reconcileCandyTrailForks(nowMillis)
         result.tabs.asSequence()
             .filter { it.id !in oldIds }
@@ -13217,8 +13214,7 @@ class BrowserController(
 
     /** Hands the engine its fingerprinting exceptions; an engine not started yet gets them at start. */
     private fun pushFingerprintingExceptions() {
-        if (!browserEngineSessionFactoryLazy.isInitialized()) return
-        browserEngineSessionFactory.setFingerprintingProtectionExceptions(fingerprintingExceptionHosts())
+        startupCoordinator.updateFingerprintingProtectionExceptions(fingerprintingExceptionHosts())
     }
 
     internal fun sitePrivacyOverrides(tabId: String): SitePrivacyOverrides? {

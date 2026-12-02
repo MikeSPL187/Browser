@@ -52,7 +52,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.FloatState
@@ -77,6 +76,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import android.view.WindowManager
@@ -87,7 +87,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
@@ -577,15 +580,9 @@ internal fun BrowserViewport(
         val pageOverlayModifier = Modifier
             .fillMaxSize()
             .then(if (contentFramed) Modifier else Modifier.statusBarsPadding())
-            .padding(
-                bottom = with(density) {
-                    val bottomBarTop = bottomBarTopPx.floatValue
-                    if (bottomBarTop > 0f && bottomBarTop < rootHeightPx) {
-                        (rootHeightPx - bottomBarTop).toDp()
-                    } else {
-                        0.dp
-                    }
-                },
+            .bottomBarInsetLayout(
+                rootHeightPx = rootHeightPx,
+                bottomBarTopPx = bottomBarTopPx,
             )
         key(selectedTab.id, selectedTab.url) {
             PageErrorFeedback(
@@ -706,14 +703,13 @@ private fun ActiveBrowserEngineView(
         solidStatusBarOverlay &&
         visible &&
         !contentObscured
-    SideEffect {
-        rootView.applyStatusBarIconAppearance(
-            if (useWebsiteStatusBarAppearance) {
-                statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
-            } else {
-                defaultStatusBarUsesDarkIcons
-            },
-        )
+    val targetStatusBarDarkIcons = if (useWebsiteStatusBarAppearance) {
+        statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
+    } else {
+        defaultStatusBarUsesDarkIcons
+    }
+    LaunchedEffect(rootView, targetStatusBarDarkIcons) {
+        rootView.applyStatusBarIconAppearance(targetStatusBarDarkIcons)
     }
     DisposableEffect(rootView, defaultStatusBarUsesDarkIcons) {
         onDispose {
@@ -743,8 +739,6 @@ private fun ActiveBrowserEngineView(
     }
     // V16: the page itself is pulled (BrowserPullRefreshV5.kt).
     val pullV5State = rememberV5PullRefresh(selectedTabId, isLoading, refreshIndicatorTopInsetPx)
-    val indicatorColor = MaterialTheme.colorScheme.primary.toArgb()
-    val indicatorContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.toArgb()
     val currentOnRefresh by rememberUpdatedState(onRefresh)
     val currentOnLiveFrame by rememberUpdatedState(onLiveFrame)
     val currentOnBlurTargetAttached by rememberUpdatedState(onBlurTargetAttached)
@@ -755,7 +749,6 @@ private fun ActiveBrowserEngineView(
                 StatusBarStaticOverlayHost(
                     context = context,
                     browserContentBlurEnabled = browserContentBlurEnabled,
-                    pullToRefreshEnabled = true,
                     v5Pull = true,
                 ).apply {
                     tag = BrowserEngineViewHostState(contentContainer)
@@ -790,18 +783,6 @@ private fun ActiveBrowserEngineView(
                     currentOnRefresh()
                     true
                 }
-                hostView.updatePullToRefresh(
-                    enabled = visible &&
-                        !contentObscured &&
-                        pullToRefreshEnabled &&
-                        (!isLoading || pullRefreshRequested),
-                    refreshing = pullRefreshRequested,
-                    indicatorColor = indicatorColor,
-                    indicatorContainerColor = indicatorContainerColor,
-                    indicatorTopInsetPx = refreshIndicatorTopInsetPx,
-                    canChildScrollUp = canChildScrollUp,
-                    onRefresh = refresh,
-                )
                 hostView.v5PullLayout?.let { layout ->
                     pullV5State.bind(
                         layout = layout,
@@ -1019,25 +1000,11 @@ internal fun FullscreenTabPreviewContent(
     essentials: EssentialsController? = null,
     blankFavoritesAlpha: () -> Float = { 1f },
 ) {
-    val density = LocalDensity.current
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface),
     ) {
-        val capturedHeightPx = preview
-            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-            ?.let { bitmap ->
-                with(density) { maxWidth.toPx() } * bitmap.height / bitmap.width
-            }
-        val previewLayout = TabSwitchPreviewLayoutRules.resolve(
-            rootHeightPx = rootHeightPx,
-            previewTopInsetPx = previewTopInsetPx,
-            bottomBarTopPx = bottomBarTopPx.floatValue,
-            capturedHeightPx = capturedHeightPx,
-        )
-        val topInset = with(density) { previewLayout.topInsetPx.toDp() }
-        val visibleHeight = with(density) { previewLayout.visibleHeightPx.toDp() }
         when {
             tab.isIncognito -> IncognitoTabPlaceholder()
             tab.url == BLANK_URL -> BlankTabPreview(
@@ -1048,9 +1015,34 @@ internal fun FullscreenTabPreviewContent(
             else -> {
                 Box(
                     modifier = Modifier
-                        .offset(y = topInset)
-                        .fillMaxWidth()
-                        .height(visibleHeight)
+                        .layout { measurable, constraints ->
+                            val capturedHeightPx = preview
+                                ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                                ?.let { bitmap ->
+                                    constraints.maxWidth.toFloat() * bitmap.height / bitmap.width
+                                }
+                            val previewLayout = TabSwitchPreviewLayoutRules.resolve(
+                                rootHeightPx = rootHeightPx,
+                                previewTopInsetPx = previewTopInsetPx,
+                                bottomBarTopPx = bottomBarTopPx.floatValue,
+                                capturedHeightPx = capturedHeightPx,
+                            )
+                            val topInsetPx = previewLayout.topInsetPx.roundToInt()
+                            val visibleHeightPx = previewLayout.visibleHeightPx.roundToInt().coerceAtLeast(0)
+                            val boundedHeight = if (constraints.hasBoundedHeight) {
+                                visibleHeightPx.coerceAtMost(constraints.maxHeight)
+                            } else {
+                                visibleHeightPx
+                            }
+                            val childConstraints = Constraints.fixed(
+                                width = constraints.maxWidth,
+                                height = boundedHeight,
+                            )
+                            val placeable = measurable.measure(childConstraints)
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.placeRelative(0, topInsetPx)
+                            }
+                        }
                         .clipToBounds(),
                 ) {
                     if (preview != null && !preview.isRecycled) {
@@ -1067,6 +1059,33 @@ internal fun FullscreenTabPreviewContent(
                 }
             }
         }
+    }
+}
+
+private fun Modifier.bottomBarInsetLayout(
+    rootHeightPx: Float,
+    bottomBarTopPx: FloatState,
+): Modifier = layout { measurable, constraints ->
+    val bottomBarTop = bottomBarTopPx.floatValue
+    val bottomPx = if (bottomBarTop > 0f && bottomBarTop < rootHeightPx) {
+        (rootHeightPx - bottomBarTop).roundToInt().coerceAtLeast(0)
+    } else {
+        0
+    }
+    val childConstraints = constraints.copy(
+        minHeight = (constraints.minHeight - bottomPx).coerceAtLeast(0),
+        maxHeight = if (constraints.hasBoundedHeight) {
+            (constraints.maxHeight - bottomPx).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
+        },
+    )
+    val placeable = measurable.measure(childConstraints)
+    layout(
+        width = constraints.constrainWidth(placeable.width),
+        height = constraints.constrainHeight(placeable.height + bottomPx),
+    ) {
+        placeable.placeRelative(0, 0)
     }
 }
 

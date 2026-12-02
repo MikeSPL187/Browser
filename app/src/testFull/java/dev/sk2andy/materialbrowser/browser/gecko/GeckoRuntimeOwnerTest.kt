@@ -10,9 +10,12 @@ import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
@@ -120,6 +123,50 @@ class GeckoRuntimeOwnerTest {
         assertSame(configuration, runtime.recordedConfiguration)
     }
 
+    @Test
+    fun `bindWebAuthnActivityDelegate defers binding until runtime is created`() {
+        val delegate = GeckoRuntime.ActivityDelegate { GeckoResult.fromValue(null) }
+
+        GeckoRuntimeOwner.bindWebAuthnActivityDelegate(delegate)
+
+        assertFalse(GeckoRuntimeOwner.hasRuntimeForTesting())
+
+        val fakeRuntime = FakeRuntimeHandle()
+        val created = GeckoRuntimeOwner.getOrCreate { fakeRuntime }
+
+        assertTrue(GeckoRuntimeOwner.hasRuntimeForTesting())
+        assertSame(fakeRuntime, created)
+        assertSame(delegate, fakeRuntime.boundWebAuthnDelegate)
+
+        GeckoRuntimeOwner.unbindWebAuthnActivityDelegate(delegate)
+        assertNull(fakeRuntime.boundWebAuthnDelegate)
+    }
+
+    @Test
+    fun `unbindWebAuthnActivityDelegate before runtime creation cancels pending bind`() {
+        val delegate = GeckoRuntime.ActivityDelegate { GeckoResult.fromValue(null) }
+
+        GeckoRuntimeOwner.bindWebAuthnActivityDelegate(delegate)
+        GeckoRuntimeOwner.unbindWebAuthnActivityDelegate(delegate)
+        assertFalse(GeckoRuntimeOwner.hasRuntimeForTesting())
+
+        val fakeRuntime = FakeRuntimeHandle()
+        GeckoRuntimeOwner.getOrCreate { fakeRuntime }
+
+        assertNull(fakeRuntime.boundWebAuthnDelegate)
+    }
+
+    @Test
+    fun `bindWebAuthnActivityDelegate binds immediately when runtime already exists`() {
+        val fakeRuntime = FakeRuntimeHandle()
+        GeckoRuntimeOwner.getOrCreate { fakeRuntime }
+        val delegate = GeckoRuntime.ActivityDelegate { GeckoResult.fromValue(null) }
+
+        GeckoRuntimeOwner.bindWebAuthnActivityDelegate(delegate)
+
+        assertSame(delegate, fakeRuntime.boundWebAuthnDelegate)
+    }
+
     private class FakeRuntimeHandle : GeckoRuntimeHandle {
         override val extensions = FakeExtensionRuntime()
         override val toppings = FakeToppingHostRuntime()
@@ -130,6 +177,7 @@ class GeckoRuntimeOwnerTest {
         var recordedWebContentFontSizeFactor = 1f
         var recordedWebContentColorScheme = BrowserWebContentColorScheme.System
         var recordedConfiguration: Configuration? = null
+        var boundWebAuthnDelegate: GeckoRuntime.ActivityDelegate? = null
 
         override fun createSession(
             profileId: String,
@@ -176,9 +224,15 @@ class GeckoRuntimeOwnerTest {
             recordedConfiguration = configuration
         }
 
-        override fun bindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) = Unit
+        override fun bindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) {
+            boundWebAuthnDelegate = delegate
+        }
 
-        override fun unbindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) = Unit
+        override fun unbindWebAuthnActivityDelegate(delegate: GeckoRuntime.ActivityDelegate) {
+            if (boundWebAuthnDelegate === delegate) {
+                boundWebAuthnDelegate = null
+            }
+        }
     }
 
     private class FakeToppingHostRuntime : GeckoToppingHostRuntime {

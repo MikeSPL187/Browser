@@ -14,7 +14,6 @@ import kotlin.math.roundToInt
 internal class StatusBarStaticOverlayHost(
     context: Context,
     browserContentBlurEnabled: Boolean = false,
-    pullToRefreshEnabled: Boolean = false,
     v5Pull: Boolean = false,
 ) : FrameLayout(context) {
     val contentContainer: FrameLayout = if (browserContentBlurEnabled) {
@@ -24,11 +23,6 @@ internal class StatusBarStaticOverlayHost(
     }
     val blurTarget: BlurTarget?
         get() = contentContainer as? BlurTarget
-    private val pullToRefreshLayout = if (pullToRefreshEnabled && !v5Pull) {
-        BrowserPullToRefreshLayout(context, contentContainer)
-    } else {
-        null
-    }
 
     /** The v5 pull to refresh (V16) in place of the current one. */
     val v5PullLayout: V5PullGestureLayout? = if (v5Pull) V5PullGestureLayout(context, contentContainer) else null
@@ -41,7 +35,7 @@ internal class StatusBarStaticOverlayHost(
 
     init {
         addView(
-            pullToRefreshLayout ?: v5PullLayout ?: contentContainer,
+            v5PullLayout ?: contentContainer,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
         addView(
@@ -54,26 +48,6 @@ internal class StatusBarStaticOverlayHost(
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) PageTouchPoint.record(this, event)
         return super.onInterceptTouchEvent(event)
-    }
-
-    fun updatePullToRefresh(
-        enabled: Boolean,
-        refreshing: Boolean,
-        indicatorColor: Int,
-        indicatorContainerColor: Int,
-        indicatorTopInsetPx: Int,
-        canChildScrollUp: () -> Boolean,
-        onRefresh: () -> Boolean,
-    ) {
-        pullToRefreshLayout?.update(
-            enabled = enabled,
-            refreshing = refreshing,
-            indicatorColor = indicatorColor,
-            indicatorContainerColor = indicatorContainerColor,
-            indicatorTopInsetPx = indicatorTopInsetPx,
-            canChildScrollUp = canChildScrollUp,
-            onRefresh = onRefresh,
-        )
     }
 
     fun updateOverlay(

@@ -1,12 +1,16 @@
 package dev.sk2andy.materialbrowser.diagnostics
 
 import android.app.Application
+import androidx.work.Configuration
 
 /**
  * Vola's application: it only adds the crash journal's last step before Android's own handler, in
  * every process of the app. Keep it this light; the engine's content processes start here too.
  */
-class VolaApplication : Application() {
+class VolaApplication : Application(), Configuration.Provider {
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
+
     override fun onCreate() {
         super.onCreate()
         installCrashRecorder()
