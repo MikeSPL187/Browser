@@ -6,8 +6,8 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionManagerState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionRequestKind
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionSnapshot
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 /* Б12a: the Firefox extension manager under ui.v5. Preview-only sample names are not localized. */
 
@@ -42,7 +42,7 @@ private val previewExtensions = listOf(
 
 @Composable
 private fun ManagerPreview(state: GeckoExtensionManagerState, openId: String? = null) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         FirefoxExtensionManagerV5(
             state = state,
             onInstall = {},

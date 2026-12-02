@@ -363,8 +363,9 @@ private fun AddressCapsule(
     val bar = LocalV5BarColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val moves = V5Motion.rememberAnimationsEnabled()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && V5Motion.animationsEnabled) V5Motion.PRESS_SCALE_BUTTON else 1f,
+        targetValue = if (pressed && moves) V5Motion.PRESS_SCALE_BUTTON else 1f,
         animationSpec = V5Motion.press.spec(),
         label = "v5 capsule press",
     )

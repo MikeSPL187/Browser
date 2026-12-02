@@ -106,7 +106,7 @@ fun V5Sheet(
     val density = LocalDensity.current.density
     val dismiss by rememberUpdatedState(onDismiss)
     val hidden by rememberUpdatedState(onHidden)
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     // Previews show the sheet in place; the app always brings it in.
     val inspection = LocalInspectionMode.current
     val presence = remember { Animatable(if (inspection && visible) 1f else 0f) }

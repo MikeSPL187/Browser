@@ -164,7 +164,7 @@ private fun V5FirstRunOverlay(controller: BrowserController, showIntro: Boolean,
         ),
     )
     // Without system animations the pages only cross-fade (plan-v5.md, section 5).
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     AnimatedContent(
             targetState = stage,
             transitionSpec = {

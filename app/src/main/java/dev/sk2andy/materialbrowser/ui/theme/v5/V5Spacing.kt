@@ -169,8 +169,8 @@ object V5Sizes {
 
     /** Pure rule scaling an icon from [baseDp] with [fontScale] while capping at [maxDp]. */
     fun scaledIconDp(baseDp: Float, fontScale: Float, maxDp: Float = 32f): Float {
-        if (baseDp <= 0f) return 0f
-        val safeMax = maxOf(baseDp, maxDp)
+        if (!baseDp.isFinite() || baseDp <= 0f) return 0f
+        val safeMax = if (maxDp.isFinite()) maxOf(baseDp, maxDp) else baseDp
         val scale = if (fontScale.isFinite() && fontScale > 1f) fontScale else 1f
         return (baseDp * scale).coerceAtMost(safeMax)
     }

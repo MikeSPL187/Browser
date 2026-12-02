@@ -501,7 +501,11 @@ internal fun BrowserViewport(
             addressBarDocked = controller.addressBar.isDocked && controller.addressBar.isDockingEnabled,
             addressBarHeight = addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
         )
-        val newTabFade = if (V5Motion.animationsEnabled) V5Motion.effects.spec() else V5Motion.reducedFade()
+        val newTabFade = if (V5Motion.rememberAnimationsEnabled()) {
+            V5Motion.effects.spec<Float>()
+        } else {
+            V5Motion.reducedFade<Float>()
+        }
         AnimatedVisibility(
             visible = selectedTab.url == BLANK_URL,
             enter = fadeIn(newTabFade),

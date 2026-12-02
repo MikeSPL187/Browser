@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 
 /*
@@ -121,4 +122,11 @@ object V5Motion {
             prefEnabled = preferenceAnimationsEnabled,
             animatorScaleEnabled = ValueAnimator.areAnimatorsEnabled(),
         )
+
+    /** Composable variant subscribed to [LocalV5AnimationsEnabled] for live settings updates. */
+    @Composable
+    fun rememberAnimationsEnabled(): Boolean = isAnimationsEnabled(
+        prefEnabled = LocalV5AnimationsEnabled.current,
+        animatorScaleEnabled = ValueAnimator.areAnimatorsEnabled(),
+    )
 }

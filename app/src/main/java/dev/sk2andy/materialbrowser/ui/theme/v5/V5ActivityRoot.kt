@@ -25,6 +25,7 @@ internal fun V5ActivityRoot(
     val dark = privateMode || settings.usesDarkColors(systemDark)
     val accent = V5ProfileRules.accent(workspaceAccent)
     val highContrast = rememberSystemHighContrast()
+    V5Motion.preferenceAnimationsEnabled = settings.animationsEnabled
     SideEffect { V5Motion.preferenceAnimationsEnabled = settings.animationsEnabled }
     CandyTheme(
         settings = settings,

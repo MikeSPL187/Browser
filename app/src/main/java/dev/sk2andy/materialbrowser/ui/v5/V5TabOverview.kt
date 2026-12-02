@@ -61,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -226,8 +227,10 @@ fun V5TabOverview(
                     // transparent, one step of delay per card away from it. Cards scrolled in later are there at once.
                     val openedAt = remember { SystemClock.uptimeMillis() }
                     val selectedIndex = items.indexOfFirst { item -> item is V5OverviewItem.Card && cardsById[item.id]?.selected == true }
+                    val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
+                    val overviewColumns = remember(screenWidthDp) { V5OverviewColumns(screenWidthDp) }
                     LazyVerticalGrid(
-                        columns = V5OverviewColumns,
+                        columns = overviewColumns,
                         // The grid opens on the selected card, so the page's card is on screen for the hero.
                         state = rememberLazyGridState(
                             initialFirstVisibleItemIndex = V5OverviewGroupRules.indexOf(
@@ -823,14 +826,24 @@ private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Flo
 }
 
 /** Two cards a row on a phone (one on narrow screens at 180%+ font), more on wider windows; cells share the rest. */
-private object V5OverviewColumns : GridCells {
+private data class V5OverviewColumns(
+    private val screenWidthDp: Float,
+) : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = V5TabOverviewRules.columns(
-            widthDp = availableSize.toDp().value,
-            fontScale = fontScale,
-            minCardDp = V5Sizes.tabCardMinWidth.value,
-            gapDp = spacing.toDp().value,
-        )
+        val count = if (
+            fontScale.isFinite() &&
+            fontScale >= V5TabOverviewRules.NARROW_LARGE_FONT_SCALE &&
+            screenWidthDp < V5TabOverviewRules.NARROW_WIDTH_DP
+        ) {
+            1
+        } else {
+            V5TabOverviewRules.columns(
+                widthDp = availableSize.toDp().value,
+                fontScale = 1f,
+                minCardDp = V5Sizes.tabCardMinWidth.value,
+                gapDp = spacing.toDp().value,
+            )
+        }
         val cells = availableSize - spacing * (count - 1)
         return List(count) { index -> cells / count + if (index < cells % count) 1 else 0 }
     }

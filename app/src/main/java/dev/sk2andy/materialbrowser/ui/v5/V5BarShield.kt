@@ -70,7 +70,7 @@ internal fun V5BarShield(
     val pulse = remember(tabId) { Animatable(1f) }
     val currentCount by rememberUpdatedState(blockedCount)
     val initialCount = remember(tabId) { blockedCount }
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     LaunchedEffect(tabId, moves) {
         if (!moves) return@LaunchedEffect
         var previous = initialCount
