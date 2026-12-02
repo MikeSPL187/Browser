@@ -261,7 +261,7 @@ internal class DownloadsPermissionsCoordinator(
         profileId: String,
         origin: String,
         isIncognito: Boolean,
-    ): SitePermissionDecision? = permissionRepository.decision(
+    ): SitePermissionDecision = permissionRepository.decision(
         PermissionSiteKey(profileId, origin),
         SitePermission.Notifications,
         isIncognito,

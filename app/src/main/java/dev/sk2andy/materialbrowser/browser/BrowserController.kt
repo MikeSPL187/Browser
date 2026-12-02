@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -177,6 +178,7 @@ import dev.sk2andy.materialbrowser.browser.coordinators.ExtensionHostCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.InlineMediaPlayerLabels
 import dev.sk2andy.materialbrowser.browser.coordinators.MediaPipCastCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.PrivacyProtectionCoordinator
+import dev.sk2andy.materialbrowser.browser.coordinators.ProtectionRequestContext
 import dev.sk2andy.materialbrowser.browser.coordinators.SplitViewSessionCoordinator
 import dev.sk2andy.materialbrowser.browser.integration.markedSensitive
 import dev.sk2andy.materialbrowser.browser.integration.PageShareRequest
@@ -1367,8 +1369,9 @@ class BrowserController(
             override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = browserEngineSessions[tabId]
             override fun navigationGeneration(tabId: String): Int? = navigationGenerations[tabId]
             override fun selectTab(tabId: String) = this@BrowserController.selectTab(tabId)
-            override fun requestProfileSelection(profileId: String, onComplete: (Boolean) -> Unit) =
+            override fun requestProfileSelection(profileId: String, onComplete: (Boolean) -> Unit) {
                 this@BrowserController.requestProfileSelection(profileId, onComplete)
+            }
             override fun releaseGeckoView(session: AndroidBrowserEngineSessionPort, view: View) =
                 this@BrowserController.releaseGeckoView(session, view)
             override fun dispatchCurrentWindowInsets(view: View, tabId: String, isInsideSafeDrawingHost: Boolean) =
@@ -1532,12 +1535,12 @@ class BrowserController(
             override fun updateFingerprintingExceptions(hosts: Set<String>) =
                 startupCoordinator.updateFingerprintingProtectionExceptions(hosts)
             override fun updateBlockerState(settings: BlockerSettings) {
-                blockerSettings = settings
-                workerSettings = settings
+                this@BrowserController.blockerSettings = settings
+                this@BrowserController.workerSettings = settings
                 store.saveBlockerSettings(settings)
             }
             override fun updatePrivacySignalState(settings: PrivacySignalSettings) {
-                privacySignalSettings = settings
+                this@BrowserController.privacySignalSettings = settings
                 store.savePrivacySignalSettings(settings)
             }
             override fun updateStartupBlockThirdPartyCookies(blocked: Boolean) =

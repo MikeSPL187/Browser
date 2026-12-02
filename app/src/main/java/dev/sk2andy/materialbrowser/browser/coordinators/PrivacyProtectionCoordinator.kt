@@ -470,6 +470,24 @@ internal class PrivacyProtectionCoordinator(
             SiteProtectionRules.withThirdPartyCookies(current, allow = false)
         }
 
+    fun allowPopupPrompt(token: Long) = popupPromptOffers.allow(token)
+
+    fun dismissPopupPrompt(token: Long) = popupPromptOffers.dismiss(token)
+
+    fun showFederatedLoginOptions(token: Long) = federatedLoginOffers.showOptions(token)
+
+    fun respondToFederatedLoginOffer(
+        token: Long,
+        choice: FederatedLoginPromptChoice,
+    ) = federatedLoginOffers.respond(token, choice)
+
+    fun showCaptchaCompatibilityOptions(token: Long) = captchaOffers.showOptions(token)
+
+    fun respondToCaptchaCompatibilityOffer(
+        token: Long,
+        choice: CaptchaCompatibilityPromptChoice,
+    ) = captchaOffers.respond(token, choice)
+
     fun updateSitePrivacyOverrides(
         tabId: String,
         reloadAffectedPages: Boolean = true,
