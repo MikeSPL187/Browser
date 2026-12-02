@@ -9,7 +9,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sun.misc.Unsafe
 
 class EngineSessionStateTest {
     @Test
@@ -82,9 +81,9 @@ class EngineSessionStateTest {
     }
 
     private fun uninitializedBundle(): Bundle {
-        val field = Unsafe::class.java.getDeclaredField("theUnsafe")
-        field.isAccessible = true
-        val unsafe = field.get(null) as Unsafe
-        return unsafe.allocateInstance(Bundle::class.java) as Bundle
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(theUnsafe, Bundle::class.java) as Bundle
     }
 }

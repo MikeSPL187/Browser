@@ -36,7 +36,6 @@ import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sun.misc.Unsafe
 
 class VolaRemoteSyncThreadTest {
     @Test
@@ -120,7 +119,7 @@ class VolaRemoteSyncThreadTest {
             peerEngine.push(
                 account = peerConnect.account,
                 plan = peerPulled.plan,
-                after = listOf(LocalTransferBookmark("https://remote.example/", "Remote")),
+                applied = listOf(LocalTransferBookmark("https://remote.example/", "Remote")),
                 nowMillis = 1_800_000_000_000L,
             )
 
@@ -267,12 +266,11 @@ class VolaRemoteSyncThreadTest {
         assertEquals(0, reloadCount.get())
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun uninitializedContext(): Context {
-        val field = Unsafe::class.java.getDeclaredField("theUnsafe")
-        field.isAccessible = true
-        val unsafe = field.get(null) as Unsafe
-        return unsafe.allocateInstance(ContextWrapper::class.java) as Context
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(theUnsafe, ContextWrapper::class.java) as Context
     }
 
     private class ThreadRecordingPreferences : SharedPreferences {

@@ -7,7 +7,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sun.misc.Unsafe
 
 class SystemWebViewEngineFlavorTest {
     @Test
@@ -43,9 +42,9 @@ class SystemWebViewEngineFlavorTest {
     }
 
     private fun uninitializedContext(): android.content.Context {
-        val field = Unsafe::class.java.getDeclaredField("theUnsafe")
-        field.isAccessible = true
-        val unsafe = field.get(null) as Unsafe
-        return unsafe.allocateInstance(android.content.ContextWrapper::class.java) as android.content.Context
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocateInstance.invoke(theUnsafe, android.content.ContextWrapper::class.java) as android.content.Context
     }
 }

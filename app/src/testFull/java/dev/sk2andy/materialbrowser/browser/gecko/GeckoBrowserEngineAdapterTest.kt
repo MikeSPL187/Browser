@@ -204,10 +204,10 @@ class GeckoBrowserEngineAdapterTest {
         assertTrue(adapter.restoreEngineSessionState(EngineSessionState.Encoded("{restored-gecko}")))
         assertEquals("{restored-gecko}", session.restoredState)
 
-        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-        unsafeField.isAccessible = true
-        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
-        val platformBundle = unsafe.allocateInstance(android.os.Bundle::class.java) as android.os.Bundle
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        val platformBundle = allocateInstance.invoke(theUnsafe, android.os.Bundle::class.java) as android.os.Bundle
         assertFalse(
             adapter.restoreEngineSessionState(
                 EngineSessionState.PlatformBundle(platformBundle, expectedUrl = "https://example.com/"),
