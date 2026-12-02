@@ -125,4 +125,55 @@ class V5WebDavSyncInstrumentedTest {
         composeRule.onNodeWithText(text(R.string.v5_webdav_disconnect_delete)).performClick()
         assertEquals(listOf("delete"), calls.filter { it != "dismiss" })
     }
+
+    @Test
+    fun phraseMatchingPasswordOrLoginDisablesConnectAndShowsWarning() {
+        showConnect(filled.copy(phrase = filled.password, phraseRepeat = filled.password))
+
+        composeRule.onNodeWithText(text(R.string.v5_webdav_phrase_matches_credential)).assertExists()
+        composeRule.onNodeWithTag(V5WebDavTestTags.ConnectButton).assertIsNotEnabled()
+    }
+
+    @Test
+    fun remoteDataDeletedAndRecoveryBannerExposeRecoveryActions() {
+        composeRule.setContent {
+            VolaV5Theme {
+                V5WebDavStatus(
+                    state = V5WebDavStatusState(
+                        host = "cloud.example",
+                        lastSynced = "Today",
+                        syncing = false,
+                        error = V5WebDavError.RemoteDataDeleted,
+                        devices = emptyList(),
+                    ),
+                    onSyncNow = {},
+                    onOpenDevice = {},
+                    onStartOver = { calls += "start_over" },
+                    onDisconnect = { calls += "disconnect" },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(V5WebDavTestTags.StartOver).performClick()
+        composeRule.onNodeWithTag(V5WebDavTestTags.RecoveryDisconnect).performClick()
+        assertEquals(listOf("start_over", "disconnect"), calls)
+    }
+
+    @Test
+    fun recoveryBannerWorksForLocalStorageError() {
+        composeRule.setContent {
+            VolaV5Theme {
+                V5WebDavRecoveryBanner(
+                    error = V5WebDavError.LocalStorageError,
+                    onReset = { calls += "reset" },
+                    onReconnect = { calls += "reconnect" },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(V5WebDavTestTags.RecoveryBanner).assertExists()
+        composeRule.onNodeWithText(text(R.string.v5_webdav_connect_again)).performClick()
+        composeRule.onNodeWithTag(V5WebDavTestTags.RecoveryDisconnect).performClick()
+        assertEquals(listOf("reconnect", "reset"), calls)
+    }
 }

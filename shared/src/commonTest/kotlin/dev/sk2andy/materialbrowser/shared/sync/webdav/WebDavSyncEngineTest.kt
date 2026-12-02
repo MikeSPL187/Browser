@@ -80,7 +80,7 @@ class WebDavSyncEngineTest {
     }
 
     @Test
-    fun aPhoneSyncingForTheFirstTimeDoesNotBringBackWhatWasDeleted() {
+    fun aPhoneSyncingForTheFirstTimePreservesItsOwnBookmarksAndRespectsNewerTombstones() {
         val first = Phone("A").apply { bookmarks += LocalTransferBookmark("https://example.org/", "Example") }
         first.sync()
         first.bookmarks.clear()
@@ -90,8 +90,17 @@ class WebDavSyncEngineTest {
             bookmarks += LocalTransferBookmark("https://example.org/", "Example")
             bookmarks += LocalTransferBookmark("https://only-here.example/", "Mine")
         }
+        // First sync assigns real initial HLC timestamp (now), newer than the earlier tombstone.
         late.sync()
         first.sync()
+
+        assertEquals(setOf("https://example.org/", "https://only-here.example/"), late.bookmarks.map { it.url }.toSet())
+        assertEquals(setOf("https://example.org/", "https://only-here.example/"), first.bookmarks.map { it.url }.toSet())
+
+        // A newer deletion created after late's initial sync wins cleanly.
+        first.bookmarks.removeAll { it.url == "https://example.org/" }
+        first.sync()
+        late.sync()
 
         assertEquals(listOf("https://only-here.example/"), late.bookmarks.map { it.url })
         assertEquals(listOf("https://only-here.example/"), first.bookmarks.map { it.url })
@@ -163,7 +172,7 @@ class WebDavSyncEngineTest {
     @Test
     fun aHeaderOfANewerVolaAsksForAnUpdateNotForThePhrase() {
         Phone("A")
-        server.write("${server.root}Vola/vola.json", "{\"v\":2,\"space\":\"x\",\"kdf\":{},\"next\":true}")
+        server.write("${server.root}Vola/vola.json", "{\"v\":3,\"space\":\"x\",\"kdf\":{},\"next\":true}")
 
         assertEquals(
             WebDavConnectOutcome.Failed(RemoteSyncFailure.NewerFormat),
@@ -272,7 +281,7 @@ class WebDavSyncEngineTest {
         val second = Phone("B")
         second.sync()
 
-        first.account = connected(engine.startOver(first.account))
+        first.account = connected(engine.startOver(first.account, PHRASE.encodeToByteArray()))
         first.memory = WebDavSyncMemory()
         assertNull(first.sync())
 
@@ -301,7 +310,7 @@ class WebDavSyncEngineTest {
     }
 
     @Test
-    fun dataDeletedFromAnotherPhoneIsWrittenAgainByOneStillConnected() {
+    fun dataDeletedFromServerTransitionsConnectedDeviceToRemoteDataDeleted() {
         val first = Phone("A").apply { bookmarks += LocalTransferBookmark("https://example.org/", "Example") }
         first.sync()
         val second = Phone("B")
@@ -309,10 +318,10 @@ class WebDavSyncEngineTest {
 
         assertTrue(engine.remove(second.account, everything = true))
         assertTrue(server.files.isEmpty())
-        assertNull(first.sync())
+        assertEquals(RemoteSyncFailure.RemoteDataDeleted, first.sync())
 
-        assertTrue(server.files.containsKey("${server.root}Vola/vola.json"))
-        assertTrue(server.files.containsKey("${server.root}Vola/devices/${first.deviceId}.json"))
+        assertTrue(server.files.isEmpty(), "must not silently resurrect deleted remote space")
+        assertEquals(1, first.bookmarks.size)
     }
 
     @Test
@@ -394,6 +403,101 @@ class WebDavSyncEngineTest {
         assertTrue(capturedPutHeaders.isNotEmpty())
         assertFalse(capturedPutHeaders.last().containsKey("If-None-Match"))
         assertFalse(capturedPutHeaders.last().containsKey("If-Match"))
+    }
+
+    @Test
+    fun peerSequencesRejectsRollbackEvenAfterDeviceCacheEviction() {
+        val first = Phone("A").apply { bookmarks += LocalTransferBookmark("https://old.example/", "Old") }
+        assertNull(first.sync())
+        val path = "${server.root}Vola/devices/${first.deviceId}.json"
+        val olderPayload = server.files.getValue(path).first.decodeToString()
+
+        first.bookmarks[0] = LocalTransferBookmark("https://new.example/", "New")
+        assertNull(first.sync())
+
+        val second = Phone("B")
+        assertNull(second.sync())
+        assertEquals(listOf("https://new.example/"), second.bookmarks.map { it.url })
+        assertEquals(2L, second.memory.peerSequences[first.deviceId])
+
+        // Simulate cache eviction of devices while isolated watermark peerSequences remains intact.
+        second.memory = second.memory.copy(devices = emptyMap())
+        server.write(path, olderPayload)
+        assertNull(second.sync())
+
+        assertEquals(listOf("https://new.example/"), second.bookmarks.map { it.url })
+        assertTrue(second.devices.isEmpty(), "rolled-back device file must remain rejected")
+    }
+
+    @Test
+    fun v1SpaceAndV1DeviceRecordAreReadableByEngine() {
+        val (v1Header, v1Key) = WebDavSyncFormat.newV1HeaderForTesting(PHRASE.encodeToByteArray(), crypto)
+        val firstId = WebDavSyncFormat.newDeviceId(crypto)
+        val v1Record = WebDavDeviceRecord(
+            deviceId = firstId,
+            name = "Old Phone",
+            sequence = 1L,
+            updatedAtMillis = now,
+            tabs = listOf(LocalTransferTab("https://legacy.example/tab", "Legacy Tab")),
+            bookmarks = mapOf(
+                WebDavBookmarkEntry("https://legacy.example/", "Legacy", "Work", 10L).let { it.key to it },
+            ),
+        )
+        server.collections += "${server.root}Vola/"
+        server.collections += "${server.root}Vola/devices/"
+        server.write("${server.root}Vola/vola.json", WebDavSyncFormat.encodeHeader(v1Header))
+        server.write("${server.root}Vola/devices/$firstId.json", WebDavSyncFormat.sealRecord(v1Record, v1Header, v1Key, crypto))
+
+        val second = Phone("New Phone")
+        assertEquals(WebDavSyncFormat.VERSION_V1, second.account.header.version)
+        assertNull(second.sync())
+
+        assertEquals(listOf("https://legacy.example/"), second.bookmarks.map { it.url })
+        assertEquals(listOf("Old Phone"), second.devices.map { it.name })
+    }
+
+    @Test
+    fun startOverReplacesSpaceIdSaltAndVaultKey() {
+        val first = Phone("A")
+        assertNull(first.sync())
+        val previousSpaceId = first.account.header.spaceId.copyOf()
+        val previousSalt = first.account.header.salt.copyOf()
+        val previousKey = first.account.key.copyOf()
+
+        val restarted = connected(engine.startOver(first.account, "new distinct passphrase".encodeToByteArray()))
+
+        assertEquals(WebDavSyncFormat.VERSION, restarted.header.version)
+        assertFalse(previousSpaceId.contentEquals(restarted.header.spaceId))
+        assertFalse(previousSalt.contentEquals(restarted.header.salt))
+        assertFalse(previousKey.contentEquals(restarted.key))
+    }
+
+    @Test
+    fun openOrCreateZeroesVaultKeyWhenCreateHeaderThrows() {
+        val generatedKeys = ArrayList<ByteArray>()
+        val spyCrypto = object : WebDavSyncCrypto {
+            override fun randomBytes(size: Int) = crypto.randomBytes(size).also {
+                if (size == WebDavSyncFormat.KEY_BYTES) generatedKeys += it
+            }
+            override fun hmacSha256(key: ByteArray, data: ByteArray) = crypto.hmacSha256(key, data)
+            override fun aesGcmSeal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray) =
+                crypto.aesGcmSeal(key, nonce, plaintext, aad)
+            override fun aesGcmOpen(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray) =
+                crypto.aesGcmOpen(key, nonce, ciphertext, aad)
+            override fun argon2id(phrase: ByteArray, salt: ByteArray) = crypto.argon2id(phrase, salt)
+            override fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray) =
+                crypto.hkdfSha256(ikm, salt, info)
+        }
+        server.answer = { req ->
+            if (req.method == "MKCOL") WebDavResponse(500) else null
+        }
+
+        val outcome = WebDavSyncEngine(server, spyCrypto)
+            .connect(ADDRESS, LOGIN, PASSWORD, PHRASE.encodeToByteArray(), "g".repeat(22))
+
+        assertEquals(WebDavConnectOutcome.Failed(RemoteSyncFailure.ServerError), outcome)
+        assertTrue(generatedKeys.isNotEmpty())
+        assertTrue(generatedKeys.all { key -> key.all { it == 0.toByte() } }, "vaultKey must be zeroed when createHeader throws")
     }
 
     private fun connected(outcome: WebDavConnectOutcome): WebDavAccount = assertIs<WebDavConnectOutcome.Connected>(outcome).account

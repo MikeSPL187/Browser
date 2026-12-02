@@ -65,7 +65,9 @@ import dev.sk2andy.materialbrowser.ui.v5.V5SyncServerActions
 import dev.sk2andy.materialbrowser.ui.v5.V5SyncSettings
 import dev.sk2andy.materialbrowser.ui.v5.V5WebDavDeleteFailedSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5WebDavDisconnectSheet
+import dev.sk2andy.materialbrowser.ui.v5.V5WebDavError
 import dev.sk2andy.materialbrowser.ui.v5.V5WebDavPhraseMismatch
+import dev.sk2andy.materialbrowser.ui.v5.V5WebDavStartOverPhrasePage
 import dev.sk2andy.materialbrowser.ui.v5.V5WebDavStartOverSheet
 import dev.sk2andy.materialbrowser.shared.sync.webdav.RemoteSyncConnectResult
 import dev.sk2andy.materialbrowser.ui.v5.V5SyncShowCode
@@ -96,6 +98,10 @@ internal fun BrowserSyncSettingsV5(
     var mismatchHost by rememberSaveable { mutableStateOf("") }
     var disconnectAsked by remember { mutableStateOf(false) }
     var startOverAsked by remember { mutableStateOf(false) }
+    var startOverPhrase by remember { mutableStateOf("") }
+    var startOverPhraseRepeat by remember { mutableStateOf("") }
+    var startOverConnecting by remember { mutableStateOf(false) }
+    var startOverError by remember { mutableStateOf<V5WebDavError?>(null) }
     var deleteFailedHost by remember { mutableStateOf<String?>(null) }
     var sent by rememberSaveable { mutableStateOf(false) }
     var done by remember { mutableStateOf<BrowserSyncRules.Applied?>(null) }
@@ -113,6 +119,16 @@ internal fun BrowserSyncSettingsV5(
                     page = BrowserSyncRules.Page.Device
                 },
                 onDisconnect = { disconnectAsked = true },
+                onStartOver = {
+                    startOverPhrase = ""
+                    startOverPhraseRepeat = ""
+                    startOverError = null
+                    startOverConnecting = false
+                    page = BrowserSyncRules.Page.StartOverPhrase
+                },
+                onResetSync = {
+                    remote.port.disconnect(deleteServerData = false) {}
+                },
             ),
             onBack = onBack,
             onShowCode = {
@@ -141,6 +157,50 @@ internal fun BrowserSyncSettingsV5(
             val retry = { page = BrowserSyncRules.Page.Connect }
             BackHandler(onBack = retry)
             V5WebDavPhraseMismatch(mismatchHost, onRetry = retry, onStartOver = { startOverAsked = true })
+        }
+        BrowserSyncRules.Page.StartOverPhrase -> {
+            val cancelStartOver = {
+                startOverPhrase = ""
+                startOverPhraseRepeat = ""
+                startOverConnecting = false
+                startOverError = null
+                toMain()
+            }
+            BackHandler(onBack = cancelStartOver)
+            V5WebDavStartOverPhrasePage(
+                host = remote.state.server.orEmpty(),
+                phrase = startOverPhrase,
+                phraseRepeat = startOverPhraseRepeat,
+                connecting = startOverConnecting,
+                error = startOverError,
+                onPhrase = {
+                    startOverPhrase = it
+                    startOverError = null
+                },
+                onPhraseRepeat = {
+                    startOverPhraseRepeat = it
+                    startOverError = null
+                },
+                onBack = cancelStartOver,
+                onConfirm = {
+                    val confirmedPhrase = startOverPhrase
+                    startOverConnecting = true
+                    startOverError = null
+                    remote.port.startOver(confirmedPhrase) { result ->
+                        startOverConnecting = false
+                        when (result) {
+                            RemoteSyncConnectResult.Connected -> {
+                                startOverPhrase = ""
+                                startOverPhraseRepeat = ""
+                                toMain()
+                            }
+                            is RemoteSyncConnectResult.Failed -> {
+                                startOverError = BrowserRemoteSyncRules.error(result.reason)
+                            }
+                        }
+                    }
+                },
+            )
         }
         BrowserSyncRules.Page.Device -> {
             BackHandler(onBack = toMain)
@@ -434,7 +494,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /** Pure decisions of the sync binding, for unit tests. */
 internal object BrowserSyncRules {
-    enum class Page { Main, Show, Scan, Done, Connect, Mismatch, Device }
+    enum class Page { Main, Show, Scan, Done, Connect, Mismatch, StartOverPhrase, Device }
 
     /** A transfer that landed: what the done page shows and how to take it back. */
     class Applied(val state: V5SyncDoneState, val undo: () -> Boolean)

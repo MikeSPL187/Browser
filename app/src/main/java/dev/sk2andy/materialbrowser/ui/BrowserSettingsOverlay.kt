@@ -245,8 +245,6 @@ internal fun BrowserSettingsOverlay(
                     )
                 },
                 toppingCatalogState = toppingCatalogState,
-                syncState = controller.syncState,
-                syncIconCatalog = controller.syncIconCatalog,
                 onDestinationChanged = onDestinationChanged,
                 onBrowserEngineKindChanged = controller::updateBrowserEngineKind,
                 onAppearanceSettingsChanged = controller::updateAppearanceSettings,
@@ -386,9 +384,6 @@ internal fun BrowserSettingsOverlay(
                     }
                 },
                 onRefreshToppingCatalog = controller::refreshToppingCatalog,
-                onConfigureSync = controller::configureSync,
-                onEnrollSync = controller::enrollSync,
-                onRefreshSync = controller::refreshSync,
                 onFilterStudio = onOpenFilterStudio,
                 onExportAppData = onExportAppData,
                 onImportAppData = onImportAppData,

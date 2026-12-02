@@ -89,4 +89,43 @@ class V5WebDavRulesTest {
             assertFalse(phrase, V5WebDavRules.phraseTooSimple(phrase))
         }
     }
+
+    @Test
+    fun phraseMatchingPasswordOrLoginIsRejected() {
+        val sameAsPassword = ready.copy(phrase = ready.password, phraseRepeat = ready.password)
+        assertTrue(V5WebDavRules.phraseMatchesCredential(sameAsPassword))
+        assertFalse(V5WebDavRules.canConnect(sameAsPassword))
+
+        val paddedPassword = ready.copy(phrase = "  ${ready.password}  ", phraseRepeat = "  ${ready.password}  ")
+        assertTrue(V5WebDavRules.phraseMatchesCredential(paddedPassword))
+        assertFalse(V5WebDavRules.canConnect(paddedPassword))
+
+        val longLogin = "anna-sync-account"
+        val sameAsLogin = ready.copy(login = "  $longLogin  ", phrase = longLogin, phraseRepeat = longLogin)
+        assertTrue(V5WebDavRules.phraseMatchesCredential(sameAsLogin))
+        assertFalse(V5WebDavRules.canConnect(sameAsLogin))
+
+        val caseInsensitivePaddedLogin = ready.copy(
+            login = "  $longLogin  ",
+            phrase = "  Anna-Sync-Account  ",
+            phraseRepeat = "  Anna-Sync-Account  ",
+        )
+        assertTrue(V5WebDavRules.phraseMatchesCredential(caseInsensitivePaddedLogin))
+        assertFalse(V5WebDavRules.canConnect(caseInsensitivePaddedLogin))
+
+        val blankPhrase = ready.copy(phrase = "          ", phraseRepeat = "          ")
+        assertFalse(V5WebDavRules.phraseMatchesCredential(blankPhrase))
+        assertFalse(V5WebDavRules.canConnect(blankPhrase))
+
+        assertFalse(V5WebDavRules.phraseMatchesCredential(ready))
+        assertTrue(V5WebDavRules.canConnect(ready))
+    }
+
+    @Test
+    fun startOverPhraseRequiresLongNonSimpleMatchingPhrase() {
+        assertTrue(V5WebDavRules.canConfirmStartOverPhrase("aurora-over-baikal", "aurora-over-baikal"))
+        assertFalse(V5WebDavRules.canConfirmStartOverPhrase("aurora-over-baikal", "aurora-over-baikla"))
+        assertFalse(V5WebDavRules.canConfirmStartOverPhrase("short", "short"))
+        assertFalse(V5WebDavRules.canConfirmStartOverPhrase("aaaaaaaaaa", "aaaaaaaaaa"))
+    }
 }
