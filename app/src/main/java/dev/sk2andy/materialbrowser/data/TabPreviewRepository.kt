@@ -20,6 +20,30 @@ class TabPreviewRepository private constructor(context: Context) {
         }
     }
 
+    fun prune(validTabIds: Set<String>) {
+        executor.execute { store.prune(validTabIds) }
+    }
+
+    fun load(
+        tabIds: Collection<String>,
+        onLoaded: (String, Bitmap) -> Unit,
+        onComplete: () -> Unit = {},
+    ) {
+        if (tabIds.isEmpty()) {
+            onComplete()
+            return
+        }
+        executor.execute {
+            try {
+                tabIds.forEach { tabId ->
+                    store.load(tabId)?.let { bitmap -> onLoaded(tabId, bitmap) }
+                }
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
     fun save(tabId: String, bitmap: Bitmap) {
         executor.execute { store.save(tabId, bitmap) }
     }

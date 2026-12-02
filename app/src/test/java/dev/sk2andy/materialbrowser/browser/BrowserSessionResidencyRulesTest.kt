@@ -1,7 +1,9 @@
 package dev.sk2andy.materialbrowser.browser
 
+import androidx.lifecycle.Lifecycle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,7 +62,8 @@ class BrowserSessionResidencyRulesTest {
     fun `memory warnings ask for fewer live sessions without changing the setting`() {
         assertEquals(3, BrowserSessionResidencyRules.pressureLimit(level = 10, limit = 10))
         assertEquals(1, BrowserSessionResidencyRules.pressureLimit(level = 15, limit = 10))
-        assertEquals(3, BrowserSessionResidencyRules.pressureLimit(level = 40, limit = 10))
+        assertEquals(1, BrowserSessionResidencyRules.pressureLimit(level = 40, limit = 10))
+        assertEquals(1, BrowserSessionResidencyRules.pressureLimit(level = 40, limit = 4))
         assertEquals(1, BrowserSessionResidencyRules.pressureLimit(level = 60, limit = 10))
         assertEquals(1, BrowserSessionResidencyRules.pressureLimit(level = 80, limit = 10))
     }
@@ -108,8 +111,8 @@ class BrowserSessionResidencyRulesTest {
     }
 
     @Test
-    fun `idle interval is two hours`() {
-        assertEquals(2 * 60 * 60 * 1000L, BrowserSessionResidencyRules.IDLE_UNLOAD_MILLIS)
+    fun `idle interval is thirty minutes`() {
+        assertEquals(30 * 60 * 1000L, BrowserSessionResidencyRules.IDLE_UNLOAD_MILLIS)
     }
 
     @Test
@@ -181,5 +184,68 @@ class BrowserSessionResidencyRulesTest {
         assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 15))
         assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 20))
         assertTrue(BrowserSessionResidencyRules.shouldTrimVisualCaches(level = 80))
+    }
+
+    @Test
+    fun `default limit is four and adaptive limits scale by memory class and low ram flag`() {
+        assertEquals(4, BrowserSessionResidencyRules.DEFAULT_LIMIT)
+        assertEquals(2, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 512, isLowRamDevice = true))
+        assertEquals(2, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 128, isLowRamDevice = true))
+        assertEquals(4, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 128, isLowRamDevice = false))
+        assertEquals(4, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 255, isLowRamDevice = false))
+        assertEquals(5, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 256, isLowRamDevice = false))
+        assertEquals(5, BrowserSessionResidencyRules.adaptiveLimit(memoryClassMb = 512, isLowRamDevice = false))
+    }
+
+    @Test
+    fun `delayed ui hidden trim schedules down to low memory limit and cancels on foreground start`() {
+        val scheduled = mutableListOf<Pair<Runnable, Long>>()
+        val removed = mutableListOf<Runnable>()
+        val trimmedLimits = mutableListOf<Int>()
+        var currentLimit = BrowserSessionResidencyRules.DEFAULT_LIMIT
+        val delayedTrim = DelayedUiHiddenTrim(
+            postDelayed = { task, delay -> scheduled += task to delay },
+            removeCallbacks = { task -> removed += task },
+            limit = { currentLimit },
+            trim = { target -> trimmedLimits += target },
+        )
+
+        // TRIM_MEMORY_UI_HIDDEN (20) does not trim immediately, schedules once at 30s.
+        delayedTrim.onTrimMemory(level = 20)
+        delayedTrim.onTrimMemory(level = 20)
+        assertEquals(emptyList<Int>(), trimmedLimits)
+        assertEquals(1, scheduled.size)
+        assertEquals(BrowserSessionResidencyRules.UI_HIDDEN_TRIM_DELAY_MILLIS, scheduled.single().second)
+
+        // Returning to foreground (ON_START) cancels the pending trim.
+        val task = scheduled.single().first
+        delayedTrim.onLifecycleEvent(Lifecycle.Event.ON_STOP)
+        assertTrue(removed.isEmpty())
+        delayedTrim.onLifecycleEvent(Lifecycle.Event.ON_START)
+        assertEquals(listOf(task), removed)
+        task.run()
+        assertEquals(emptyList<Int>(), trimmedLimits)
+
+        // Re-hiding and letting the delay expire trims to LOW_MEMORY_LIMIT (3).
+        scheduled.clear()
+        delayedTrim.onTrimMemory(level = 20)
+        assertEquals(1, scheduled.size)
+        scheduled.single().first.run()
+        assertEquals(listOf(BrowserSessionResidencyRules.LOW_MEMORY_LIMIT), trimmedLimits)
+
+        // Stronger background trim (TRIM_MEMORY_BACKGROUND = 40) cancels any pending delayed trim.
+        scheduled.clear()
+        removed.clear()
+        delayedTrim.onTrimMemory(level = 20)
+        assertEquals(1, scheduled.size)
+        delayedTrim.onTrimMemory(level = 40)
+        assertEquals(listOf(scheduled.single().first), removed)
+
+        // When user limit is already <= LOW_MEMORY_LIMIT, UI_HIDDEN schedules nothing.
+        scheduled.clear()
+        currentLimit = BrowserSessionResidencyRules.LOW_MEMORY_LIMIT
+        assertNull(BrowserSessionResidencyRules.delayedUiHiddenLimit(currentLimit))
+        delayedTrim.onTrimMemory(level = 20)
+        assertTrue(scheduled.isEmpty())
     }
 }

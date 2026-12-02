@@ -49,10 +49,15 @@ class BrowserSessionStore internal constructor(
     private val preferences: SharedPreferences,
     /** The history's own file; null keeps it in [preferences], as tests with fake preferences do. */
     private val historyFile: HistoryFile? = null,
+    private val defaultResidentTabLimit: Int = BrowserSessionResidencyRules.DEFAULT_LIMIT,
 ) : AddressBarPreferenceStore {
-    constructor(context: Context) : this(
+    constructor(
+        context: Context,
+        defaultResidentTabLimit: Int = BrowserSessionResidencyRules.DEFAULT_LIMIT,
+    ) : this(
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
         HistoryFile.forContext(context),
+        defaultResidentTabLimit,
     )
 
     fun loadTabs(nowMillis: Long = System.currentTimeMillis()): Pair<List<BrowserTab>, String?> {
@@ -690,12 +695,15 @@ class BrowserSessionStore internal constructor(
         .putBoolean(KEY_PENDING_TAB_CLEAR_ON_TASK_REMOVAL, pending)
         .commit()
 
-    fun loadResidentTabLimit(): Int = runCatching {
-        preferences.getInt(
-            KEY_RESIDENT_TAB_LIMIT,
-            BrowserSessionResidencyRules.DEFAULT_LIMIT,
-        )
-    }.getOrDefault(BrowserSessionResidencyRules.DEFAULT_LIMIT)
+    fun loadResidentTabLimit(
+        defaultLimit: Int = defaultResidentTabLimit,
+    ): Int = runCatching {
+        if (!preferences.contains(KEY_RESIDENT_TAB_LIMIT)) {
+            defaultLimit
+        } else {
+            preferences.getInt(KEY_RESIDENT_TAB_LIMIT, defaultLimit)
+        }
+    }.getOrDefault(defaultLimit)
         .let(BrowserSessionResidencyRules::normalizedLimit)
 
     fun saveResidentTabLimit(limit: Int) {

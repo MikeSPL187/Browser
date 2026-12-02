@@ -2,12 +2,12 @@ package dev.sk2andy.materialbrowser.browser
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -249,7 +249,6 @@ import dev.sk2andy.materialbrowser.data.TabStackRules
 import dev.sk2andy.materialbrowser.data.TabWebViewStateRepository
 import dev.sk2andy.materialbrowser.data.TabPreviewRepository
 import dev.sk2andy.materialbrowser.data.TabPreviewCaptureRules
-import dev.sk2andy.materialbrowser.data.TabPreviewQuality
 import dev.sk2andy.materialbrowser.data.TabRetentionRules
 import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
@@ -483,7 +482,14 @@ class BrowserController(
         private set
     var residentTabLimit by mutableIntStateOf(BrowserSessionResidencyRules.DEFAULT_LIMIT)
         private set
-    private val memoryPressure = BrowserMemoryPressure(activity, { residentTabLimit }, ::trimResidentSessions, ::trimVisualCachesOnMemoryPressure)
+    private val memoryPressure = BrowserMemoryPressure(
+        context = activity,
+        limit = { residentTabLimit },
+        trim = ::trimResidentSessions,
+        trimVisualCaches = ::trimVisualCachesOnMemoryPressure,
+        postDelayed = { task, delayMillis -> mainHandler.postDelayed(task, delayMillis) },
+        removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
+    )
     var searchEngine by mutableStateOf(SearchEngine.Google)
         private set
     var pageTranslationProvider by mutableStateOf(PageTranslationProvider.Google)
@@ -1328,7 +1334,6 @@ class BrowserController(
     private var contentFrameDynamicBottomPx = 0
     private var contentFrameCoveredBottomPx = 0
     private var browserChromeOwnsIme = false
-    private var previewEpoch = 0
     private val candyTrailHistoryBindings = mutableMapOf<String, CandyTrailHistoryBinding>()
     private val pendingCandyTrailTargets = mutableMapOf<String, String>()
     private val candyTrailGenerations = mutableMapOf<String, Int>()
@@ -1350,7 +1355,10 @@ class BrowserController(
     private val candyTrailRedactionsDuringRestore = mutableListOf<PendingCandyTrailRedaction>()
     private var isCandyTrailRestoreInProgress = false
     private var candyTrailEpoch = 0
-    internal val store = BrowserSessionStore(activity)
+    internal val store = BrowserSessionStore(
+        context = activity,
+        defaultResidentTabLimit = adaptiveDefaultResidentTabLimit(),
+    )
     val splitView = SplitViewController { tabId ->
         // The tab left Split View: it is in the background again, unless it is the selected one.
         if (tabId != selectedTabId) browserEngineSessions[tabId]?.setActive(false)
@@ -1469,6 +1477,16 @@ class BrowserController(
         ProfileSiteDomains(store::loadAlwaysBlockPopupDomains, store::saveAlwaysBlockPopupDomains)
     private val siteDomainSettings = listOf(mutedDomains, desktopViewDomains, alwaysBlockPopupDomains)
     private val previewRepository = TabPreviewRepository.get(activity)
+    private val previewCache = TabPreviewCacheCoordinator.forBitmaps(
+        images = previews,
+        repository = previewRepository,
+        canAcceptRestored = { tabId ->
+            val tab = tabs.firstOrNull { it.id == tabId }
+            tab != null && !tab.isIncognito && !isSessionEphemeralTab(tabId)
+        },
+        isDestroyed = { destroyed },
+        postToMainThread = { task -> mainHandler.post(task) },
+    )
     private val faviconRepository = FaviconRepository.get(activity)
     private val tabFavicons = faviconRepository.let { repository ->
         TabFavicons(
@@ -7177,6 +7195,13 @@ class BrowserController(
         clearPermissionActivity(selectedTabId)
         updateSelectedTabId(tabId)
         rememberSelectedTab(activeProfileId, tabId)
+        previewCache.touch(tabId)
+        previewCache.ensureRestored(
+            TabPreviewCacheRules.initialRestoreTabIds(
+                orderedTabIds = activeTabs.filterNot(BrowserTab::isIncognito).map(BrowserTab::id),
+                selectedTabId = tabId,
+            ),
+        )
         notifyMediaStateChanged()
         persist()
     }
@@ -7355,7 +7380,7 @@ class BrowserController(
             )
         }
         snapshot.trail?.let { candyTrails[token.tab.id] = it }
-        snapshot.preview?.takeUnless(Bitmap::isRecycled)?.let { previews[token.tab.id] = it }
+        snapshot.preview?.takeUnless(Bitmap::isRecycled)?.let { previewCache.put(token.tab.id, it) }
         snapshot.favicon?.takeUnless(Bitmap::isRecycled)?.let { tabFavicons.store(token.tab.id, it) }
         closedTabUndo.clear()
         updateSelectedTabId(result.selectedTabId)
@@ -8534,6 +8559,12 @@ class BrowserController(
 
     fun prepareTabOverview(onReady: () -> Unit = {}) {
         pruneStaleTabs()
+        previewCache.ensureRestored(
+            TabPreviewCacheRules.restoreOrderAroundSelection(
+                orderedTabIds = activeTabs.filterNot(BrowserTab::isIncognito).map(BrowserTab::id),
+                selectedTabId = selectedTabId,
+            ),
+        )
         refreshSelectedTabPreview(onReady)
     }
 
@@ -8976,9 +9007,7 @@ class BrowserController(
         snoozedTabs.clear()
         snoozedTabStore.save(emptyList())
         snoozeScheduler.schedule(emptyList())
-        previewEpoch++
-        previews.clear()
-        previewRepository.clear()
+        previewCache.clear()
         tabFavicons.clearAll()
         candyTrailEpoch++
         candyTrailGenerations.clear()
@@ -9100,6 +9129,7 @@ class BrowserController(
 
     fun onStart() {
         isActivityStarted = true
+        memoryPressure.cancelDelayedBackgroundTrim()
         if (!isSelectedContentLocked) {
             if (usesGeckoEngine) {
                 if (externalLinkPreviewState == null) browserEngineSessions[selectedTabId]?.setActive(true)
@@ -9375,7 +9405,7 @@ class BrowserController(
         pageUrls.clear()
         addressBar.clearCollapsed()
         browserChromeScrollStates.clear()
-        previews.clear()
+        previewCache.release()
         tabFavicons.release()
         privacySnapshots.clear()
         candyTrailEpoch++
@@ -11530,9 +11560,18 @@ class BrowserController(
         }
     }
 
+    private fun adaptiveDefaultResidentTabLimit(): Int {
+        val activityManager = activity.getSystemService(ActivityManager::class.java)
+            ?: return BrowserSessionResidencyRules.DEFAULT_LIMIT
+        return BrowserSessionResidencyRules.adaptiveLimit(
+            memoryClassMb = activityManager.memoryClass,
+            isLowRamDevice = activityManager.isLowRamDevice,
+        )
+    }
+
     private fun trimVisualCachesOnMemoryPressure() {
-        val kept = setOfNotNull(selectedTabId, splitView.companionTabId, closedTabUndoOffer?.tab?.id)
-        previews.keys.toList().filterNot(kept::contains).forEach(previews::remove)
+        val kept = setOfNotNull(selectedTabId.takeIf(String::isNotBlank), splitView.companionTabId)
+        previewCache.trimOnMemoryPressure(kept)
         releaseActiveProfileTabSwitcherWallpaper()
     }
 
@@ -12221,7 +12260,7 @@ class BrowserController(
             view = view,
             pageUrl = tab.url,
             navigationGeneration = navigationGenerations.getOrDefault(tabId, 0),
-            previewEpoch = previewEpoch,
+            previewEpoch = previewCache.epoch,
             sourceRect = sourceRect,
             onComplete = onComplete,
             acceptAfterDeparture = acceptAfterDeparture,
@@ -12257,17 +12296,24 @@ class BrowserController(
                     completeGeckoPreviewOpening(request)
                     return@captureComplete
                 }
-                val candidateQuality = bitmap.previewQuality()
-                if (
-                    candidateQuality != null &&
-                    TabPreviewCaptureRules.shouldStorePixelCopy(candidateQuality)
-                ) {
-                    previews[request.tabId] = bitmap
-                    previewRepository.save(request.tabId, bitmap)
-                } else {
-                    bitmap.recycle()
-                }
-                completeGeckoPreviewOpening(request)
+                val captureEpoch = request.previewEpoch
+                val captureTabId = request.tabId
+                val capturePageUrl = request.pageUrl
+                val captureNavigationGeneration = request.navigationGeneration
+                val captureSession = request.session
+                previewCache.evaluateAndStoreCapture(
+                    tabId = captureTabId,
+                    bitmap = bitmap,
+                    isStillValid = {
+                        !destroyed &&
+                            previewCache.epoch == captureEpoch &&
+                            !isSessionEphemeralTab(captureTabId) &&
+                            browserEngineSessions[captureTabId] === captureSession &&
+                            navigationGenerations.getOrDefault(captureTabId, 0) == captureNavigationGeneration &&
+                            tabs.any { tab -> tab.id == captureTabId && tab.url == capturePageUrl && !tab.isIncognito }
+                    },
+                    onFinished = { completeGeckoPreviewOpening(request) },
+                )
             },
         )
         if (request.capture == null && pendingGeckoPreviewCaptures[tabId] === request) {
@@ -12297,7 +12343,7 @@ class BrowserController(
     private fun isCurrentGeckoPreviewCapture(request: PendingGeckoPreviewCapture): Boolean =
         !destroyed &&
             !isSessionEphemeralTab(request.tabId) &&
-            previewEpoch == request.previewEpoch &&
+            previewCache.epoch == request.previewEpoch &&
             browserEngineSessions[request.tabId] === request.session &&
             navigationGenerations.getOrDefault(request.tabId, 0) == request.navigationGeneration &&
             tabs.firstOrNull { tab -> tab.id == request.tabId }?.url == request.pageUrl &&
@@ -12338,75 +12384,19 @@ class BrowserController(
         return false
     }
 
-    private fun Bitmap.previewQuality(): TabPreviewQuality? {
-        if (isRecycled || width <= 0 || height <= 0) return null
-        var minimumRed = 255
-        var minimumGreen = 255
-        var minimumBlue = 255
-        var maximumRed = 0
-        var maximumGreen = 0
-        var maximumBlue = 0
-        var nearBlackSamples = 0
-        val columns = 12
-        val rows = 18
-        repeat(columns) { column ->
-            val x = ((column + 0.5f) * width / columns).toInt().coerceIn(0, width - 1)
-            repeat(rows) { row ->
-                val sampledHeight = height * 0.72f
-                val y = (height * 0.1f + (row + 0.5f) * sampledHeight / rows)
-                    .toInt()
-                    .coerceIn(0, height - 1)
-                val color = getPixel(x, y)
-                if (
-                    Color.red(color) <= PREVIEW_NEAR_BLACK_CHANNEL_MAX &&
-                    Color.green(color) <= PREVIEW_NEAR_BLACK_CHANNEL_MAX &&
-                    Color.blue(color) <= PREVIEW_NEAR_BLACK_CHANNEL_MAX
-                ) {
-                    nearBlackSamples++
-                }
-                minimumRed = minOf(minimumRed, Color.red(color))
-                minimumGreen = minOf(minimumGreen, Color.green(color))
-                minimumBlue = minOf(minimumBlue, Color.blue(color))
-                maximumRed = maxOf(maximumRed, Color.red(color))
-                maximumGreen = maxOf(maximumGreen, Color.green(color))
-                maximumBlue = maxOf(maximumBlue, Color.blue(color))
-            }
-        }
-        return TabPreviewQuality(
-            visualRange = maxOf(
-                maximumRed - minimumRed,
-                maximumGreen - minimumGreen,
-                maximumBlue - minimumBlue,
-            ),
-            nearBlackFraction = nearBlackSamples.toFloat() / (columns * rows),
-        )
-    }
-
     private fun restorePersistedPreviews() {
-        val restoredTabIds = tabs.asSequence()
+        val validPersistedTabIds = tabs.asSequence()
             .filterNot(BrowserTab::isIncognito)
             .mapTo(linkedSetOf(), BrowserTab::id)
-        val restoreEpoch = previewEpoch
-        previewRepository.restore(restoredTabIds) { tabId, bitmap ->
-            mainHandler.post {
-                if (
-                    !destroyed &&
-                    previewEpoch == restoreEpoch &&
-                    tabs.any { it.id == tabId } &&
-                    previews[tabId] == null
-                ) {
-                    val quality = bitmap.previewQuality()
-                    if (quality == null || TabPreviewCaptureRules.isLikelyFailedCapture(quality)) {
-                        bitmap.recycle()
-                        previewRepository.delete(tabId)
-                        return@post
-                    }
-                    previews[tabId] = bitmap
-                } else {
-                    bitmap.recycle()
-                }
-            }
-        }
+        val orderedActiveTabIds = activeTabs.asSequence()
+            .filterNot(BrowserTab::isIncognito)
+            .map(BrowserTab::id)
+            .toList()
+        previewCache.restoreInitial(
+            orderedTabIds = orderedActiveTabIds,
+            selectedTabId = selectedTabId,
+            validPersistedTabIds = validPersistedTabIds,
+        )
     }
 
     private fun restorePersistedCandyTrails() {
@@ -12986,7 +12976,7 @@ class BrowserController(
         candyTrails.remove(tabId)
         candyTrailGenerations.remove(tabId)
         if (!preserveRestorableState) candyTrailRepository.delete(tabId)
-        previews.remove(tabId)
+        previewCache.remove(tabId)
         if (!preserveRestorableState) previewRepository.delete(tabId)
         tabFavicons.invalidate(tabId)
         if (!preserveFaviconGeneration) tabFavicons.forgetTab(tabId)
@@ -13017,7 +13007,7 @@ class BrowserController(
         pageTranslation.dismissOfferFor(tab.id)
         pendingCandyTrailRestoreIds.remove(tab.id)
         suppressedCandyTrailTabIds.remove(tab.id)
-        previews.remove(tab.id)
+        previewCache.remove(tab.id)
         previewRepository.delete(tab.id)
         tabFavicons.invalidate(tab.id)
         tabFavicons.forgetTab(tab.id)
@@ -13528,7 +13518,6 @@ class BrowserController(
         const val GECKO_PREVIEW_CAPTURE_TIMEOUT_MS = 1_000L
         const val BOTTOM_BAR_COLLAPSE_THRESHOLD_DP = 24f
         const val BOTTOM_BAR_EXPAND_THRESHOLD_DP = 16f
-        const val PREVIEW_NEAR_BLACK_CHANNEL_MAX = 16
         const val BLOCKER_COUNT_FLUSH_DELAY_MS = 250L
         const val SYNC_REFRESH_INTERVAL_MILLIS = 15_000L
         const val FAVORITE_FAVICON_RECYCLE_DELAY_MILLIS = 64L
