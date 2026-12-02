@@ -957,6 +957,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                     wasBlocked = event.optString("action") == "B",
                     isBuiltIn = event.optBoolean("builtIn", false),
                     isCompatibilityObservation = isCompatibilityObservation,
+                    source = event.optString("source").takeIf(String::isNotBlank)?.take(64),
                 ),
             )
         }

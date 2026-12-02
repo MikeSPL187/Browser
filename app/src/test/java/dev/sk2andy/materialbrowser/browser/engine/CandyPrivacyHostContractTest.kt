@@ -1,13 +1,16 @@
 package dev.sk2andy.materialbrowser.browser.engine
 
+import dev.sk2andy.materialbrowser.blocking.BlockingRequestSource
 import dev.sk2andy.materialbrowser.blocking.CandyRule
 import dev.sk2andy.materialbrowser.blocking.CandyRuleAction
 import dev.sk2andy.materialbrowser.blocking.CandyRuleKind
+import dev.sk2andy.materialbrowser.blocking.PrivacyRequestSanitizer
 import dev.sk2andy.materialbrowser.browser.BrowserViewportRect
 import dev.sk2andy.materialbrowser.browser.InlineMediaPlayerMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -784,6 +787,66 @@ class CandyPrivacyHostContractTest {
             null,
             geckoScrollMetricsFromMessage(message(range = Int.MAX_VALUE.toLong() + 1), 7),
         )
+    }
+
+    @Test
+    fun `engine tracking protection strict blocking and global block ads cross extension policy rules`() {
+        assertTrue(GeckoPrivacyPolicy.Disabled.engineTrackingProtection)
+        assertFalse(GeckoPrivacyPolicy.Disabled.strictBlocking)
+        assertTrue(GeckoPrivacyPolicy.Disabled.globalBlockAdsAndTrackers)
+        val defaultMessage = GeckoPrivacyPolicy.Disabled.toMessage(token = "session-token", revision = 1)
+        assertTrue(defaultMessage.getBoolean("globalBlockAds"))
+        assertFalse(defaultMessage.getBoolean("blockAds"))
+        assertFalse(defaultMessage.getBoolean("strictBlocking"))
+
+        val strictExtensionOwned = GeckoPrivacyPolicyRules.extensionOwnedAdFilteringWithCandyCookieDefaults(
+            pageHost = "news.example",
+            pausedHosts = emptySet(),
+            hideCookieConsent = true,
+            cookieBannerRemovalDisabled = false,
+            blockThirdPartyCookies = true,
+            allowThirdPartyCookiesForSite = false,
+            engineTrackingProtection = false,
+            strictBlocking = true,
+            globalBlockAdsAndTrackers = false,
+        )
+        assertFalse(strictExtensionOwned.engineTrackingProtection)
+        assertTrue(strictExtensionOwned.strictBlocking)
+        assertFalse(strictExtensionOwned.globalBlockAdsAndTrackers)
+        val message = strictExtensionOwned.toMessage(token = "session-token", revision = 2)
+        assertFalse(message.getBoolean("blockAds"))
+        assertFalse(message.getBoolean("globalBlockAds"))
+        assertTrue(message.getBoolean("strictBlocking"))
+    }
+
+    @Test
+    fun `gecko privacy event source defaults to null and preserves clamped filter source`() {
+        val defaultEvent = GeckoPrivacyEvent(
+            requestUrl = "https://doubleclick.net/ad.js",
+            pageUrl = "https://news.example/",
+            ruleId = null,
+            wasBlocked = true,
+            isBuiltIn = true,
+            isCompatibilityObservation = false,
+        )
+        assertNull(defaultEvent.source)
+
+        val taggedEvent = defaultEvent.copy(source = BlockingRequestSource.UASSETS_HOSTS)
+        assertEquals(BlockingRequestSource.UASSETS_HOSTS, taggedEvent.source)
+
+        assertNull(
+            PrivacyRequestSanitizer.sanitize(
+                requestUrl = "https://doubleclick.net/ad.js",
+                pageUrl = "https://news.example/",
+                source = "   ",
+            )?.source,
+        )
+        val clamped = PrivacyRequestSanitizer.sanitize(
+            requestUrl = "https://doubleclick.net/ad.js",
+            pageUrl = "https://news.example/",
+            source = "  ${"x".repeat(80)}  ",
+        )
+        assertEquals("x".repeat(64), clamped?.source)
     }
 
     private fun rule(

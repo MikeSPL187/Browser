@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.gecko
 
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineCapabilities
+import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.gecko.GeckoContentBlockingCounts.BlockedEvent
 import dev.sk2andy.materialbrowser.browser.protection.SiteProtectionCounts
 import org.junit.Assert.assertEquals
@@ -8,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.ContentBlockingController.Event
 
 class GeckoSiteProtectionTest {
@@ -44,13 +46,41 @@ class GeckoSiteProtectionTest {
     }
 
     @Test
-    fun `hosts gecko's schema rejects are not written and the switch is hidden`() {
-        val rejected = listOf("пример.рф", "studio.digital", "192.168.0.1", "example.c0m")
+    fun `hosts gecko accepts include long gTLDs and IDN punycode while invalid hosts remain rejected`() {
+        val accepted = mapOf(
+            "пример.рф" to "xn--e1afmkfd.xn--p1ai",
+            "studio.digital" to "studio.digital",
+            "core.network" to "core.network",
+            "shop.online" to "shop.online",
+            "news.museum" to "news.museum",
+            "a.digital" to "a.digital",
+            "foo.xn--80aswg" to "foo.xn--80aswg",
+        )
+        accepted.forEach { (host, expectedDomain) ->
+            assertTrue(host, GeckoFingerprintingExceptions.supports(host) { null })
+            assertEquals(
+                """[{"firstPartyDomain":"$expectedDomain","overrides":"-AllTargets"},""" +
+                    """{"firstPartyDomain":"$expectedDomain","thirdPartyDomain":"*","overrides":"-AllTargets"}]""",
+                GeckoFingerprintingExceptions.prefValue(listOf(host)) { null },
+            )
+        }
+        assertTrue(GeckoFingerprintingExceptions.supports("maps.example.com") { registrable[it] })
 
+        val rejected = listOf(
+            "com",
+            "xn--p1ai",
+            "192.168.0.1",
+            "example.c0m",
+            "*.example.com",
+            "a..com",
+            "-a.com",
+            "a.-b.com",
+            "localhost",
+            "example.com:8443",
+            "${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(60)}.example.com",
+        )
         assertEquals("", GeckoFingerprintingExceptions.prefValue(rejected) { null })
         rejected.forEach { host -> assertFalse(host, GeckoFingerprintingExceptions.supports(host) { null }) }
-        assertTrue(GeckoFingerprintingExceptions.supports("maps.example.com") { registrable[it] })
-        assertTrue(GeckoFingerprintingExceptions.supports("news.museum") { null })
     }
 
     @Test
@@ -63,12 +93,16 @@ class GeckoSiteProtectionTest {
                 BlockedEvent("https://ads.example", Event.BLOCKED_TRACKING_CONTENT, blocked = true),
                 BlockedEvent("https://ads.example", Event.BLOCKED_TRACKING_CONTENT, blocked = true),
                 BlockedEvent("https://pixel.example", Event.REPLACED_TRACKING_CONTENT, blocked = true),
+                BlockedEvent("https://email.example", Event.BLOCKED_EMAILTRACKING_CONTENT, blocked = true),
+                BlockedEvent("https://bounce.example", Event.PURGED_BOUNCETRACKER, blocked = true),
                 BlockedEvent("https://seen.example", Event.LOADED_LEVEL_1_TRACKING_CONTENT, blocked = false),
                 BlockedEvent("https://fp.example", Event.BLOCKED_FINGERPRINTING_CONTENT, blocked = true),
                 BlockedEvent("https://fp.example", Event.BLOCKED_SUSPICIOUS_FINGERPRINTING, blocked = true),
+                BlockedEvent("https://fp2.example", Event.REPLACED_FINGERPRINTING_CONTENT, blocked = true),
                 BlockedEvent("https://miner.example", Event.BLOCKED_CRYPTOMINING_CONTENT, blocked = true),
                 BlockedEvent("https://social.example", Event.BLOCKED_SOCIALTRACKING_CONTENT, blocked = true),
                 BlockedEvent("https://social.example", Event.COOKIES_BLOCKED_SOCIALTRACKER, blocked = true),
+                BlockedEvent("https://cookie.example", Event.COOKIES_BLOCKED_TRACKER, blocked = true),
                 BlockedEvent("https://ads.example", Event.COOKIES_PARTITIONED_TRACKER, blocked = true),
                 BlockedEvent(null, Event.BLOCKED_TRACKING_CONTENT, blocked = true),
                 BlockedEvent("moz-nullprincipal:{x}", Event.BLOCKED_TRACKING_CONTENT, blocked = true),
@@ -77,19 +111,92 @@ class GeckoSiteProtectionTest {
 
         assertEquals(
             SiteProtectionCounts(
-                trackerSites = 3,
-                fingerprinterSites = 1,
+                trackerSites = 5,
+                fingerprinterSites = 2,
                 cryptominerSites = 1,
                 socialTrackerSites = 1,
-                trackingCookieSites = 1,
+                trackingCookieSites = 2,
             ),
             counts,
+        )
+        assertEquals(11, counts.total)
+    }
+
+    @Test
+    fun `no log is no counts and empty log yields zero counts`() {
+        assertNull(GeckoContentBlockingCounts.fromLog(null))
+        assertEquals(SiteProtectionCounts(), GeckoContentBlockingCounts.fromLog(emptyList()))
+    }
+
+    @Test
+    fun `etp anti-tracking constants cover default fstp cryptomining stp and strict`() {
+        assertEquals(
+            ContentBlocking.AntiTracking.DEFAULT or
+                ContentBlocking.AntiTracking.FINGERPRINTING or
+                ContentBlocking.AntiTracking.CRYPTOMINING or
+                ContentBlocking.AntiTracking.STP,
+            GeckoEtpPolicyRules.DEFAULT_ANTI_TRACKING,
+        )
+        assertEquals(
+            ContentBlocking.AntiTracking.STRICT or ContentBlocking.AntiTracking.STP,
+            GeckoEtpPolicyRules.STRICT_ANTI_TRACKING,
         )
     }
 
     @Test
-    fun `no log is no counts`() {
-        assertNull(GeckoContentBlockingCounts.fromLog(null))
+    fun `useTrackingProtection enables native etp for standard and strict and disables for off or paused`() {
+        val standard = GeckoPrivacyPolicy.Disabled.copy(
+            pageHost = "news.example",
+            engineTrackingProtection = true,
+        )
+        val strict = standard.copy(strictBlocking = true)
+        val off = standard.copy(engineTrackingProtection = false)
+        val paused = standard.copy(pausedHosts = setOf("news.example"))
+
+        assertTrue(GeckoEtpPolicyRules.useTrackingProtection(standard, "https://news.example/article"))
+        assertTrue(GeckoEtpPolicyRules.useTrackingProtection(standard, null))
+        assertTrue(GeckoEtpPolicyRules.useTrackingProtection(strict, "https://news.example/article"))
+        assertFalse(GeckoEtpPolicyRules.useTrackingProtection(off, "https://news.example/article"))
+        assertFalse(GeckoEtpPolicyRules.useTrackingProtection(paused, "https://sub.news.example/article"))
+        assertFalse(GeckoEtpPolicyRules.useTrackingProtection(paused, null))
+        assertTrue(GeckoEtpPolicyRules.useTrackingProtection(paused, "https://other.example/"))
+    }
+
+    @Test
+    fun `desiredEtpLevel elevates to strict only while an active unpaused strict session exists`() {
+        val standard = GeckoPrivacyPolicy.Disabled.copy(
+            pageHost = "news.example",
+            engineTrackingProtection = true,
+            strictBlocking = false,
+        )
+        val strict = standard.copy(
+            pageHost = "bank.example",
+            strictBlocking = true,
+        )
+        val pausedStrict = strict.copy(pausedHosts = setOf("bank.example"))
+        val offStrict = strict.copy(engineTrackingProtection = false)
+
+        assertEquals(
+            GeckoEtpPolicyRules.EtpMode.Default,
+            GeckoEtpPolicyRules.desiredEtpLevel(emptyList()),
+        )
+        assertEquals(
+            GeckoEtpPolicyRules.EtpMode.Default,
+            GeckoEtpPolicyRules.desiredEtpLevel(listOf(true to standard, false to strict)),
+        )
+        assertEquals(
+            GeckoEtpPolicyRules.EtpMode.Default,
+            GeckoEtpPolicyRules.desiredEtpLevel(listOf(true to pausedStrict, true to offStrict)),
+        )
+        assertEquals(
+            GeckoEtpPolicyRules.EtpMode.Strict,
+            GeckoEtpPolicyRules.desiredEtpLevel(listOf(false to standard, true to strict)),
+        )
+        // Switching away or closing reverts to Default.
+        assertEquals(
+            GeckoEtpPolicyRules.EtpMode.Default,
+            GeckoEtpPolicyRules.desiredEtpLevel(listOf(true to standard)),
+        )
     }
 
     @Test

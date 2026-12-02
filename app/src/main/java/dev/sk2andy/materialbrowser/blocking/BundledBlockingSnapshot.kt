@@ -26,18 +26,18 @@ internal class BundledBlockingSnapshotProvider private constructor(context: Cont
         StartupTimeline.mark("BlockingListsLoadStart")
         runCatching {
             RequestBlocker(
-                hostRules = loadLinesOrEmpty(
-                    "blocked_hosts.txt",
-                    "uassets_blocked_hosts.txt",
+                taggedHostLists = listOf(
+                    BlockingRequestSource.CURATED_HOSTS to loadLinesOrEmpty("blocked_hosts.txt"),
+                    BlockingRequestSource.UASSETS_HOSTS to loadLinesOrEmpty("uassets_blocked_hosts.txt"),
                 ),
-                indexedHostRules = runCatching {
-                    SortedHostIndex.from(
-                        BlockingListAssets.open(appContext.assets, "easylist_blocked_hosts.txt")
-                            .use { it.readBytes() },
-                    )
-                }.getOrDefault(SortedHostIndex.Empty),
-                additionalIndexedHostRules = listOf(
-                    runCatching {
+                taggedIndexedHostRules = listOf(
+                    BlockingRequestSource.EASYLIST_HOSTS to runCatching {
+                        SortedHostIndex.from(
+                            BlockingListAssets.open(appContext.assets, "easylist_blocked_hosts.txt")
+                                .use { it.readBytes() },
+                        )
+                    }.getOrDefault(SortedHostIndex.Empty),
+                    BlockingRequestSource.HAGEZI_HOSTS to runCatching {
                         SortedHostIndex.from(
                             BlockingListAssets.open(appContext.assets, "hagezi_blocked_hosts.txt").use {
                                 it.readBytes()
@@ -46,6 +46,7 @@ internal class BundledBlockingSnapshotProvider private constructor(context: Cont
                     }.getOrDefault(SortedHostIndex.Empty),
                 ),
                 blockedHostPairs = loadLinesOrEmpty("uassets_blocked_host_pairs.txt"),
+                blockedHostPairsSource = BlockingRequestSource.UASSETS_PAIRS,
                 allowedHostPairs = loadLinesOrEmpty(
                     "easylist_allowed_host_pairs.txt",
                     "uassets_allowed_host_pairs.txt",

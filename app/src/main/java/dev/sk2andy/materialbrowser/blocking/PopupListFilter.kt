@@ -27,19 +27,28 @@ internal class PopupListFilter(
         )
     }
 
-    fun decidePopup(targetUrl: String, openerUrl: String): PopupFilterDecision =
-        decide(targetUrl, openerUrl) { rules -> rules.decidePopup(targetUrl, openerUrl) }
+    fun decidePopup(
+        targetUrl: String,
+        openerUrl: String,
+        strictBlocking: Boolean = false,
+    ): PopupFilterDecision =
+        decide(targetUrl, openerUrl, strictBlocking) { rules -> rules.decidePopup(targetUrl, openerUrl) }
 
-    fun decidePopunder(openerTargetUrl: String, childUrl: String): PopupFilterDecision =
-        decide(openerTargetUrl, childUrl) { rules -> rules.decidePopunder(openerTargetUrl, childUrl) }
+    fun decidePopunder(
+        openerTargetUrl: String,
+        childUrl: String,
+        strictBlocking: Boolean = false,
+    ): PopupFilterDecision =
+        decide(openerTargetUrl, childUrl, strictBlocking) { rules -> rules.decidePopunder(openerTargetUrl, childUrl) }
 
     private fun decide(
         firstUrl: String,
         secondUrl: String,
+        strictBlocking: Boolean,
         decision: (AdvancedFilterRules) -> AdvancedFilterAction?,
     ): PopupFilterDecision {
         val loaded = loaded() ?: return PopupFilterDecision.NoMatch
-        if (loaded.exemptSites.containsUrl(firstUrl) || loaded.exemptSites.containsUrl(secondUrl)) {
+        if (!strictBlocking && (loaded.exemptSites.containsUrl(firstUrl) || loaded.exemptSites.containsUrl(secondUrl))) {
             return PopupFilterDecision.Allow
         }
         return decision(loaded.rules).toPopupFilterDecision()

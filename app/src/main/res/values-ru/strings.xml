@@ -1234,6 +1234,8 @@
     <string name="privacy_category_advertising">Реклама</string>
     <string name="privacy_category_analytics">Аналитика</string>
     <string name="privacy_category_social">Соцсети</string>
+    <string name="privacy_category_cryptomining">Криптомайнинг</string>
+    <string name="privacy_category_fingerprinting">Сбор отпечатков</string>
     <string name="privacy_category_other">Другое</string>
     <string name="privacy_xray_omitted_domains">Ещё запросов, учтённых только в итогах: %1$d.</string>
     <string name="privacy_party_first">Собственный</string>
