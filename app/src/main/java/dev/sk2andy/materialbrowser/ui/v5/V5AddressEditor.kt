@@ -157,6 +157,8 @@ internal fun V5AddressEditor(
     notice: V5CommandNotice? = null,
     /** «Find on page» was tapped: search the open page for the given text. */
     onFindOnPage: (String) -> Unit = {},
+    /** When true, places the editor field at the top with suggestions flowing downward. */
+    dockAtTop: Boolean = false,
 ) {
     // The morph (system-v5.md section 7, canvas «MotionAddress»): the editor rises from the bar's
     // height while its field stretches out of the bar's capsule to its full width, on the
@@ -187,35 +189,52 @@ internal fun V5AddressEditor(
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .graphicsLayer {
-                    if (moves) translationY = (1f - appear.value) * V5Sizes.bar.toPx()
+                    if (moves) {
+                        val travel = (1f - appear.value) * V5Sizes.bar.toPx()
+                        translationY = if (dockAtTop) -travel else travel
+                    }
                 },
         ) {
-            if (seeThrough) {
-                // Nothing here takes a touch, so a tap reaches the pinned site under it.
-                Spacer(Modifier.weight(1f))
-            } else {
-                SuggestionList(
+            val field: @Composable () -> Unit = {
+                EditorField(
                     state = state,
-                    onSelect = onSelect,
-                    onFill = onFill,
-                    onClipboard = onClipboard,
-                    onFindOnPage = onFindOnPage,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    onValueChange = onValueChange,
+                    onSubmit = onSubmit,
+                    onCancel = onCancel,
+                    onArrow = { step ->
+                        onHighlight(V5SuggestionLayoutRules.step(state.layout, state.highlightedId, step))
+                    },
+                    dockAtTop = dockAtTop,
+                    morph = { if (moves) appear.value else 1f },
                 )
             }
-            V5CommandNoticeAccessory(notice)
-            EditorField(
-                state = state,
-                onValueChange = onValueChange,
-                onSubmit = onSubmit,
-                onCancel = onCancel,
-                onArrow = { step ->
-                    onHighlight(V5SuggestionLayoutRules.step(state.layout, state.highlightedId, step))
-                },
-                morph = { if (moves) appear.value else 1f },
-            )
+            val listSlot: @Composable () -> Unit = {
+                if (seeThrough) {
+                    // Nothing here takes a touch, so a tap reaches the pinned site under it.
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    SuggestionList(
+                        state = state,
+                        onSelect = onSelect,
+                        onFill = onFill,
+                        onClipboard = onClipboard,
+                        onFindOnPage = onFindOnPage,
+                        reverseLayout = !dockAtTop,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+            if (dockAtTop) {
+                field()
+                V5CommandNoticeAccessory(notice)
+                listSlot()
+            } else {
+                listSlot()
+                V5CommandNoticeAccessory(notice)
+                field()
+            }
         }
     }
 }
@@ -227,6 +246,7 @@ private fun EditorField(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
     onArrow: (Int) -> Unit,
+    dockAtTop: Boolean = false,
     /** How far the field has stretched out of the bar's capsule: 0 at the bar, 1 open; read while laid out. */
     morph: () -> Float = { 1f },
 ) {
@@ -295,12 +315,12 @@ private fun EditorField(
                             .fillMaxWidth()
                             .focusRequester(focus)
                             .onPreviewKeyEvent { event ->
-                                // A hardware keyboard walks the list: up goes away from the field; Esc
+                                // A hardware keyboard walks the list away from the field; Esc
                                 // cancels, as «Cancel» does (А-5).
                                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (event.key) {
-                                    Key.DirectionUp -> true.also { onArrow(1) }
-                                    Key.DirectionDown -> true.also { onArrow(-1) }
+                                    Key.DirectionUp -> true.also { onArrow(if (dockAtTop) -1 else 1) }
+                                    Key.DirectionDown -> true.also { onArrow(if (dockAtTop) 1 else -1) }
                                     Key.Escape -> true.also { onCancel() }
                                     // → or Tab takes the completion into the field, as in Safari.
                                     Key.DirectionRight, Key.Tab -> (completion != null).also { accept ->
@@ -374,6 +394,7 @@ private fun SuggestionList(
     onClipboard: () -> Unit,
     onFindOnPage: (String) -> Unit,
     modifier: Modifier,
+    reverseLayout: Boolean = true,
 ) {
     val query = state.value.text
     val layout = state.layout
@@ -382,43 +403,75 @@ private fun SuggestionList(
         Box(modifier)
         return
     }
-    // reverseLayout: the first item sits at the bottom, by the field, and the list grows upwards.
+    // reverseLayout (bottom bar): the first item sits at the bottom, by the field, and grows up.
+    // Top-down (top bar / tablet): the first item sits at the top, by the field, and flows down.
     LazyColumn(
-        modifier = modifier.fadingTop(V5Theme.colors.label.copy(alpha = 1f)),
-        reverseLayout = true,
+        modifier = if (reverseLayout) modifier.fadingTop(V5Theme.colors.label.copy(alpha = 1f)) else modifier,
+        reverseLayout = reverseLayout,
     ) {
-        if (clipboard != null) {
-            item(key = "clipboard") { ClipboardRow(clipboard, onClipboard) }
-        }
-        layout.best?.let { best ->
-            item(key = "best:${best.stableId}") {
-                SuggestionRow(best, query, best = true, state.highlightedId, onSelect, onFill)
+        if (reverseLayout) {
+            if (clipboard != null) {
+                item(key = "clipboard") { ClipboardRow(clipboard, onClipboard) }
             }
-            header(key = "best", R.string.v5_suggestion_best)
-        }
-        layout.sections.forEach { section ->
-            // Rows keep their order from the top down, so they go in reversed. Each group is one
-            // card (canvas «Address»): the top row rounds the card's top, the last its bottom.
-            val count = section.items.size
-            itemsIndexed(section.items.asReversed(), key = { _, item -> item.stableId }) { reversedIndex, item ->
-                val index = count - 1 - reversedIndex
-                SuggestionRow(
-                    item,
-                    query,
-                    best = false,
-                    state.highlightedId,
-                    onSelect,
-                    onFill,
-                    first = index == 0,
-                    last = index == count - 1,
-                    engine = state.searchEngine.takeIf { section.group == V5SuggestionGroup.Search && index == 0 },
-                )
+            layout.best?.let { best ->
+                item(key = "best:${best.stableId}") {
+                    SuggestionRow(best, query, best = true, state.highlightedId, onSelect, onFill)
+                }
+                header(key = "best", R.string.v5_suggestion_best)
             }
-            header(key = section.group.name, section.group.title())
-        }
-        // Farthest from the field (system-v5.md section 9): the page itself is the last place to look.
-        layout.findOnPage?.let { text ->
-            item(key = "find_on_page") { FindOnPageRow(text) { onFindOnPage(text) } }
+            layout.sections.forEach { section ->
+                // Rows keep their order from the top down, so they go in reversed.
+                val count = section.items.size
+                itemsIndexed(section.items.asReversed(), key = { _, item -> item.stableId }) { reversedIndex, item ->
+                    val index = count - 1 - reversedIndex
+                    SuggestionRow(
+                        item,
+                        query,
+                        best = false,
+                        state.highlightedId,
+                        onSelect,
+                        onFill,
+                        first = index == 0,
+                        last = index == count - 1,
+                        engine = state.searchEngine.takeIf { section.group == V5SuggestionGroup.Search && index == 0 },
+                    )
+                }
+                header(key = section.group.name, section.group.title())
+            }
+            // Farthest from the field (system-v5.md section 9): the page itself is the last place to look.
+            layout.findOnPage?.let { text ->
+                item(key = "find_on_page") { FindOnPageRow(text) { onFindOnPage(text) } }
+            }
+        } else {
+            if (clipboard != null) {
+                item(key = "clipboard") { ClipboardRow(clipboard, onClipboard) }
+            }
+            layout.best?.let { best ->
+                header(key = "best", R.string.v5_suggestion_best)
+                item(key = "best:${best.stableId}") {
+                    SuggestionRow(best, query, best = true, state.highlightedId, onSelect, onFill)
+                }
+            }
+            layout.sections.forEach { section ->
+                header(key = section.group.name, section.group.title())
+                val count = section.items.size
+                itemsIndexed(section.items, key = { _, item -> item.stableId }) { index, item ->
+                    SuggestionRow(
+                        item,
+                        query,
+                        best = false,
+                        state.highlightedId,
+                        onSelect,
+                        onFill,
+                        first = index == 0,
+                        last = index == count - 1,
+                        engine = state.searchEngine.takeIf { section.group == V5SuggestionGroup.Search && index == 0 },
+                    )
+                }
+            }
+            layout.findOnPage?.let { text ->
+                item(key = "find_on_page") { FindOnPageRow(text) { onFindOnPage(text) } }
+            }
         }
     }
 }

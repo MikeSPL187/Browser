@@ -30,18 +30,24 @@ internal object AddressBarOverviewGestureRules {
         dragX: Float,
         dragY: Float,
         touchSlop: Float,
+        swipeDown: Boolean = false,
     ): AddressBarOverviewGestureDirection = when {
         maxOf(dragX.absoluteValue, dragY.absoluteValue) < touchSlop ->
             AddressBarOverviewGestureDirection.Pending
-        dragY < 0f && dragY.absoluteValue > dragX.absoluteValue ->
+        (if (swipeDown) dragY > 0f else dragY < 0f) && dragY.absoluteValue > dragX.absoluteValue ->
             AddressBarOverviewGestureDirection.Upward
         else -> AddressBarOverviewGestureDirection.Rejected
     }
 
-    fun stateForProgress(progress: Float, threshold: Float): AddressBarOverviewGestureState {
+    fun stateForProgress(
+        progress: Float,
+        threshold: Float,
+        swipeDown: Boolean = false,
+    ): AddressBarOverviewGestureState {
         if (threshold <= 0f) return Idle
+        val sign = if (swipeDown) 1f else -1f
         return AddressBarOverviewGestureState(
-            dragDistance = -progress.coerceIn(0f, 1f) * threshold,
+            dragDistance = sign * progress.coerceIn(0f, 1f) * threshold,
         )
     }
 
@@ -49,15 +55,17 @@ internal object AddressBarOverviewGestureRules {
         state: AddressBarOverviewGestureState,
         deltaY: Float,
         threshold: Float,
+        swipeDown: Boolean = false,
     ): AddressBarOverviewGestureUpdate {
         val dragDistance = state.dragDistance + deltaY
-        val thresholdCrossed = threshold > 0f && dragDistance <= -threshold
+        val effectiveDistance = if (swipeDown) dragDistance else -dragDistance
+        val thresholdCrossed = threshold > 0f && effectiveDistance >= threshold
         return AddressBarOverviewGestureUpdate(
             state = AddressBarOverviewGestureState(
                 dragDistance = dragDistance,
                 thresholdCrossed = thresholdCrossed,
             ),
-            progress = progress(dragDistance, threshold),
+            progress = progress(dragDistance, threshold, swipeDown),
             shouldCommit = false,
         )
     }
@@ -75,9 +83,14 @@ internal object AddressBarOverviewGestureRules {
         shouldCommit = false,
     )
 
-    fun progress(dragDistance: Float, threshold: Float): Float {
+    fun progress(
+        dragDistance: Float,
+        threshold: Float,
+        swipeDown: Boolean = false,
+    ): Float {
         if (threshold <= 0f) return 0f
-        return (-dragDistance / threshold).coerceIn(0f, 1f)
+        val effectiveDistance = if (swipeDown) dragDistance else -dragDistance
+        return (effectiveDistance / threshold).coerceIn(0f, 1f)
     }
 
     fun resistedProgress(progress: Float): Float = AddressBarMorphRules.resistedProgress(progress)

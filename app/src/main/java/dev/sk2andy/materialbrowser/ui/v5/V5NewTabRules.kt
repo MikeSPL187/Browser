@@ -42,6 +42,14 @@ object V5NewTabRules {
         return cells.chunked(columns.coerceAtLeast(1))
     }
 
+    /** Pinned grid columns adapting to window width across Compact/Medium/Expanded and large fonts. */
+    fun columnsForWindow(widthDp: Float, fontScale: Float = 1f): Int =
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && widthDp < NARROW_WIDTH_DP) {
+            PINNED_COLUMNS_NARROW_LARGE_FONT
+        } else {
+            V5TabletLayoutRules.newTabPinnedColumns(widthDp)
+        }
+
     /** A line under «Pinned» that says what the grid alone does not. */
     enum class PinnedNote {
         /** Nothing pinned yet: what pinning is for (Н-4). */

@@ -49,6 +49,25 @@ object V5TabOverviewRules {
     fun columns(availableWidthPx: Int, minCardPx: Int, gapPx: Int): Int =
         maxOf(V5Sizes.TAB_COLUMNS_PHONE, (availableWidthPx + gapPx) / (minCardPx + gapPx).coerceAtLeast(1))
 
+    /** Tablet & foldable-aware grid column count adapting cleanly across Compact/Medium/Expanded and large fonts. */
+    fun columnsForWindow(
+        availableWidthDp: Float,
+        windowWidthDp: Float,
+        minCardWidthDp: Float,
+        gapDp: Float,
+        fontScale: Float = 1f,
+    ): Int {
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && windowWidthDp < NARROW_WIDTH_DP) {
+            return 1
+        }
+        return V5TabletLayoutRules.overviewColumns(
+            availableWidthDp = availableWidthDp,
+            windowWidthDp = windowWidthDp,
+            minCardWidthDp = minCardWidthDp,
+            gapDp = gapDp,
+        )
+    }
+
     /**
      * Cards a row for [widthDp] at system [fontScale]: drops to a single column on narrow screens
      * (< 360 dp) at 180%+ font scale so card titles and controls remain legible.

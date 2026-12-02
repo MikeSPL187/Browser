@@ -217,6 +217,7 @@ internal fun AddressCommandFeedback.localizedText(): String = when (message) {
 @Composable
 internal fun Modifier.addressBarVerticalGesture(
     enabled: Boolean = true,
+    swipeDown: Boolean = false,
     initialProgress: FloatState? = null,
     onProgress: (Float) -> Unit = {},
     onStarted: () -> Unit = {},
@@ -232,7 +233,7 @@ internal fun Modifier.addressBarVerticalGesture(
     val gestureView = LocalView.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     if (!enabled) return this
-    return pointerInput(enabled, touchSlop) {
+    return pointerInput(enabled, touchSlop, swipeDown) {
         val threshold = AddressBarGestureRules.OPEN_TABS_THRESHOLD_DP.dp.toPx()
         fun emitHaptic(haptic: V5Haptic) {
             currentHaptics?.perform(haptic) ?: gestureView.performV5Haptic(haptic)
@@ -249,6 +250,7 @@ internal fun Modifier.addressBarVerticalGesture(
             var state = AddressBarOverviewGestureRules.stateForProgress(
                 progress = currentInitialProgress?.floatValue ?: 0f,
                 threshold = threshold,
+                swipeDown = swipeDown,
             )
             var thresholdReached = state.thresholdCrossed
             var committed = false
@@ -265,6 +267,7 @@ internal fun Modifier.addressBarVerticalGesture(
                                 dragX = accumulatedX,
                                 dragY = accumulatedY,
                                 touchSlop = touchSlop,
+                                swipeDown = swipeDown,
                             )
                         ) {
                             AddressBarOverviewGestureDirection.Pending -> {
@@ -284,6 +287,7 @@ internal fun Modifier.addressBarVerticalGesture(
                         state = state,
                         deltaY = change.position.y - lastY,
                         threshold = threshold,
+                        swipeDown = swipeDown,
                     )
                     state = update.state
                     if (state.thresholdCrossed != thresholdReached) {

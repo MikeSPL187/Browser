@@ -80,7 +80,8 @@ internal object DynamicContentFrameRules {
         unframedGeckoPage: Boolean,
         addressBarDocked: Boolean,
         supportsDynamicContentFrame: Boolean,
-    ): Boolean = unframedGeckoPage && !addressBarDocked && supportsDynamicContentFrame
+        bottomBarPresent: Boolean = true,
+    ): Boolean = unframedGeckoPage && !addressBarDocked && supportsDynamicContentFrame && bottomBarPresent
 
     fun resolve(
         enabled: Boolean,

@@ -242,4 +242,59 @@ class AddressBarOverviewGestureRulesTest {
         assertEquals(16f, radii.horizontal, 0.001f)
         assertEquals(16f, radii.vertical, 0.001f)
     }
+
+    @Test
+    fun `top docked bar inverts vertical gesture to swipe down`() {
+        assertEquals(
+            AddressBarOverviewGestureDirection.Pending,
+            AddressBarOverviewGestureRules.direction(
+                dragX = 2f,
+                dragY = 7f,
+                touchSlop = 8f,
+                swipeDown = true,
+            ),
+        )
+        assertEquals(
+            AddressBarOverviewGestureDirection.Upward,
+            AddressBarOverviewGestureRules.direction(
+                dragX = 3f,
+                dragY = 12f,
+                touchSlop = 8f,
+                swipeDown = true,
+            ),
+        )
+        assertEquals(
+            AddressBarOverviewGestureDirection.Rejected,
+            AddressBarOverviewGestureRules.direction(
+                dragX = 2f,
+                dragY = -12f,
+                touchSlop = 8f,
+                swipeDown = true,
+            ),
+        )
+
+        val halfway = AddressBarOverviewGestureRules.update(
+            state = AddressBarOverviewGestureRules.Idle,
+            deltaY = 60f,
+            threshold = 120f,
+            swipeDown = true,
+        )
+        assertEquals(0.5f, halfway.progress, 0.001f)
+        assertFalse(halfway.state.thresholdCrossed)
+
+        val crossed = AddressBarOverviewGestureRules.update(
+            state = AddressBarOverviewGestureRules.stateForProgress(
+                progress = 0.5f,
+                threshold = 120f,
+                swipeDown = true,
+            ),
+            deltaY = 60f,
+            threshold = 120f,
+            swipeDown = true,
+        )
+        assertEquals(1f, crossed.progress, 0.001f)
+        assertTrue(crossed.state.thresholdCrossed)
+        assertTrue(AddressBarOverviewGestureRules.release(crossed.state).shouldCommit)
+        assertEquals(0f, AddressBarOverviewGestureRules.progress(-30f, 120f, swipeDown = true), 0.001f)
+    }
 }
