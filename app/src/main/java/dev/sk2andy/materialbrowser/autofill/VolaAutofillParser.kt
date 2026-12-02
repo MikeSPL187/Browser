@@ -53,12 +53,14 @@ internal data class ParsedAutofillForm<ID : Any>(
 
 /** Validated destination for an autofill fill response. */
 internal sealed interface AutofillTarget {
+    val displaySite: String
+
     /** Canonicalized ASCII HTTPS web host and optional registrable domain (null for IPs/single-label/PSL roots). */
     data class Web(
         val host: String,
         val registrableDomain: String?,
     ) : AutofillTarget {
-        val displaySite: String get() = host
+        override val displaySite: String get() = host
     }
 
     /** Native Android application identified by its package name (`androidapp://<package>`). */
@@ -66,7 +68,7 @@ internal sealed interface AutofillTarget {
         val packageName: String,
         val canonicalOrigin: String,
     ) : AutofillTarget {
-        val displaySite: String get() = packageName
+        override val displaySite: String get() = packageName
     }
 }
 
