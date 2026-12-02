@@ -48,6 +48,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionPromptChoice
 import dev.sk2andy.materialbrowser.browser.permissions.SitePermission
 import dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision
+import dev.sk2andy.materialbrowser.browser.permissions.runtimePermissions
 import dev.sk2andy.materialbrowser.data.BrowserDownloadSettings
 import dev.sk2andy.materialbrowser.data.DownloadManagerMode
 import dev.sk2andy.materialbrowser.data.PermissionRadarStore
@@ -291,7 +292,7 @@ class DownloadsPermissionsCoordinatorTest {
             tabId = "t1",
             session = session,
             request = BrowserEngineWebPromptRequest(
-                kind = BrowserWebPromptKind.Prompt,
+                kind = BrowserWebPromptKind.Text,
                 title = "Enter",
                 message = "Name?",
                 defaultValue = "",
@@ -582,11 +583,12 @@ class DownloadsPermissionsCoordinatorTest {
 
     private companion object {
         fun <T> allocateStub(clazz: Class<T>): T {
-            val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-            unsafeField.isAccessible = true
-            val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = field.get(null)
+            val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
             @Suppress("UNCHECKED_CAST")
-            return unsafe.allocateInstance(clazz) as T
+            return allocate.invoke(unsafe, clazz) as T
         }
 
         fun setField(target: Any, name: String, value: Any?) {

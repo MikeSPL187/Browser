@@ -368,11 +368,12 @@ class SplitViewSessionCoordinatorTest {
 
     private companion object {
         fun <T> allocateStub(clazz: Class<T>): T {
-            val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-            unsafeField.isAccessible = true
-            val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = field.get(null)
+            val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
             @Suppress("UNCHECKED_CAST")
-            return unsafe.allocateInstance(clazz) as T
+            return allocate.invoke(unsafe, clazz) as T
         }
 
         fun setField(target: Any, name: String, value: Any?) {

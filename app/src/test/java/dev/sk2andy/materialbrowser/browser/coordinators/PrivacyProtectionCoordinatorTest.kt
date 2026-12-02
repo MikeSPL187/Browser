@@ -134,11 +134,11 @@ class PrivacyProtectionCoordinatorTest {
 
         assertEquals(3, harness.currentTabBlockedCount(tab.id))
         assertEquals(1, harness.currentTabBlockedCount(privateTab.id))
-        assertEquals(3, harness.privacySnapshots[tab.id]?.blockedCount)
+        assertEquals(3, harness.privacySnapshots[tab.id]?.totalBlocked)
         assertEquals(1, harness.filterRules.single().hitCount)
         assertEquals(1, harness.filterBook.privateHits[rule.id])
         // Protection report records regular tab blocks only, never private tabs.
-        assertEquals(3L, harness.protectionReport.week.totalBlocked)
+        assertEquals(3, harness.protectionReport.week.total)
     }
 
     @Test

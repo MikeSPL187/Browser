@@ -86,7 +86,7 @@ class ExtensionHostCoordinatorTest {
 
         // Topping host state listener & delegate are always attached regardless of build flavor.
         harness.factory.toppingStateListener?.invoke(GeckoToppingHostState.Ready)
-        harness.factory.toppingStateListener?.invoke(GeckoToppingHostState.Disabled)
+        harness.factory.toppingStateListener?.invoke(GeckoToppingHostState.Unavailable)
         assertEquals(listOf(true, false), harness.userScriptSupportChanges)
 
         if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
@@ -342,17 +342,17 @@ class ExtensionHostCoordinatorTest {
             override fun hasEngineSession(tabId: String): Boolean = tabId in sessions
             override fun ensureEngineSession(tabId: String): AndroidBrowserEngineSessionPort =
                 sessions.getOrPut(tabId) { FakeSessionPort(tabId) }
-            override fun tab(tabId: String): BrowserTab? = tabs.firstOrNull { it.id == tabId }
+            override fun tab(tabId: String): BrowserTab? = this@Harness.tabs.firstOrNull { it.id == tabId }
             override fun createTab(isIncognito: Boolean, openerTabId: String?): String {
                 val id = "new-${++nextTabCounter}"
-                tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), isIncognito = isIncognito)
-                selectedTabId = id
+                this@Harness.tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), isIncognito = isIncognito)
+                this@Harness.selectedTabId = id
                 return id
             }
             override fun createUrlTab(url: String, isIncognito: Boolean, openerTabId: String?): String {
                 val id = "url-${++nextTabCounter}"
-                tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), url = url, isIncognito = isIncognito)
-                selectedTabId = id
+                this@Harness.tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), url = url, isIncognito = isIncognito)
+                this@Harness.selectedTabId = id
                 return id
             }
             override fun createBackgroundTab(
@@ -362,15 +362,15 @@ class ExtensionHostCoordinatorTest {
                 transientPopup: Boolean,
             ): String {
                 val id = "bg-${++nextTabCounter}"
-                tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), url = initialUrl, isIncognito = isIncognito)
+                this@Harness.tabs += BrowserTab(id = id, lastAccessedAt = nextTabCounter.toLong(), url = initialUrl, isIncognito = isIncognito)
                 return id
             }
             override fun removeTransientPopupMark(tabId: String) = Unit
             override fun selectTab(tabId: String) {
-                selectedTabId = tabId
+                this@Harness.selectedTabId = tabId
             }
             override fun closeTab(tabId: String) {
-                tabs.removeAll { it.id == tabId }
+                this@Harness.tabs.removeAll { it.id == tabId }
                 sessions.remove(tabId)
             }
             override fun setExtensionTabMuted(tabId: String, muted: Boolean): Boolean {
@@ -502,17 +502,18 @@ class ExtensionHostCoordinatorTest {
         override fun getApplicationContext(): Context = this
     }
 
-    private open class StubView : View(null)
+    private open class StubView : View(allocateStub(StubContext::class.java))
 
     private open class StubHandler : Handler()
 
     private companion object {
         fun <T> allocateStub(clazz: Class<T>): T {
-            val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-            unsafeField.isAccessible = true
-            val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = field.get(null)
+            val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
             @Suppress("UNCHECKED_CAST")
-            return unsafe.allocateInstance(clazz) as T
+            return allocate.invoke(unsafe, clazz) as T
         }
 
         fun setField(target: Any, name: String, value: Any?) {

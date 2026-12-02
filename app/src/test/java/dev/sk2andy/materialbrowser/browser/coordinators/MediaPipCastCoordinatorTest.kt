@@ -5,6 +5,7 @@
 package dev.sk2andy.materialbrowser.browser.coordinators
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.view.View
 import android.widget.FrameLayout
@@ -304,11 +305,11 @@ class MediaPipCastCoordinatorTest {
         // Fullscreen state + minimize switches host to Overlay; exitFullscreenVideo exits & clears.
         harness.coordinator.onGeckoFullscreenState("t1", session, fullscreen = true)
         assertEquals(FullscreenVideoHost.BrowserViewport, harness.coordinator.fullscreenVideoState?.host)
-        assertEquals(FullscreenVideoPlacement.BrowserViewport, harness.coordinator.fullscreenVideoPlacement(false))
+        assertEquals(FullscreenVideoPlacement.Expanded, harness.coordinator.fullscreenVideoPlacement(false))
 
         harness.coordinator.minimizeFullscreenVideo()
         assertEquals(FullscreenVideoHost.Overlay, harness.coordinator.fullscreenVideoState?.host)
-        assertEquals(FullscreenVideoPlacement.PipOverlay, harness.coordinator.fullscreenVideoPlacement(false))
+        assertEquals(FullscreenVideoPlacement.MiniPlayer, harness.coordinator.fullscreenVideoPlacement(false))
 
         harness.coordinator.exitFullscreenVideo()
         assertEquals(1, session.exitFullscreenCalls)
@@ -352,7 +353,7 @@ class MediaPipCastCoordinatorTest {
             override fun engineSession(tabId: String): AndroidBrowserEngineSessionPort? = sessions[tabId]
             override fun navigationGeneration(tabId: String): Int = 1
             override fun selectTab(tabId: String) {
-                selectedTabId = tabId
+                this@Harness.selectedTabId = tabId
             }
             override fun requestProfileSelection(profileId: String, onComplete: (Boolean) -> Unit) = onComplete(true)
             override fun releaseGeckoView(session: AndroidBrowserEngineSessionPort, view: View) = Unit
@@ -459,17 +460,20 @@ class MediaPipCastCoordinatorTest {
         override fun clearFindInPage() = Unit
     }
 
-    private open class StubView : View(null)
+    private open class StubContext : ContextWrapper(null)
 
-    private open class StubFrameLayout : FrameLayout(null)
+    private open class StubView : View(allocateStub(StubContext::class.java))
+
+    private open class StubFrameLayout : FrameLayout(allocateStub(StubContext::class.java))
 
     private companion object {
         fun <T> allocateStub(clazz: Class<T>): T {
-            val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
-            unsafeField.isAccessible = true
-            val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = field.get(null)
+            val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
             @Suppress("UNCHECKED_CAST")
-            return unsafe.allocateInstance(clazz) as T
+            return allocate.invoke(unsafe, clazz) as T
         }
     }
 }
