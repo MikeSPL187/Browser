@@ -1,4 +1,4 @@
-import type { CommittedTabDelta, EncryptedChange, EncryptedTabDelta, RecoveryEnvelope, SyncType } from "../core/models.js";
+import type { CommittedTabDelta, EncryptedChange, EncryptedTabDelta, RecoveryEnvelope, SyncType, V2CheckpointEnvelope } from "../core/models.js";
 import { requiresRemoteHttpApproval } from "../core/endpoint-rules.js";
 import type { RecoveryKdf } from "../crypto/crypto.js";
 import { utf8 } from "../crypto/encoding.js";
@@ -61,6 +61,15 @@ export interface DeltaPullResponse {
   changes: CommittedTabDelta[];
   nextCursor: string;
   hasMore: boolean;
+  compactedBeforeSequence?: string;
+}
+
+export interface CheckpointPutResponse {
+  workspaceId: string;
+  targetDeviceId: string;
+  revision: string;
+  compactedBeforeSequence: string;
+  cursor: string;
 }
 
 export interface RealtimeTicket {
@@ -240,7 +249,7 @@ export class CandySyncApiClient {
 
   private async request(path: string, init: RequestInit): Promise<unknown> {
     if (new Headers(init.headers).has("Authorization") && !this.remoteHttpApproved) {
-      throw new ApiError("Remote HTTP must be approved by Candy Sync discovery before credentials are sent.");
+      throw new ApiError("Remote HTTP must be approved by Vola Sync discovery before credentials are sent.");
     }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -260,11 +269,34 @@ export class CandySyncApiClient {
     }
   }
 
+  private async requestNoContent(path: string, init: RequestInit): Promise<void> {
+    if (new Headers(init.headers).has("Authorization") && !this.remoteHttpApproved) {
+      throw new ApiError("Remote HTTP must be approved by Vola Sync discovery before credentials are sent.");
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await this.fetcher(this.url(path), {
+        ...init,
+        redirect: "error",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new ApiError(`Server responded with HTTP ${response.status}.`, response.status);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      if (error instanceof DOMException && error.name === "AbortError") throw new ApiError("Server request timed out.");
+      throw new ApiError("Server is unreachable.");
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   async discover(): Promise<DiscoveryResponse> {
     const object = requireObject(await this.request("/.well-known/candy-sync", { method: "GET" }));
     if (object.protocol !== "candy-sync" || !Array.isArray(object.versions) ||
         (!object.versions.includes(1) && !object.versions.includes(2))) {
-      throw new ApiError("Server does not support Candy Sync Protocol v1 or v2.");
+      throw new ApiError("Server does not support Vola Sync Protocol v1 or v2.");
     }
     const limits = requireObject(object.limits);
     const payloadBytes = Number(limits.payloadBytes);
@@ -377,6 +409,14 @@ export class CandySyncApiClient {
     });
   }
 
+  async revokeDevice(username: string, password: string, deviceId: string): Promise<void> {
+    const id = requireIdentifier(deviceId, "deviceId");
+    await this.requestNoContent(`/v1/devices/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { Authorization: basicAuthorization(username, password) },
+    });
+  }
+
   async push(token: string, change: EncryptedChange): Promise<PushResponse> {
     const object = requireObject(await this.request("/v1/sync/push", {
       method: "POST",
@@ -478,6 +518,58 @@ export class CandySyncApiClient {
       changes: object.changes.map(parseCommittedTabDelta),
       nextCursor: requireString(object.nextCursor, "nextCursor"),
       hasMore: object.hasMore === true,
+      ...(object.compactedBeforeSequence !== undefined
+        ? { compactedBeforeSequence: requireRevision(object.compactedBeforeSequence, "compactedBeforeSequence") }
+        : {}),
+    };
+  }
+
+  async getCheckpoint(token: string, targetDeviceId: string): Promise<V2CheckpointEnvelope | null> {
+    const target = requireIdentifier(targetDeviceId, "targetDeviceId");
+    try {
+      const object = requireObject(await this.request(`/v2/sync/checkpoint?targetDeviceId=${encodeURIComponent(target)}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      }));
+      requireExactKeys(object, [
+        "workspaceId", "targetDeviceId", "revision", "schemaVersion",
+        "cryptoVersion", "keyVersion", "nonce", "ciphertext", "updatedAt",
+      ], "checkpoint");
+      if (object.schemaVersion !== 2 || object.cryptoVersion !== 1 || object.keyVersion !== 1) {
+        throw new ApiError("Server checkpoint has an unsupported version.");
+      }
+      const updatedAt = requireString(object.updatedAt, "checkpoint.updatedAt");
+      if (!Number.isFinite(Date.parse(updatedAt))) throw new ApiError("Server field checkpoint.updatedAt is invalid.");
+      return {
+        workspaceId: requireIdentifier(object.workspaceId, "checkpoint.workspaceId"),
+        targetDeviceId: requireIdentifier(object.targetDeviceId, "checkpoint.targetDeviceId"),
+        revision: requireRevision(object.revision, "checkpoint.revision"),
+        schemaVersion: 2,
+        cryptoVersion: 1,
+        keyVersion: 1,
+        nonce: requireString(object.nonce, "checkpoint.nonce"),
+        ciphertext: requireCiphertext(object.ciphertext, "checkpoint.ciphertext"),
+        updatedAt,
+      };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async putCheckpoint(token: string, checkpoint: Omit<V2CheckpointEnvelope, "updatedAt">): Promise<CheckpointPutResponse> {
+    const object = requireObject(await this.request("/v2/sync/checkpoint", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(checkpoint),
+    }));
+    requireExactKeys(object, ["workspaceId", "targetDeviceId", "revision", "compactedBeforeSequence", "cursor"], "checkpointPut");
+    return {
+      workspaceId: requireIdentifier(object.workspaceId, "checkpointPut.workspaceId"),
+      targetDeviceId: requireIdentifier(object.targetDeviceId, "checkpointPut.targetDeviceId"),
+      revision: requireRevision(object.revision, "checkpointPut.revision"),
+      compactedBeforeSequence: requireRevision(object.compactedBeforeSequence, "checkpointPut.compactedBeforeSequence"),
+      cursor: requireString(object.cursor, "checkpointPut.cursor"),
     };
   }
 

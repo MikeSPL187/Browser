@@ -16,7 +16,7 @@ func (s *Store) Bootstrap(ctx context.Context) (store.Bootstrap, error) {
 	var recoveryVersion sql.NullInt64
 	var recoveryNonce sql.NullString
 	var recoveryCiphertext sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader.QueryRowContext(ctx, `
 		SELECT w.id, ss.server_epoch, w.kdf_algorithm, w.kdf_salt,
 		       w.kdf_memory_kib, w.kdf_iterations, w.kdf_parallelism,
 		       w.recovery_crypto_version, w.recovery_nonce, w.recovery_ciphertext
@@ -48,7 +48,7 @@ func (s *Store) Bootstrap(ctx context.Context) (store.Bootstrap, error) {
 
 func (s *Store) DefaultAuthContext(ctx context.Context) (store.AuthContext, error) {
 	var result store.AuthContext
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader.QueryRowContext(ctx, `
 		SELECT wm.account_id, wm.workspace_id
 		FROM workspace_members wm
 		WHERE wm.role = 'owner'
@@ -58,7 +58,7 @@ func (s *Store) DefaultAuthContext(ctx context.Context) (store.AuthContext, erro
 }
 
 func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParams) (store.Device, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return store.Device{}, err
 	}
@@ -99,6 +99,14 @@ func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParam
 		}
 	} else if params.Recovery != nil {
 		return store.Device{}, fmt.Errorf("%w: recovery envelope is immutable", store.ErrConflict)
+	}
+
+	var deviceCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE workspace_id = ?`, workspaceID).Scan(&deviceCount); err != nil {
+		return store.Device{}, err
+	}
+	if deviceCount >= 1000 {
+		return store.Device{}, store.ErrDeviceLimitReached
 	}
 
 	now := time.Now().UTC()
@@ -169,7 +177,7 @@ func (s *Store) Token(ctx context.Context, selector string) (store.Token, error)
 	var expiresAt sql.NullInt64
 	var tokenRevokedAt sql.NullInt64
 	var deviceRevokedAt sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader.QueryRowContext(ctx, `
 		SELECT d.account_id, d.workspace_id, dt.device_id, dt.token_hash, dt.expires_at, dt.revoked_at, d.revoked_at
 		FROM device_tokens dt
 		JOIN devices d ON d.id = dt.device_id
@@ -201,7 +209,7 @@ func (s *Store) Token(ctx context.Context, selector string) (store.Token, error)
 
 func (s *Store) TouchDeviceLastSeen(ctx context.Context, deviceID string) error {
 	now := time.Now().UnixMilli()
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND (? - last_seen_at) >= 60000`, now, deviceID, now)
+	_, err := s.writer.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND (? - last_seen_at) >= 60000`, now, deviceID, now)
 	return err
 }
 
@@ -215,7 +223,7 @@ func (s *Store) ListDevicesForWorkspace(ctx context.Context, workspaceID string)
 		err  error
 	)
 	if workspaceID == "" {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.reader.QueryContext(ctx, `
 			SELECT id, public_key_algorithm, public_key, encrypted_name_nonce,
 			       encrypted_name_ciphertext, encrypted_icon_nonce,
 			       encrypted_icon_ciphertext, capabilities_json, created_at,
@@ -223,7 +231,7 @@ func (s *Store) ListDevicesForWorkspace(ctx context.Context, workspaceID string)
 			FROM devices
 			ORDER BY created_at, id`)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.reader.QueryContext(ctx, `
 			SELECT id, public_key_algorithm, public_key, encrypted_name_nonce,
 			       encrypted_name_ciphertext, encrypted_icon_nonce,
 			       encrypted_icon_ciphertext, capabilities_json, created_at,
@@ -279,7 +287,7 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) error {
 }
 
 func (s *Store) RevokeDeviceForWorkspace(ctx context.Context, workspaceID, deviceID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

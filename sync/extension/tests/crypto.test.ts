@@ -10,10 +10,12 @@ import {
   createRecoveryEnvelope,
   decryptDeviceName,
   decryptDeviceIcon,
+  decryptTabCheckpoint,
   decryptTabSnapshot,
   deriveDeviceIconDescriptor,
   encryptDeviceIcon,
   encryptDeviceName,
+  encryptTabCheckpoint,
   encryptTabSnapshot,
   generateDeviceIdentity,
   randomBytes,
@@ -180,4 +182,36 @@ test("payload encryption round-trips arbitrary JSON-safe tab labels", async () =
     const encrypted = await encryptTabSnapshot(key, changeFields(crypto.randomUUID()), { title });
     assert.deepEqual(await decryptTabSnapshot(key, encrypted), { title });
   }), { numRuns: 25 });
+});
+
+test("tab checkpoint encryption round-trips tabs and detects metadata tampering", async () => {
+  const key = randomBytes(32);
+  const tabs = [{
+    candyId: "tab-uuid-1",
+    windowId: 1,
+    index: 0,
+    groupId: null,
+    active: true,
+    pinned: false,
+    title: "Vola",
+    url: "https://example.com/",
+  }];
+  const envelope = await encryptTabCheckpoint(key, {
+    workspaceId: "workspace-1",
+    targetDeviceId: "device-1",
+    revision: "7",
+    schemaVersion: 2,
+    cryptoVersion: 1,
+    keyVersion: 1,
+  }, tabs);
+  const decrypted = await decryptTabCheckpoint(key, { ...envelope, updatedAt: "2026-12-02T07:00:00Z" });
+  assert.deepEqual(decrypted, {
+    schemaVersion: 2,
+    targetDeviceId: "device-1",
+    revision: "7",
+    tabs,
+  });
+  await assert.rejects(decryptTabCheckpoint(key, { ...envelope, revision: "8" }));
+  await assert.rejects(decryptTabCheckpoint(key, { ...envelope, targetDeviceId: "device-2" }));
+  await assert.rejects(decryptTabCheckpoint(key, { ...envelope, workspaceId: "workspace-2" }));
 });

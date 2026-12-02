@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sk2andy/candy-browser/sync/server/internal/auth"
 	"github.com/sk2andy/candy-browser/sync/server/internal/store"
 	"github.com/sk2andy/candy-browser/sync/server/migrations"
 )
@@ -333,7 +334,7 @@ func TestTokenHashStoredWithoutSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	var storedHash []byte
-	if err := repository.db.QueryRow(`SELECT token_hash FROM device_tokens WHERE selector = ?`, params.TokenSelector).Scan(&storedHash); err != nil {
+	if err := repository.reader.QueryRow(`SELECT token_hash FROM device_tokens WHERE selector = ?`, params.TokenSelector).Scan(&storedHash); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(storedHash, params.TokenHash) {
@@ -378,7 +379,7 @@ func TestOpenRejectsDatabaseFromFutureMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.db.ExecContext(ctx, `
+	if _, err := repository.writer.ExecContext(ctx, `
 		INSERT INTO schema_migrations(version, name, checksum, applied_at)
 		VALUES(999, 'future.sql', 'future', 0)`); err != nil {
 		t.Fatal(err)
@@ -404,6 +405,353 @@ func TestPullRejectsLegacySingleChangeAboveResponseLimit(t *testing.T) {
 	}
 	if _, err := repository.Pull(ctx, bootstrap.ServerEpoch, 0, 1); !errors.Is(err, store.ErrResponseTooLarge) {
 		t.Fatalf("oversized pull error = %v", err)
+	}
+}
+
+func TestTokenPepperPersistsAcrossRestartAndBackfillsLegacyDB(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "pepper.sqlite3")
+	first, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pepper1, err := first.TokenPepper(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pepper1) != 32 {
+		t.Fatalf("pepper length = %d, want 32", len(pepper1))
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	pepper2, err := second.TokenPepper(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pepper1, pepper2) {
+		t.Fatal("token_pepper changed across restart")
+	}
+
+	// Simulate NULL token_pepper backfill on reopen.
+	if _, err := second.writer.ExecContext(ctx, `UPDATE server_state SET token_pepper = NULL WHERE singleton = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	pepper3, err := third.TokenPepper(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pepper3) != 32 {
+		t.Fatalf("backfilled pepper length = %d, want 32", len(pepper3))
+	}
+}
+
+func TestReaderPoolIsReadOnly(t *testing.T) {
+	repository := openTestStore(t)
+	if repository.reader == repository.writer {
+		t.Fatal("file-backed store must separate reader and writer pools")
+	}
+	if _, err := repository.reader.ExecContext(t.Context(), `INSERT INTO accounts(id, created_at) VALUES('acct_ro', 0)`); err == nil {
+		t.Fatal("reader pool unexpectedly allowed write")
+	}
+}
+
+func TestEnrollDeviceEnforcesThousandDeviceCap(t *testing.T) {
+	repository := openTestStore(t)
+	ctx := context.Background()
+	first := testEnrollment("device_0", "selector_0")
+	first.Recovery = &store.RecoveryEnvelope{CryptoVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext"}
+	if _, err := repository.EnrollDevice(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	authCtx, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := repository.writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 1000; i++ {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO devices(
+				id, workspace_id, account_id, public_key_algorithm, public_key,
+				encrypted_name_nonce, encrypted_name_ciphertext,
+				encrypted_icon_nonce, encrypted_icon_ciphertext, capabilities_json,
+				created_at, last_seen_at
+			) VALUES(?, ?, ?, 'ECDH-P256-SPKI', 'pk', 'nn', 'nc', 'in', 'ic', '["tabs"]', 0, 0)`,
+			fmt.Sprintf("device_%d", i), authCtx.WorkspaceID, authCtx.AccountID,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.EnrollDevice(ctx, testEnrollment("device_1000", "selector_1000")); !errors.Is(err, store.ErrDeviceLimitReached) {
+		t.Fatalf("1001st device error = %v, want ErrDeviceLimitReached", err)
+	}
+}
+
+func TestWALReaderWriterSplitConcurrentReadsAndWrites(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	authCtx, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authCtx.DeviceID = "device_a"
+
+	const writeCount = 25
+	errCh := make(chan error, writeCount+80)
+	var wg sync.WaitGroup
+
+	// Single writer stream pushing sequential deltas while multiple reader goroutines query concurrently.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for rev := range writeCount {
+			_, _, err := repository.PushDelta(ctx, authCtx, testDelta(
+				fmt.Sprintf("wal_c_%d", rev),
+				fmt.Sprintf("wal_m_%d", rev),
+				"device_a",
+				int64(rev),
+				fmt.Sprintf("wal_ct_%d", rev),
+			))
+			if err != nil {
+				errCh <- fmt.Errorf("writer rev %d: %w", rev, err)
+				return
+			}
+		}
+	}()
+
+	for r := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range 20 {
+				if _, err := repository.PullDeltas(ctx, authCtx, "", 0, 50); err != nil {
+					errCh <- fmt.Errorf("reader %d pull %d: %w", worker, i, err)
+					return
+				}
+				if _, err := repository.ListDevicesForWorkspace(ctx, authCtx.WorkspaceID); err != nil {
+					errCh <- fmt.Errorf("reader %d list %d: %w", worker, i, err)
+					return
+				}
+				if err := repository.Ready(ctx); err != nil {
+					errCh <- fmt.Errorf("reader %d ready %d: %w", worker, i, err)
+					return
+				}
+			}
+		}(r)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	pulled, err := repository.PullDeltas(ctx, authCtx, "", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled.Changes) != writeCount {
+		t.Fatalf("pulled %d changes after concurrent WAL reads/writes, want %d", len(pulled.Changes), writeCount)
+	}
+}
+
+func TestConcurrentEnrollDeviceRaceAtThousandLimit(t *testing.T) {
+	repository := openTestStore(t)
+	ctx := context.Background()
+	first := testEnrollment("device_0", "selector_0")
+	first.Recovery = &store.RecoveryEnvelope{CryptoVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext"}
+	if _, err := repository.EnrollDevice(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	authCtx, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := repository.writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 995; i++ {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO devices(
+				id, workspace_id, account_id, public_key_algorithm, public_key,
+				encrypted_name_nonce, encrypted_name_ciphertext,
+				encrypted_icon_nonce, encrypted_icon_ciphertext, capabilities_json,
+				created_at, last_seen_at
+			) VALUES(?, ?, ?, 'ECDH-P256-SPKI', 'pk', 'nn', 'nc', 'in', 'ic', '["tabs"]', 0, 0)`,
+			fmt.Sprintf("device_%d", i), authCtx.WorkspaceID, authCtx.AccountID,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	const racers = 20
+	start := make(chan struct{})
+	results := make(chan error, racers)
+	var wg sync.WaitGroup
+	for i := range racers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, err := repository.EnrollDevice(ctx, testEnrollment(
+				fmt.Sprintf("racer_%d", idx),
+				fmt.Sprintf("sel_racer_%d", idx),
+			))
+			results <- err
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var okCount, limitCount int
+	for err := range results {
+		switch {
+		case err == nil:
+			okCount++
+		case errors.Is(err, store.ErrDeviceLimitReached):
+			limitCount++
+		default:
+			t.Fatalf("unexpected concurrent enroll error: %v", err)
+		}
+	}
+	if okCount != 5 || limitCount != 15 {
+		t.Fatalf("ok=%d limitReached=%d, want 5 and 15", okCount, limitCount)
+	}
+	devices, err := repository.ListDevicesForWorkspace(ctx, authCtx.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 1000 {
+		t.Fatalf("final device count = %d, want 1000", len(devices))
+	}
+}
+
+func TestV3DatabaseMigrationBackfillsPepperAndSurvivesPasswordRotation(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v3_upgrade.sqlite3")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			checksum TEXT NOT NULL,
+			applied_at INTEGER NOT NULL
+		)`); err != nil {
+		t.Fatal(err)
+	}
+	for version, name := range []string{
+		"0001_initial.sql",
+		"0002_encrypted_device_icons.sql",
+		"0003_protocol_v2_tenants.sql",
+	} {
+		data, err := migrations.Files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version == 0 {
+			if _, err := db.ExecContext(ctx, string(data)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO server_state(singleton, server_epoch, created_at) VALUES(1, 'epoch_v3', 100)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `
+				INSERT INTO workspaces(
+					id, kdf_algorithm, kdf_salt, kdf_memory_kib, kdf_iterations,
+					kdf_parallelism, recovery_crypto_version, recovery_nonce,
+					recovery_ciphertext, created_at
+				) VALUES('wsp_v3', 'argon2id-v1', 'salt', 65536, 3, 4, 1, 'nonce', 'ct', 100)`); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := db.ExecContext(ctx, string(data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		digest := sha256.Sum256(data)
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES(?, ?, ?, 100)`,
+			version+1, name, hex.EncodeToString(digest[:]),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pepper1, err := repo.TokenPepper(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pepper1) != 32 {
+		t.Fatalf("backfilled pepper len = %d, want 32", len(pepper1))
+	}
+
+	auth1 := auth.New("candy", "old-password-very-long-secret", [][]byte{pepper1})
+	token, selector, hash, err := auth1.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := testEnrollment("dev_v4", selector)
+	params.TokenHash = hash
+	if _, err := repo.EnrollDevice(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	repo2, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo2.Close()
+	pepper2, err := repo2.TokenPepper(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pepper1, pepper2) {
+		t.Fatal("backfilled pepper mutated across reopen")
+	}
+	auth2 := auth.New("candy", "new-rotated-password-secret", [][]byte{pepper2})
+	storedTok, err := repo2.Token(ctx, selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSel, ok := auth2.VerifyToken(token, storedTok.Hash); !ok || gotSel != selector {
+		t.Fatalf("bearer token failed after password rotation: ok=%v sel=%q", ok, gotSel)
 	}
 }
 

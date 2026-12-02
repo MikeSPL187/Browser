@@ -8,7 +8,9 @@ const SESSION_KEY = "candySyncSessionSecretsV1";
 const TAB_IDENTITIES_KEY = "candySyncTabIdentitiesV1";
 const TAB_DELTA_OUTBOX_KEY = "candySyncTabDeltaOutboxV2";
 const TAB_MUTATION_STATE_KEY = "candySyncTabMutationStateV2";
+const SYNCED_TAB_IDS_KEY = "candySyncSyncedTabIdsV1";
 const MAX_TAB_DELTA_OUTBOX_ITEMS = 2_001;
+const MAX_SYNCED_TAB_IDS = 2_000;
 
 export async function loadSettings(): Promise<StoredSettings | null> {
   const result = await extensionApi().storage.local.get(SETTINGS_KEY);
@@ -23,7 +25,7 @@ export async function loadStatus(): Promise<SyncStatus> {
   const result = await extensionApi().storage.local.get(STATUS_KEY);
   return (result[STATUS_KEY] as SyncStatus | undefined) ?? {
     code: "unconfigured",
-    message: "Candy Sync is not configured yet.",
+    message: "Vola Sync is not configured yet.",
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -107,4 +109,42 @@ export async function saveTabMutationState(state: TabMutationState): Promise<voi
     ? state.tombstones
     : Object.fromEntries(tombstoneKeys.slice(tombstoneKeys.length - MAX_TOMBSTONES).map((key) => [key, true as const]));
   await extensionApi().storage.local.set({ [TAB_MUTATION_STATE_KEY]: { ...state, tabs: {}, tombstones: boundedTombstones } });
+}
+
+export async function loadSyncedTabCandyIds(): Promise<string[]> {
+  const result = await extensionApi().storage.local.get(SYNCED_TAB_IDS_KEY);
+  const raw = result[SYNCED_TAB_IDS_KEY];
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(item)) {
+      seen.add(item);
+      if (seen.size >= MAX_SYNCED_TAB_IDS) break;
+    }
+  }
+  return [...seen];
+}
+
+export async function saveSyncedTabCandyIds(ids: readonly string[]): Promise<void> {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (typeof id === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(id)) {
+      seen.add(id);
+      if (seen.size >= MAX_SYNCED_TAB_IDS) break;
+    }
+  }
+  await extensionApi().storage.local.set({ [SYNCED_TAB_IDS_KEY]: [...seen] });
+}
+
+export async function clearAllSyncData(): Promise<void> {
+  const api = extensionApi();
+  await api.storage.local.remove([
+    SETTINGS_KEY,
+    STATUS_KEY,
+    TAB_IDENTITIES_KEY,
+    TAB_DELTA_OUTBOX_KEY,
+    TAB_MUTATION_STATE_KEY,
+    SYNCED_TAB_IDS_KEY,
+  ]);
+  await api.storage.session.remove(SESSION_KEY);
 }
