@@ -22,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -269,6 +270,14 @@ internal fun BoxScope.BrowserAddressChrome(
         swipeDirection > 0 -> adjacentTab(-1)
         else -> null
     }
+    // Keep per-tab site theme colors hoisted above `showV5Bar` so opening the address editor or
+    // tab overview does not clear the cache needed for live OKLab tint interpolation during swipes.
+    val tabSiteColors = remember(controller) { mutableMapOf<String, Int?>() }
+    val activeTabIds = controller.activeTabs.mapTo(hashSetOf()) { it.id }
+    SideEffect {
+        tabSiteColors[selectedTab.id] = controller.selectedSiteThemeColor
+        tabSiteColors.keys.retainAll(activeTabIds)
+    }
     if (showV5Bar) {
         BrowserV5Bar(
             controller = controller,
@@ -296,6 +305,7 @@ internal fun BoxScope.BrowserAddressChrome(
             onTabs = onTabs,
             onBarPositioned = onBarPositioned,
             adjacentTab = swipeAdjacentTab,
+            adjacentSiteColor = swipeAdjacentTab?.let { tabSiteColors[it.id] },
             tabSwipeFraction = {
                 if (tabSwitchTravelPx > 0f) {
                     (browserDragOffset.floatValue.absoluteValue / tabSwitchTravelPx).coerceIn(0f, 1f)

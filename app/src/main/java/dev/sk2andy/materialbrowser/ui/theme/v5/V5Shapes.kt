@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -82,7 +83,7 @@ object V5Shapes {
     /** Selects the nearest pre-allocated shape from [steps] for [fraction] in `0f..1f`. */
     fun stepShape(steps: Array<Shape>, fraction: Float): Shape {
         val clamped = fraction.coerceIn(0f, 1f)
-        val index = (clamped * (steps.size - 1)).toInt().coerceIn(0, steps.size - 1)
+        val index = (clamped * (steps.size - 1)).roundToInt().coerceIn(0, steps.size - 1)
         return steps[index]
     }
 
@@ -188,6 +189,32 @@ private fun smoothCornerExtent(radius: Float, smoothing: Float, budget: Float): 
 private fun rad(degrees: Float): Float = (degrees * Math.PI / 180.0).toFloat()
 
 /**
+ * Writes the path clockwise in screen coordinates into a reusable [path] without allocating
+ * corner lists, triples, point objects, or a new [Path].
+ */
+internal fun writeSmoothRectPath(
+    path: Path,
+    size: Size,
+    topLeft: Float,
+    topRight: Float,
+    bottomRight: Float,
+    bottomLeft: Float,
+    smoothing: Float = V5_CORNER_SMOOTHING,
+) {
+    val budget = min(size.width, size.height) / 2f
+    val w = size.width
+    val h = size.height
+    path.rewind()
+    path.moveTo(smoothCornerExtent(topLeft, smoothing, budget), 0f)
+    // Top-right, bottom-right, bottom-left, top-left — clockwise.
+    appendSmoothCorner(path, w, 0f, 1f, 0f, 0f, 1f, topRight, smoothing, budget)
+    appendSmoothCorner(path, w, h, 0f, 1f, -1f, 0f, bottomRight, smoothing, budget)
+    appendSmoothCorner(path, 0f, h, -1f, 0f, 0f, -1f, bottomLeft, smoothing, budget)
+    appendSmoothCorner(path, 0f, 0f, 0f, -1f, 1f, 0f, topLeft, smoothing, budget)
+    path.close()
+}
+
+/**
  * The path, clockwise in screen coordinates. Each corner is written sequentially without allocating
  * corner lists, triples, or point objects.
  */
@@ -198,19 +225,8 @@ internal fun smoothRectPath(
     bottomRight: Float,
     bottomLeft: Float,
     smoothing: Float,
-): Path {
-    val budget = min(size.width, size.height) / 2f
-    val w = size.width
-    val h = size.height
-    val path = Path()
-    path.moveTo(smoothCornerExtent(topLeft, smoothing, budget), 0f)
-    // Top-right, bottom-right, bottom-left, top-left — clockwise.
-    appendSmoothCorner(path, w, 0f, 1f, 0f, 0f, 1f, topRight, smoothing, budget)
-    appendSmoothCorner(path, w, h, 0f, 1f, -1f, 0f, bottomRight, smoothing, budget)
-    appendSmoothCorner(path, 0f, h, -1f, 0f, 0f, -1f, bottomLeft, smoothing, budget)
-    appendSmoothCorner(path, 0f, 0f, 0f, -1f, 1f, 0f, topLeft, smoothing, budget)
-    path.close()
-    return path
+): Path = Path().also {
+    writeSmoothRectPath(it, size, topLeft, topRight, bottomRight, bottomLeft, smoothing)
 }
 
 private fun appendSmoothCorner(

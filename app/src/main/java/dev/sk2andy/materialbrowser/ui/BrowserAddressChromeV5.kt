@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +37,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
+import dev.sk2andy.materialbrowser.ui.v5.LocalV5BarColors
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressCompletionRules
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressEditor
 import dev.sk2andy.materialbrowser.ui.v5.V5BarGestures
@@ -91,17 +91,13 @@ internal fun BrowserV5Bar(
     commandFeedback: AddressCommandFeedback? = null,
     /** Neighbour tab during horizontal swipe for live OKLab bar tint blending. */
     adjacentTab: BrowserTab? = null,
+    /** Cached site theme-color of [adjacentTab], hoisted by the caller across bar mounts. */
+    adjacentSiteColor: Int? = null,
     /** Current horizontal swipe fraction in `0f..1f`. */
     tabSwipeFraction: () -> Float = { 0f },
 ) {
     val tab = selectedTab
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
-    val tabSiteColors = remember(controller) { mutableMapOf<String, Int?>() }
-    val activeTabIds = controller.activeTabs.mapTo(hashSetOf()) { it.id }
-    SideEffect {
-        tabSiteColors[tab.id] = controller.selectedSiteThemeColor
-        tabSiteColors.keys.retainAll(activeTabIds)
-    }
     val state = V5BarState(
         tabId = tab.id,
         domain = if (tab.url == BLANK_URL) null else v5BarDomain(tab.url) ?: AddressResolver.displayText(tab.url),
@@ -138,7 +134,7 @@ internal fun BrowserV5Bar(
         val adjacentColor = adjacentTab
             ?.takeIf { siteTint }
             ?.takeUnless { it.isIncognito || it.url == BLANK_URL || it.error != null || it.failureKind != null }
-            ?.let { tabSiteColors[it.id] }
+            ?.let { adjacentSiteColor }
         val adjacentTint = remember(adjacentTab?.id, adjacentColor, darkShell, chrome, label) {
             adjacentTab?.let { adj ->
                 if (adj.isIncognito == tab.isIncognito) {
@@ -192,10 +188,12 @@ internal fun BrowserV5Bar(
                     }
                 },
                 menuButton = {
-                    // On the site's color the accent may not show; the bar's own ink does.
+                    // On the site's color the accent may not show; the bar's own ink does,
+                    // tracking OKLab swipe blending via LocalV5BarColors.
+                    val bar = LocalV5BarColors.current
                     DownloadsMenuButton(
                         downloads = downloadRing,
-                        ink = if (!tint.neutral) tint.onTint else V5Theme.colors.accent,
+                        ink = if (!bar.isNeutral) bar.onTint else V5Theme.colors.accent,
                         onClick = { menuExpanded = true },
                     )
                 },

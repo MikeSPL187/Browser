@@ -578,8 +578,8 @@ private fun LoadingLine(visible: Boolean, progress: Float) {
     val shown = remember { Animatable(0f) }
     val target = progress.coerceIn(0f, 1f)
     LaunchedEffect(visible, target) {
-        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade()
-        val stdSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade()
+        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
+        val stdSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
         if (visible) {
             if (target < width.value) width.snapTo(target)
             launch { shown.animateTo(1f, fastSpec) }

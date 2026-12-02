@@ -753,9 +753,9 @@ private fun ActiveBrowserEngineView(
 ) {
     val rootView = LocalView.current
     val useWebsiteStatusBarAppearance = showStatusBarOverlay &&
-        solidStatusBarOverlay &&
         visible &&
-        !contentObscured
+        !contentObscured &&
+        (solidStatusBarOverlay || statusBarUsesDarkIcons != null)
     val targetStatusBarDarkIcons = if (useWebsiteStatusBarAppearance) {
         statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
     } else {

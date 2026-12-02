@@ -147,10 +147,16 @@ internal fun BrowserPredictiveBackSyncEffects(
         }
     }
     LaunchedEffect(addressEditorVisible) {
-        if (!addressEditorVisible) state.addressEditor.reset()
+        if (addressEditorVisible) {
+            state.addressEditor.committed = false
+        }
+        state.addressEditor.reset()
     }
     LaunchedEffect(readerStudioVisible) {
-        if (!readerStudioVisible) state.readerStudio.reset()
+        if (readerStudioVisible) {
+            state.readerStudio.committed = false
+        }
+        state.readerStudio.reset()
     }
 }
 

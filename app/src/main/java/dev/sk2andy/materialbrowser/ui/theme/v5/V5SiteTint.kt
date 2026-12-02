@@ -110,10 +110,21 @@ object V5SiteTints {
         val aOnRgb = a.onTint.toRgb()
         val bOnRgb = b.onTint.toRgb()
         if (a.neutral && b.neutral) {
-            val pickedText = if (contrast(aOnRgb, blendedRgb) >= contrast(bOnRgb, blendedRgb)) a.onTint else b.onTint
+            val aContrast = contrast(aOnRgb, blendedRgb)
+            val bContrast = contrast(bOnRgb, blendedRgb)
+            if (max(aContrast, bContrast) >= TEXT_CONTRAST) {
+                val pickedText = if (aContrast >= bContrast) a.onTint else b.onTint
+                return V5SiteTint(
+                    container = Color(OPAQUE or blendedRgb),
+                    onTint = pickedText,
+                    neutral = true,
+                )
+            }
+            val preferWhite = contrast(White, blendedRgb) >= contrast(DarkText, blendedRgb)
+            val (finalRgb, textRgb) = accessibleOnTintRgb(blendedRgb, preferWhite)
             return V5SiteTint(
-                container = Color(OPAQUE or blendedRgb),
-                onTint = pickedText,
+                container = Color(OPAQUE or finalRgb),
+                onTint = Color(OPAQUE or textRgb),
                 neutral = true,
             )
         }
@@ -184,10 +195,15 @@ object V5SiteTints {
             )
         }
         val colorArgb = if (!siteTint.neutral) siteTint.container.toArgb() else fallbackBackgroundArgb
+        val resolvedUseDarkIcons = webContentUseDarkIcons ?: if (!siteTint.neutral) {
+            siteTint.onTint.toRgb() == DarkText
+        } else {
+            null
+        }
         return StatusBarTintResolution(
             colorArgb = colorArgb,
             solid = hasSolidWebContentBackdrop,
-            useDarkIcons = webContentUseDarkIcons,
+            useDarkIcons = resolvedUseDarkIcons,
         )
     }
 

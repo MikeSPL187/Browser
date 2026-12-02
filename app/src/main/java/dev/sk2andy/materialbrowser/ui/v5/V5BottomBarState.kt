@@ -1,6 +1,5 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
@@ -9,18 +8,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.takeOrElse
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5ColorScheme
-import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTint
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
-
-/** The bar's colors after the site tint (system-v5.md, section 1.3). */
-@Immutable
-internal data class V5BarColors(
-    val container: Color,
-    val onTint: Color,
-    val onTintSecondary: Color,
-    val field: Color,
-)
 
 /**
  * State holder for the v5 bar's animated and swipe-blended colors.
@@ -37,6 +26,8 @@ internal class V5BarColorState(
     private val themeColorsState: State<V5ColorScheme?>,
 ) {
     private val resolvedTintState: State<V5SiteTint> = derivedStateOf { resolveTint() }
+
+    private val isNeutralState: State<Boolean> = derivedStateOf { resolvedTintState.value.neutral }
 
     private val onTintState: State<Color> = derivedStateOf {
         resolvedTintState.value.onTint.takeOrElse { themeColorsState.value?.label ?: Color.Unspecified }
@@ -85,6 +76,9 @@ internal class V5BarColorState(
                 resolved.onTint.copy(alpha = V5_BAR_FIELD_ALPHA).compositeOver(resolved.container)
             }
         }
+
+    /** Whether the current or swipe-blended bar tint is neutral (re-emitted only on state flip). */
+    val isNeutral: Boolean get() = isNeutralState.value
 
     /** Primary icon and text color (re-emitted only when contrast polarity changes). */
     val onTint: Color get() = onTintState.value

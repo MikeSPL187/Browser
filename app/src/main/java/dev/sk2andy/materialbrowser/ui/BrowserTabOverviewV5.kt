@@ -14,14 +14,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
+import dev.sk2andy.materialbrowser.ui.theme.v5.writeSmoothRectPath
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -347,7 +352,7 @@ private fun OverviewHero(
     to: Rect?,
     progress: () -> Float,
 ) {
-    val cornerSteps = remember { V5Shapes.smoothCornerSteps(V5Shapes.radiusM) }
+    val clipPath = remember { Path() }
     val currentFrom by rememberUpdatedState(from)
     val currentTo by rememberUpdatedState(to)
     Image(
@@ -363,14 +368,13 @@ private fun OverviewHero(
                 val target = currentTo
                 if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f) {
                     val currentWidth = source.width + (target.width - source.width) * travel
-                    val currentHeight = source.height + (target.height - source.height) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
                     transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
-                    scaleY = (currentHeight / source.height).coerceAtLeast(MIN_HERO_SCALE)
+                    scaleX = scale
+                    scaleY = scale
                     translationX = (target.left - source.left) * travel
                     translationY = (target.top - source.top) * travel
-                    shape = V5Shapes.stepShape(cornerSteps, travel)
-                    clip = travel > 0f
+                    clip = false
                     alpha = 1f
                 } else {
                     transformOrigin = TransformOrigin.Center
@@ -380,6 +384,31 @@ private fun OverviewHero(
                     translationY = 0f
                     clip = false
                     alpha = 1f - travel
+                }
+            }
+            .drawWithContent {
+                val travel = progress().coerceIn(0f, 1f)
+                val source = currentFrom
+                val target = currentTo
+                if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f && travel > 0f) {
+                    val currentWidth = source.width + (target.width - source.width) * travel
+                    val currentHeight = source.height + (target.height - source.height) * travel
+                    val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
+                    val visibleHeight = (currentHeight / scale).coerceIn(0f, size.height)
+                    val radiusPx = (V5Shapes.radiusM.toPx() * travel / scale).coerceAtLeast(0f)
+                    writeSmoothRectPath(
+                        path = clipPath,
+                        size = Size(size.width, visibleHeight),
+                        topLeft = radiusPx,
+                        topRight = radiusPx,
+                        bottomRight = radiusPx,
+                        bottomLeft = radiusPx,
+                    )
+                    clipPath(clipPath) {
+                        this@drawWithContent.drawContent()
+                    }
+                } else {
+                    drawContent()
                 }
             },
     )

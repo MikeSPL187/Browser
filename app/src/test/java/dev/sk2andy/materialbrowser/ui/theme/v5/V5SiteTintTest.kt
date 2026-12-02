@@ -73,6 +73,8 @@ class V5SiteTintTest {
         val darkChrome = V5Colors.dark().chrome
         val darkLabel = V5Colors.dark().label
         val neutralDark = V5SiteTints.of(null, darkChrome, darkLabel)
+        val privateColors = V5Colors.privateBrowsing()
+        val neutralPrivate = V5SiteTints.of(null, privateColors.chrome, privateColors.label)
 
         assertEquals(darkBlue, V5SiteTints.lerpOklab(darkBlue, brightYellow, -0.5f))
         assertEquals(brightYellow, V5SiteTints.lerpOklab(darkBlue, brightYellow, 1.5f))
@@ -83,8 +85,9 @@ class V5SiteTintTest {
             brightYellow to neutralDark,
             tint(0xE50914) to tint(0x34C759),
             neutralLight to neutralDark,
+            neutralLight to neutralPrivate,
         )
-        val fractions = listOf(0.05f, 0.25f, 0.45f, 0.5f, 0.55f, 0.75f, 0.95f)
+        val fractions = listOf(0.05f, 0.25f, 0.45f, 0.5f, 0.55f, 0.57f, 0.60f, 0.75f, 0.95f)
         for ((a, b) in pairs) {
             for (f in fractions) {
                 val blended = V5SiteTints.lerpOklab(a, b, f)
@@ -141,5 +144,18 @@ class V5SiteTintTest {
             fallbackBackgroundArgb = backgroundArgb,
         )
         assertEquals(tinted.container.toArgb(), tintedResult.colorArgb)
+        assertEquals(false, tintedResult.useDarkIcons)
+
+        val lightTinted = tint(0xFFCC00)
+        val lightTintedResult = V5SiteTints.resolveStatusBarTint(
+            siteTintEnabled = true,
+            siteTint = lightTinted,
+            webContentColorArgb = null,
+            webContentUseDarkIcons = null,
+            hasSolidWebContentBackdrop = false,
+            fallbackBackgroundArgb = backgroundArgb,
+        )
+        assertEquals(lightTinted.container.toArgb(), lightTintedResult.colorArgb)
+        assertEquals(true, lightTintedResult.useDarkIcons)
     }
 }
