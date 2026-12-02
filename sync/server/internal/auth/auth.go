@@ -15,15 +15,36 @@ const tokenPrefix = "cst1_"
 type Authenticator struct {
 	usernameHash [sha256.Size]byte
 	passwordHash [sha256.Size]byte
-	tokenKey     [sha256.Size]byte
+	tokenKeys    [][sha256.Size]byte
 }
 
-func New(username, password string) *Authenticator {
+func New(username, password string, peppers [][]byte) *Authenticator {
 	usernameHash := sha256.Sum256([]byte(username))
 	passwordHash := sha256.Sum256([]byte(password))
-	keyInput := append([]byte("candy-sync-token-hash-v1\x00"+username+"\x00"), []byte(password)...)
-	tokenKey := sha256.Sum256(keyInput)
-	return &Authenticator{usernameHash: usernameHash, passwordHash: passwordHash, tokenKey: tokenKey}
+	keys := make([][sha256.Size]byte, 0, len(peppers))
+	for _, pepper := range peppers {
+		if len(pepper) == 0 {
+			continue
+		}
+		keys = append(keys, deriveTokenKey(pepper))
+	}
+	if len(keys) == 0 {
+		ephemeral := make([]byte, 32)
+		_, _ = rand.Read(ephemeral)
+		keys = append(keys, deriveTokenKey(ephemeral))
+	}
+	return &Authenticator{
+		usernameHash: usernameHash,
+		passwordHash: passwordHash,
+		tokenKeys:    keys,
+	}
+}
+
+func deriveTokenKey(pepper []byte) [sha256.Size]byte {
+	input := make([]byte, 0, len("candy-sync-token-hash-v2\x00")+len(pepper))
+	input = append(input, "candy-sync-token-hash-v2\x00"...)
+	input = append(input, pepper...)
+	return sha256.Sum256(input)
 }
 
 func (a *Authenticator) CheckBasic(username, password string) bool {
@@ -48,7 +69,7 @@ func (a *Authenticator) NewToken() (token, selector string, hash []byte, err err
 	return token, selector, a.HashTokenSecret(secret), nil
 }
 
-func (a *Authenticator) ParseAndHashToken(token string) (string, []byte, error) {
+func (a *Authenticator) ParseToken(token string) (string, []byte, error) {
 	if !strings.HasPrefix(token, tokenPrefix) {
 		return "", nil, errors.New("invalid token prefix")
 	}
@@ -63,11 +84,41 @@ func (a *Authenticator) ParseAndHashToken(token string) (string, []byte, error) 
 	if selector, err := base64.RawURLEncoding.DecodeString(parts[0]); err != nil || len(selector) != 12 {
 		return "", nil, errors.New("invalid token selector")
 	}
-	return parts[0], a.HashTokenSecret(secret), nil
+	return parts[0], secret, nil
+}
+
+func (a *Authenticator) ParseAndHashToken(token string) (string, []byte, error) {
+	selector, secret, err := a.ParseToken(token)
+	if err != nil {
+		return "", nil, err
+	}
+	return selector, a.HashTokenSecret(secret), nil
+}
+
+func (a *Authenticator) VerifyToken(token string, expectedHash []byte) (string, bool) {
+	selector, secret, err := a.ParseToken(token)
+	if err != nil {
+		return "", false
+	}
+	return selector, a.VerifyTokenSecret(secret, expectedHash)
+}
+
+func (a *Authenticator) VerifyTokenSecret(secret, expectedHash []byte) bool {
+	if len(secret) != 32 || len(expectedHash) != sha256.Size {
+		return false
+	}
+	matched := 0
+	for i := range a.tokenKeys {
+		mac := hmac.New(sha256.New, a.tokenKeys[i][:])
+		_, _ = mac.Write(secret)
+		candidate := mac.Sum(nil)
+		matched |= subtle.ConstantTimeCompare(candidate, expectedHash)
+	}
+	return matched == 1
 }
 
 func (a *Authenticator) HashTokenSecret(secret []byte) []byte {
-	mac := hmac.New(sha256.New, a.tokenKey[:])
+	mac := hmac.New(sha256.New, a.tokenKeys[0][:])
 	_, _ = mac.Write(secret)
 	return mac.Sum(nil)
 }

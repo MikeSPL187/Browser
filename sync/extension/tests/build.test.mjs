@@ -72,3 +72,37 @@ test("browser manifests use their supported background environment", () => {
   assert.doesNotMatch(chromiumOptions, /__CANDY_SYNC_FIREFOX__/u);
   assert.doesNotMatch(firefoxOptions, /__CANDY_SYNC_FIREFOX__/u);
 });
+
+test("built UI and manifests use consistent English Vola branding with recovery and device management", () => {
+  const forbiddenGerman = /Nicht eingerichtet|Gesperrt|Bereit|Anmeldung fehlgeschlagen|Server inkompatibel|Session ist entsperrt|Einrichtung fehlgeschlagen|Passphrase zum Entsperren|verschlüssel/u;
+  const forbiddenUserCandy = /Candy Browser|Candy Sync|Candy Hosted/u;
+
+  for (const browser of ["chromium", "firefox"]) {
+    const output = path.join(root, "dist", browser);
+    const manifest = JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8"));
+    const html = fs.readFileSync(path.join(output, "options/index.html"), "utf8");
+    const optionsJs = fs.readFileSync(path.join(output, "options/options.js"), "utf8");
+
+    assert.equal(manifest.name, "Vola Sync");
+    assert.doesNotMatch(manifest.description, forbiddenGerman);
+    assert.doesNotMatch(manifest.description, forbiddenUserCandy);
+
+    assert.match(html, /Vola Browser/u);
+    assert.match(html, /Vola Sync/u);
+    assert.match(html, /id="auth-recovery-banner"/u);
+    assert.match(html, /id="disconnect"/u);
+    assert.match(html, /id="confirm-disconnect"/u);
+    assert.match(html, /id="devices-list"/u);
+    assert.match(html, /id="confirm-revoke"/u);
+    assert.doesNotMatch(html, forbiddenGerman);
+    assert.doesNotMatch(html, forbiddenUserCandy);
+
+    assert.doesNotMatch(optionsJs, forbiddenGerman);
+    assert.doesNotMatch(optionsJs, /Candy Browser|Candy Hosted/u);
+    assert.match(optionsJs, /Not configured/u);
+    assert.match(optionsJs, /Authentication failed/u);
+  }
+  const optionsTs = fs.readFileSync(path.join(root, "src/entrypoints/options.ts"), "utf8");
+  assert.doesNotMatch(optionsTs, forbiddenGerman);
+  assert.doesNotMatch(optionsTs, forbiddenUserCandy);
+});

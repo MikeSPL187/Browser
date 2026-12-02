@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/sk2andy/candy-browser/sync/server/internal/store"
 )
@@ -120,10 +121,123 @@ func (s *Server) pullDeltas(w http.ResponseWriter, r *http.Request, authenticate
 		changes = append(changes, v2ChangeToDTO(change))
 		nextSequence = change.Sequence
 	}
+	if !result.HasMore && result.Head > nextSequence {
+		nextSequence = result.Head
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"changes":    changes,
-		"nextCursor": formatCursor(result.Epoch, nextSequence),
-		"hasMore":    result.HasMore,
+		"changes":                 changes,
+		"nextCursor":              formatCursor(result.Epoch, nextSequence),
+		"hasMore":                 result.HasMore,
+		"compactedBeforeSequence": strconv.FormatInt(result.CompactedBeforeSequence, 10),
+	})
+}
+
+type v2CheckpointPutRequest struct {
+	WorkspaceID    string `json:"workspaceId"`
+	TargetDeviceID string `json:"targetDeviceId"`
+	Revision       string `json:"revision"`
+	SchemaVersion  int    `json:"schemaVersion"`
+	CryptoVersion  int    `json:"cryptoVersion"`
+	KeyVersion     int    `json:"keyVersion"`
+	Nonce          string `json:"nonce"`
+	Ciphertext     string `json:"ciphertext"`
+}
+
+func (s *Server) putCheckpoint(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	var request v2CheckpointPutRequest
+	if err := decodeJSON(w, r, s.cfg.MaxBodyBytes, &request); err != nil {
+		s.writeDecodeError(w, r, err)
+		return
+	}
+	if request.WorkspaceID != authenticated.WorkspaceID {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", "workspaceId must match authenticated workspace")
+		return
+	}
+	if err := validateIdentifier(request.TargetDeviceID, 128); err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", "invalid targetDeviceId")
+		return
+	}
+	rev, err := parseRevision(request.Revision)
+	if err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", err.Error())
+		return
+	}
+	if request.SchemaVersion != 2 || request.CryptoVersion != 1 || request.KeyVersion != 1 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", "unsupported schema, crypto, or key version")
+		return
+	}
+	if err := validateNonce(request.Nonce); err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", err.Error())
+		return
+	}
+	if err := validateOpaque(request.Ciphertext, 22, 512<<10); err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", "ciphertext must be unpadded base64url within limits")
+		return
+	}
+	result, err := s.store.PutCheckpoint(r.Context(), authenticated, store.Checkpoint{
+		WorkspaceID:    authenticated.WorkspaceID,
+		TargetDeviceID: request.TargetDeviceID,
+		Revision:       rev,
+		SchemaVersion:  request.SchemaVersion,
+		CryptoVersion:  request.CryptoVersion,
+		KeyVersion:     request.KeyVersion,
+		Nonce:          request.Nonce,
+		Ciphertext:     request.Ciphertext,
+	})
+	switch {
+	case errors.Is(err, store.ErrDeviceNotFound):
+		writeProblem(w, r, http.StatusNotFound, "target_device_not_found", "target device does not exist in authenticated workspace")
+		return
+	case errors.Is(err, store.ErrDeviceRevoked):
+		writeProblem(w, r, http.StatusConflict, "target_device_revoked", "target device is revoked")
+		return
+	case errors.Is(err, store.ErrRevisionConflict):
+		writeProblem(w, r, http.StatusConflict, "revision_conflict", err.Error())
+		return
+	case err != nil:
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspaceId":             result.WorkspaceID,
+		"targetDeviceId":          result.TargetDeviceID,
+		"revision":                strconv.FormatInt(result.Revision, 10),
+		"compactedBeforeSequence": strconv.FormatInt(result.CompactedBeforeSequence, 10),
+		"cursor":                  result.Cursor,
+	})
+}
+
+func (s *Server) getCheckpoint(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	targetDeviceID := r.URL.Query().Get("targetDeviceId")
+	if targetDeviceID == "" {
+		targetDeviceID = authenticated.DeviceID
+	}
+	if err := validateIdentifier(targetDeviceID, 128); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "invalid_target_device", "invalid targetDeviceId")
+		return
+	}
+	checkpoint, err := s.store.GetCheckpoint(r.Context(), authenticated, targetDeviceID)
+	switch {
+	case errors.Is(err, store.ErrDeviceNotFound):
+		writeProblem(w, r, http.StatusNotFound, "target_device_not_found", "target device does not exist in authenticated workspace")
+		return
+	case errors.Is(err, store.ErrCheckpointNotFound):
+		writeProblem(w, r, http.StatusNotFound, "checkpoint_not_found", "checkpoint not found for target device")
+		return
+	case err != nil:
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspaceId":    checkpoint.WorkspaceID,
+		"targetDeviceId": checkpoint.TargetDeviceID,
+		"revision":       strconv.FormatInt(checkpoint.Revision, 10),
+		"schemaVersion":  checkpoint.SchemaVersion,
+		"cryptoVersion":  checkpoint.CryptoVersion,
+		"keyVersion":     checkpoint.KeyVersion,
+		"nonce":          checkpoint.Nonce,
+		"ciphertext":     checkpoint.Ciphertext,
+		"updatedAt":      checkpoint.UpdatedAt.Format(time.RFC3339Nano),
 	})
 }
 

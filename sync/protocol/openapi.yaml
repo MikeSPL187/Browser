@@ -376,6 +376,55 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "410": { $ref: "#/components/responses/CursorReset" }
+  /v2/sync/checkpoint:
+    put:
+      tags: [Sync]
+      operationId: putTabCheckpointV2
+      summary: Store an encrypted v2 tab checkpoint and compact older deltas
+      description: Stores the latest encrypted tab state checkpoint at the confirmed revision for targetDeviceId and compacts committed v2_changes up to that revision.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./schemas/v2-checkpoint.schema.json#/$defs/putRequest
+      responses:
+        "200":
+          description: Checkpoint stored and older deltas compacted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CheckpointPutResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/UnprocessableEntity" }
+    get:
+      tags: [Sync]
+      operationId: getTabCheckpointV2
+      summary: Fetch the latest encrypted v2 tab checkpoint
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: targetDeviceId
+          in: query
+          required: false
+          description: Target device ID in the authenticated workspace; defaults to the caller device.
+          schema:
+            $ref: ./schemas/v2-checkpoint.schema.json#/$defs/identifier
+      responses:
+        "200":
+          description: Latest encrypted v2 checkpoint for targetDeviceId
+          content:
+            application/json:
+              schema:
+                $ref: ./schemas/v2-checkpoint.schema.json
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v2/realtime/tickets:
     post:
       tags: [Sync]
@@ -394,6 +443,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RealtimeTicket" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /v2/realtime:
     get:
       tags: [Sync]
@@ -410,6 +460,7 @@ paths:
         "101":
           description: WebSocket connection; each text frame is a RealtimeChangeFrame
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 components:
   securitySchemes:
     BasicAuth:
@@ -464,7 +515,7 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [e2ee, delta-sync, encrypted-snapshot, tab-snapshots, encrypted-device-icons, editable-tab-profiles, tab-mutations-v2, realtime, realtime-deltas, workspace-tenancy]
+            enum: [e2ee, delta-sync, encrypted-snapshot, tab-snapshots, encrypted-device-icons, editable-tab-profiles, tab-mutations-v2, v2-checkpoints, realtime, realtime-deltas, workspace-tenancy]
         limits:
           type: object
           additionalProperties: false
@@ -535,6 +586,17 @@ components:
               - required: [revision]
         nextCursor: { $ref: "#/components/schemas/Cursor" }
         hasMore: { type: boolean }
+        compactedBeforeSequence: { $ref: ./schemas/encrypted-tab-delta-v2.schema.json#/$defs/revision }
+    CheckpointPutResponse:
+      type: object
+      additionalProperties: false
+      required: [workspaceId, targetDeviceId, revision, compactedBeforeSequence, cursor]
+      properties:
+        workspaceId: { $ref: ./schemas/v2-checkpoint.schema.json#/$defs/identifier }
+        targetDeviceId: { $ref: ./schemas/v2-checkpoint.schema.json#/$defs/identifier }
+        revision: { $ref: ./schemas/v2-checkpoint.schema.json#/$defs/revision }
+        compactedBeforeSequence: { $ref: ./schemas/v2-checkpoint.schema.json#/$defs/revision }
+        cursor: { $ref: "#/components/schemas/Cursor" }
     RealtimeTicket:
       type: object
       additionalProperties: false
@@ -636,6 +698,14 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     UnprocessableEntity:
       description: Structurally valid request violates protocol invariants
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TooManyRequests:
+      description: Rate limit exceeded; retry after Retry-After seconds
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

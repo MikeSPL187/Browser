@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/elliptic"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -185,6 +186,324 @@ func TestRealtimeHubScopesWorkspacesAndDisconnectsSlowOrRevokedDevices(t *testin
 	case <-secondCancelled:
 	case <-time.After(time.Second):
 		t.Fatal("revoked device was not disconnected")
+	}
+}
+
+func TestV2CheckpointEndpointsAndCompaction410Recovery(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	device := enrollV2Device(t, server.URL, true)
+
+	// Missing checkpoint returns 404.
+	missing := get(t, server.URL+"/v2/sync/checkpoint", device.Token)
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing checkpoint status = %d", missing.StatusCode)
+	}
+
+	// Push 3 deltas (revisions 1, 2, 3).
+	var cursorAfter1 string
+	for i := 1; i <= 3; i++ {
+		baseRev := "0"
+		if i > 1 {
+			baseRev = string(rune('0' + i - 1))
+		}
+		changeID := "change_cp_" + baseRev
+		change := v2Envelope(device.WorkspaceID, device.DeviceID, device.DeviceID, changeID, "mutation_cp_"+baseRev, baseRev)
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", device.Token, changeID, map[string]any{"changes": []any{change}})
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Fatalf("push %d status=%d body=%s", i, resp.StatusCode, body)
+		}
+		var pushed struct {
+			Cursor string `json:"cursor"`
+		}
+		decodeResponse(t, resp, &pushed)
+		if i == 1 {
+			cursorAfter1 = pushed.Cursor
+		}
+	}
+
+	// Upload checkpoint at revision 2.
+	putResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", device.Token, "", map[string]any{
+		"workspaceId":    device.WorkspaceID,
+		"targetDeviceId": device.DeviceID,
+		"revision":       "2",
+		"schemaVersion":  2,
+		"cryptoVersion":  1,
+		"keyVersion":     1,
+		"nonce":          testNonce,
+		"ciphertext":     testCiphertext,
+	})
+	if putResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(putResp.Body)
+		putResp.Body.Close()
+		t.Fatalf("put checkpoint status=%d body=%s", putResp.StatusCode, body)
+	}
+	var putBody struct {
+		Revision                string `json:"revision"`
+		CompactedBeforeSequence string `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, putResp, &putBody)
+	if putBody.Revision != "2" || putBody.CompactedBeforeSequence != "2" {
+		t.Fatalf("put checkpoint response = %+v", putBody)
+	}
+
+	// Pull with stale cursor returns 410 cursor_reset.
+	stalePull := get(t, server.URL+"/v2/sync/pull?after="+cursorAfter1, device.Token)
+	stalePull.Body.Close()
+	if stalePull.StatusCode != http.StatusGone {
+		t.Fatalf("stale pull status = %d, want 410", stalePull.StatusCode)
+	}
+
+	// Hydrate checkpoint + pull from after="".
+	cpResp := get(t, server.URL+"/v2/sync/checkpoint", device.Token)
+	if cpResp.StatusCode != http.StatusOK {
+		t.Fatalf("get checkpoint status = %d", cpResp.StatusCode)
+	}
+	var cp struct {
+		Revision   string `json:"revision"`
+		Ciphertext string `json:"ciphertext"`
+		UpdatedAt  string `json:"updatedAt"`
+	}
+	decodeResponse(t, cpResp, &cp)
+	if cp.Revision != "2" || cp.Ciphertext != testCiphertext || cp.UpdatedAt == "" {
+		t.Fatalf("unexpected checkpoint: %+v", cp)
+	}
+
+	recoverPull := get(t, server.URL+"/v2/sync/pull?after=", device.Token)
+	var recovered struct {
+		Changes                 []v2ChangeDTO `json:"changes"`
+		NextCursor              string        `json:"nextCursor"`
+		CompactedBeforeSequence string        `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, recoverPull, &recovered)
+	if recovered.CompactedBeforeSequence != "2" || len(recovered.Changes) != 1 || recovered.Changes[0].BaseRevision != "2" || recovered.Changes[0].Revision != "3" {
+		t.Fatalf("unexpected recovered pull: %+v", recovered)
+	}
+}
+
+func TestRealtimeEndpointsEnforceRateLimit(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	device := enrollV2Device(t, server.URL, true)
+
+	var limited *http.Response
+	for range 15 {
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/realtime/tickets", device.Token, "", map[string]any{})
+		if resp.StatusCode == http.StatusTooManyRequests {
+			limited = resp
+			break
+		}
+		resp.Body.Close()
+	}
+	if limited == nil {
+		t.Fatal("expected 429 rate_limited on rapid realtime ticket requests")
+	}
+	defer limited.Body.Close()
+	if limited.Header.Get("Retry-After") == "" {
+		t.Fatal("missing Retry-After header on 429")
+	}
+	var value problem
+	decodeResponse(t, limited, &value)
+	if value.Code != "rate_limited" {
+		t.Fatalf("problem code = %q, want rate_limited", value.Code)
+	}
+}
+
+func TestRealtimeWebsocketEndpointEnforcesRateLimit(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	device := enrollV2Device(t, server.URL, true)
+
+	for i := range 10 {
+		ticket := createTicket(t, server.URL, device.Token)
+		conn := dialTicket(t, server.URL, ticket)
+		_ = conn.CloseNow()
+		_ = i
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, resp, err := websocket.Dial(ctx, realtimeURL(server.URL, "rt2_flood_check"), nil)
+	if err == nil {
+		t.Fatal("expected 11th realtime websocket request to be rate-limited")
+	}
+	if resp == nil {
+		t.Fatalf("expected HTTP 429 response, got nil (err=%v)", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("realtime ws rate limit status = %d retry-after = %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	var value problem
+	decodeResponse(t, resp, &value)
+	if value.Code != "rate_limited" {
+		t.Fatalf("problem code = %q, want rate_limited", value.Code)
+	}
+}
+
+func TestV2CheckpointCompactionMultiDevicePullAndRecovery(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	deviceA := enrollV2Device(t, server.URL, true)
+	deviceB := enrollV2Device(t, server.URL, false)
+
+	var staleCursor string
+	for i := 1; i <= 3; i++ {
+		baseRev := fmt.Sprintf("%d", i-1)
+		changeID := fmt.Sprintf("change_md_a_%d", i)
+		change := v2Envelope(deviceA.WorkspaceID, deviceA.DeviceID, deviceA.DeviceID, changeID, fmt.Sprintf("mut_md_a_%d", i), baseRev)
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", deviceA.Token, changeID, map[string]any{"changes": []any{change}})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("push A %d status = %d", i, resp.StatusCode)
+		}
+		var pushed struct {
+			Cursor string `json:"cursor"`
+		}
+		decodeResponse(t, resp, &pushed)
+		if i == 1 {
+			staleCursor = pushed.Cursor
+		}
+	}
+	respB := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", deviceB.Token, "change_md_b_1", map[string]any{
+		"changes": []any{v2Envelope(deviceB.WorkspaceID, deviceB.DeviceID, deviceB.DeviceID, "change_md_b_1", "mut_md_b_1", "0")},
+	})
+	respB.Body.Close()
+	if respB.StatusCode != http.StatusOK {
+		t.Fatalf("push B status = %d", respB.StatusCode)
+	}
+
+	// Device A checkpoints at revision 2 -> compacts A's rev 1..2.
+	putResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", deviceA.Token, "", map[string]any{
+		"workspaceId":    deviceA.WorkspaceID,
+		"targetDeviceId": deviceA.DeviceID,
+		"revision":       "2",
+		"schemaVersion":  2,
+		"cryptoVersion":  1,
+		"keyVersion":     1,
+		"nonce":          testNonce,
+		"ciphertext":     testCiphertext,
+	})
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("put checkpoint status = %d", putResp.StatusCode)
+	}
+
+	// Device B pulling with stale cursor receives 410 cursor_reset.
+	stalePull := get(t, server.URL+"/v2/sync/pull?after="+staleCursor, deviceB.Token)
+	stalePull.Body.Close()
+	if stalePull.StatusCode != http.StatusGone {
+		t.Fatalf("device B stale pull status = %d, want 410", stalePull.StatusCode)
+	}
+
+	// Device B resets to after="" and receives compactedBeforeSequence=2 plus remaining deltas for A (rev 3) and B (rev 1).
+	recoveredPull := get(t, server.URL+"/v2/sync/pull?after=", deviceB.Token)
+	var pulled struct {
+		Changes                 []v2ChangeDTO `json:"changes"`
+		CompactedBeforeSequence string        `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, recoveredPull, &pulled)
+	if pulled.CompactedBeforeSequence != "2" || len(pulled.Changes) != 2 {
+		t.Fatalf("multi-device recovered pull = %+v", pulled)
+	}
+	if pulled.Changes[0].EntityID != deviceA.DeviceID || pulled.Changes[0].Revision != "3" ||
+		pulled.Changes[1].EntityID != deviceB.DeviceID || pulled.Changes[1].Revision != "1" {
+		t.Fatalf("unexpected remaining changes for multi-device pull: %+v", pulled.Changes)
+	}
+
+	// Device B can hydrate Device A's checkpoint explicitly by targetDeviceId.
+	cpResp := get(t, server.URL+"/v2/sync/checkpoint?targetDeviceId="+deviceA.DeviceID, deviceB.Token)
+	if cpResp.StatusCode != http.StatusOK {
+		t.Fatalf("get targetDeviceId checkpoint status = %d", cpResp.StatusCode)
+	}
+	var cp struct {
+		TargetDeviceID string `json:"targetDeviceId"`
+		Revision       string `json:"revision"`
+	}
+	decodeResponse(t, cpResp, &cp)
+	if cp.TargetDeviceID != deviceA.DeviceID || cp.Revision != "2" {
+		t.Fatalf("unexpected cross-device checkpoint: %+v", cp)
+	}
+}
+
+func TestV2MultiDeviceCompactionDoesNotDeadlockPaginatedPull(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	devA := enrollV2Device(t, server.URL, true)
+	devB := enrollV2Device(t, server.URL, false)
+
+	// Device A pushes 3 deltas (seq 1, 2, 3), never checkpoints.
+	for i := range 3 {
+		baseRev := fmt.Sprintf("%d", i)
+		chID := fmt.Sprintf("change_md_pg_a_%d", i)
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devA.Token, chID, map[string]any{
+			"changes": []any{v2Envelope(devA.WorkspaceID, devA.DeviceID, devA.DeviceID, chID, fmt.Sprintf("mut_md_pg_a_%d", i), baseRev)},
+		})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("push A %d status = %d", i, resp.StatusCode)
+		}
+	}
+
+	// Device B pushes 1 delta (seq 4) and checkpoints at rev 1 (deletes seq 4; seq 1..3 remain).
+	respB := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devB.Token, "change_md_pg_b_0", map[string]any{
+		"changes": []any{v2Envelope(devB.WorkspaceID, devB.DeviceID, devB.DeviceID, "change_md_pg_b_0", "mut_md_pg_b_0", "0")},
+	})
+	respB.Body.Close()
+	if respB.StatusCode != http.StatusOK {
+		t.Fatalf("push B status = %d", respB.StatusCode)
+	}
+	cpResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devB.Token, "", map[string]any{
+		"workspaceId": devB.WorkspaceID, "targetDeviceId": devB.DeviceID,
+		"revision": "1", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+		"nonce": testNonce, "ciphertext": testCiphertext,
+	})
+	var cpBody struct {
+		CompactedBeforeSequence string `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, cpResp, &cpBody)
+	if cpBody.CompactedBeforeSequence != "0" {
+		t.Fatalf("compactedBeforeSequence = %q, want 0 while seq 1..3 remain", cpBody.CompactedBeforeSequence)
+	}
+
+	// Paginated pull from after="" with limit=2 must complete without mid-stream 410.
+	page1 := get(t, server.URL+"/v2/sync/pull?after=&limit=2", devA.Token)
+	var p1 struct {
+		Changes                 []v2ChangeDTO `json:"changes"`
+		NextCursor              string        `json:"nextCursor"`
+		HasMore                 bool          `json:"hasMore"`
+		CompactedBeforeSequence string        `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, page1, &p1)
+	if len(p1.Changes) != 2 || !p1.HasMore || p1.CompactedBeforeSequence != "0" {
+		t.Fatalf("unexpected page1: %+v", p1)
+	}
+
+	page2 := get(t, server.URL+"/v2/sync/pull?after="+p1.NextCursor+"&limit=2", devA.Token)
+	if page2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(page2.Body)
+		page2.Body.Close()
+		t.Fatalf("page2 status = %d body=%s, want 200", page2.StatusCode, body)
+	}
+	var p2 struct {
+		Changes    []v2ChangeDTO `json:"changes"`
+		NextCursor string        `json:"nextCursor"`
+		HasMore    bool          `json:"hasMore"`
+	}
+	decodeResponse(t, page2, &p2)
+	if len(p2.Changes) != 1 || p2.Changes[0].Revision != "3" || p2.HasMore {
+		t.Fatalf("unexpected page2: %+v", p2)
+	}
+
+	// Now Device A checkpoints rev 2 (deletes seq 1..2; seq 3 remains) -> compactedBeforeSequence advances to 2.
+	cpRespA := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devA.Token, "", map[string]any{
+		"workspaceId": devA.WorkspaceID, "targetDeviceId": devA.DeviceID,
+		"revision": "2", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+		"nonce": testNonce, "ciphertext": testCiphertext,
+	})
+	var cpABody struct {
+		CompactedBeforeSequence string `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, cpRespA, &cpABody)
+	if cpABody.CompactedBeforeSequence != "2" {
+		t.Fatalf("after A checkpoint rev 2, compactedBeforeSequence = %q, want 2", cpABody.CompactedBeforeSequence)
 	}
 }
 

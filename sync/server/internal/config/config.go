@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -30,7 +32,8 @@ type Config struct {
 	MaxBodyBytes   int64
 	MaxBatch       int
 	ClientIPHeader string
-	TrustedProxies []net.IP
+	TrustedProxies []netip.Prefix
+	TokenPeppers   [][]byte
 }
 
 func Load() (Config, error) {
@@ -92,11 +95,40 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 			if trimmed == "" {
 				continue
 			}
-			parsed := net.ParseIP(trimmed)
-			if parsed == nil {
-				return Config{}, fmt.Errorf("CANDY_SYNC_TRUSTED_PROXIES contains invalid IP %q", trimmed)
+			prefix, err := parseTrustedProxy(trimmed)
+			if err != nil {
+				return Config{}, fmt.Errorf("CANDY_SYNC_TRUSTED_PROXIES contains invalid IP or CIDR %q: %w", trimmed, err)
 			}
-			cfg.TrustedProxies = append(cfg.TrustedProxies, parsed)
+			cfg.TrustedProxies = append(cfg.TrustedProxies, prefix)
+		}
+	}
+	if cfg.ClientIPHeader != "" && len(cfg.TrustedProxies) == 0 {
+		return Config{}, errors.New("CANDY_SYNC_CLIENT_IP_HEADER requires non-empty CANDY_SYNC_TRUSTED_PROXIES")
+	}
+
+	singlePepper, hasSinglePepper := lookup("CANDY_SYNC_TOKEN_PEPPER")
+	multiPeppers, hasMultiPeppers := lookup("CANDY_SYNC_TOKEN_PEPPERS")
+	if hasSinglePepper && strings.TrimSpace(singlePepper) != "" && hasMultiPeppers && strings.TrimSpace(multiPeppers) != "" {
+		return Config{}, errors.New("CANDY_SYNC_TOKEN_PEPPER and CANDY_SYNC_TOKEN_PEPPERS must not both be set")
+	}
+	if hasSinglePepper && strings.TrimSpace(singlePepper) != "" {
+		pepper, err := parseTokenPepper(strings.TrimSpace(singlePepper))
+		if err != nil {
+			return Config{}, fmt.Errorf("CANDY_SYNC_TOKEN_PEPPER: %w", err)
+		}
+		cfg.TokenPeppers = append(cfg.TokenPeppers, pepper)
+	}
+	if hasMultiPeppers && strings.TrimSpace(multiPeppers) != "" {
+		for _, item := range strings.Split(multiPeppers, ",") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				return Config{}, errors.New("CANDY_SYNC_TOKEN_PEPPERS must not contain empty entries")
+			}
+			pepper, err := parseTokenPepper(trimmed)
+			if err != nil {
+				return Config{}, fmt.Errorf("CANDY_SYNC_TOKEN_PEPPERS: %w", err)
+			}
+			cfg.TokenPeppers = append(cfg.TokenPeppers, pepper)
 		}
 	}
 
@@ -156,4 +188,42 @@ func valueOrDefault(lookup func(string) (string, bool), name, fallback string) s
 
 func isLocalHost(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func parseTrustedProxy(raw string) (netip.Prefix, error) {
+	if strings.Contains(raw, "/") {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || !prefix.IsValid() {
+			return netip.Prefix{}, errors.New("invalid CIDR prefix")
+		}
+		addr := prefix.Addr().Unmap()
+		if addr != prefix.Addr() {
+			// Normalize IPv4-mapped IPv6 prefix lengths into pure IPv4 prefixes when valid.
+			bits := prefix.Bits() - 96
+			if bits < 0 || bits > 32 {
+				return netip.Prefix{}, errors.New("invalid IPv4-mapped CIDR prefix")
+			}
+			return netip.PrefixFrom(addr, bits).Masked(), nil
+		}
+		return prefix.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || !addr.IsValid() {
+		return netip.Prefix{}, errors.New("invalid IP address")
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+func parseTokenPepper(raw string) ([]byte, error) {
+	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) >= 32 {
+		return decoded, nil
+	}
+	if decoded, err := base64.RawURLEncoding.DecodeString(raw); err == nil && len(decoded) >= 32 {
+		return decoded, nil
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil && len(decoded) >= 32 {
+		return decoded, nil
+	}
+	return nil, errors.New("must be hex, base64url, or base64 encoding at least 32 bytes")
 }

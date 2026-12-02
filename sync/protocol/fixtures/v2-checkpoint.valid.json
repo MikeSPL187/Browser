@@ -1,0 +1,11 @@
+{
+  "workspaceId": "workspace_alpha",
+  "targetDeviceId": "device_target",
+  "revision": "42",
+  "schemaVersion": 2,
+  "cryptoVersion": 1,
+  "keyVersion": 1,
+  "nonce": "AAAAAAAAAAAAAAAA",
+  "ciphertext": "AAAAAAAAAAAAAAAAAAAAAA",
+  "updatedAt": "2026-12-02T07:00:00Z"
+}
