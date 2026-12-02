@@ -84,13 +84,19 @@ object LocalTransferProtocol {
     ): String {
         val nonce = crypto.randomBytes(GCM_NONCE_BYTES)
         val plaintext = LocalTransferPayloadCodec.encode(payload).encodeToByteArray()
-        require(plaintext.size <= LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES) { "Payload too large" }
-        val ciphertext = crypto.aesGcmSeal(encryptionKey(pairing, crypto), nonce, plaintext, aad(pairing, requestNonce))
-        return buildJsonObject {
-            put("v", VERSION)
-            put("iv", SyncBase64.encode(nonce))
-            put("ct", SyncBase64.encode(ciphertext))
-        }.toString()
+        val encKey = encryptionKey(pairing, crypto)
+        return try {
+            require(plaintext.size <= LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES) { "Payload too large" }
+            val ciphertext = crypto.aesGcmSeal(encKey, nonce, plaintext, aad(pairing, requestNonce))
+            buildJsonObject {
+                put("v", VERSION)
+                put("iv", SyncBase64.encode(nonce))
+                put("ct", SyncBase64.encode(ciphertext))
+            }.toString()
+        } finally {
+            plaintext.fill(0)
+            encKey.fill(0)
+        }
     }
 
     /** The payload in the answer [body] to the request with [requestNonce]; null when it does not open. */
@@ -106,10 +112,18 @@ object LocalTransferProtocol {
         require(root.strictInt("v") == VERSION)
         val nonce = SyncBase64.decode(root.strictString("iv"), expectedBytes = GCM_NONCE_BYTES)
         val ciphertext = SyncBase64.decode(root.strictString("ct", maximum = MAX_CIPHERTEXT_CHARS), maxBytes = MAX_CIPHERTEXT_BYTES)
-        val plaintext = crypto.aesGcmOpen(encryptionKey(pairing, crypto), nonce, ciphertext, aad(pairing, requestNonce))
-            ?: return@runCatching null
-        require(plaintext.size <= LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES)
-        LocalTransferPayloadCodec.decode(plaintext.decodeToString(throwOnInvalidSequence = true))
+        val encKey = encryptionKey(pairing, crypto)
+        val plaintext = try {
+            crypto.aesGcmOpen(encKey, nonce, ciphertext, aad(pairing, requestNonce))
+        } finally {
+            encKey.fill(0)
+        } ?: return@runCatching null
+        try {
+            require(plaintext.size <= LocalTransferPayloadCodec.MAX_PAYLOAD_BYTES)
+            LocalTransferPayloadCodec.decode(plaintext.decodeToString(throwOnInvalidSequence = true))
+        } finally {
+            plaintext.fill(0)
+        }
     }.getOrNull()
 
     /** Compares secrets in time that does not depend on where they differ. */
@@ -120,11 +134,14 @@ object LocalTransferProtocol {
         return difference == 0
     }
 
-    private fun proof(pairing: LocalTransferPairing, nonce: ByteArray, crypto: LocalTransferCrypto): ByteArray =
-        crypto.hmacSha256(
-            crypto.hmacSha256(pairing.key, AUTH_LABEL),
-            REQUEST_LABEL + pairing.sessionId + nonce,
-        )
+    private fun proof(pairing: LocalTransferPairing, nonce: ByteArray, crypto: LocalTransferCrypto): ByteArray {
+        val authKey = crypto.hmacSha256(pairing.key, AUTH_LABEL)
+        return try {
+            crypto.hmacSha256(authKey, REQUEST_LABEL + pairing.sessionId + nonce)
+        } finally {
+            authKey.fill(0)
+        }
+    }
 
     private fun encryptionKey(pairing: LocalTransferPairing, crypto: LocalTransferCrypto): ByteArray =
         crypto.hmacSha256(pairing.key, ENCRYPTION_LABEL)

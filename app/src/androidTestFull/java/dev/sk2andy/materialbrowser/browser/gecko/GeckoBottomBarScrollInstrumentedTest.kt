@@ -34,8 +34,6 @@ import dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.GestureOnboardingStore
 import dev.sk2andy.materialbrowser.data.ReleaseNotesStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncCacheStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncVaultStore
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommand
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommandType
 import java.io.Closeable
@@ -409,12 +407,6 @@ class GeckoBottomBarScrollInstrumentedTest {
             .edit()
             .clear()
             .commit()
-        context.getSharedPreferences("candy_sync_settings", Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .commit()
-        AndroidSyncVaultStore(context).clear()
-        AndroidSyncCacheStore(context).clear()
     }
 
     private class FakeEngineSession(

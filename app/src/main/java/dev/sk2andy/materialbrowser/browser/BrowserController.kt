@@ -242,10 +242,6 @@ import dev.sk2andy.materialbrowser.data.ToppingCatalogRepository
 import dev.sk2andy.materialbrowser.data.InactiveTabArchiveRules
 import dev.sk2andy.materialbrowser.data.UserScriptRepository
 import dev.sk2andy.materialbrowser.data.UserScriptValueStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncCacheStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncSettingsStore
-import dev.sk2andy.materialbrowser.data.sync.AndroidSyncVaultStore
-import dev.sk2andy.materialbrowser.data.sync.CandySyncRepository
 import dev.sk2andy.materialbrowser.reader.ListenSession
 import dev.sk2andy.materialbrowser.reader.ReaderDocument
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
@@ -262,13 +258,6 @@ import dev.sk2andy.materialbrowser.recall.RecallAccess
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.recall.RecallPageCapture
 import dev.sk2andy.materialbrowser.recall.RecallRules
-import dev.sk2andy.materialbrowser.sync.SyncConnectionSettings
-import dev.sk2andy.materialbrowser.sync.SyncDeviceIconCatalog
-import dev.sk2andy.materialbrowser.sync.SyncEnrollmentOutcome
-import dev.sk2andy.materialbrowser.sync.SyncPendingMutation
-import dev.sk2andy.materialbrowser.sync.SyncProfile
-import dev.sk2andy.materialbrowser.sync.SyncRepositoryState
-import dev.sk2andy.materialbrowser.sync.SyncTab
 import java.io.InputStream
 import java.util.ArrayDeque
 import java.util.UUID
@@ -350,8 +339,8 @@ class BrowserController(
         activeProfileId = { activeProfileId },
         automaticSorting = { automaticTabSortingEnabled },
         isEphemeral = { tabId -> isSessionEphemeralTab(tabId) },
-        onPinnedChanged = { tabId, pinned -> syncOutbox.enqueuePinned(tabId, pinned) },
-        onOrderChanged = { profileId -> syncOutbox.enqueueOrder(profileId) },
+        onPinnedChanged = { _, _ -> },
+        onOrderChanged = { _ -> },
         persist = { persist() },
     )
     val profiles = mutableStateListOf<BrowserProfile>()
@@ -889,18 +878,6 @@ class BrowserController(
         get() = if (isVideoAutoplayBlocked) browserEngineSessions.size else 0
 
     @VisibleForTesting
-    internal var syncMutationObserverForTesting: ((SyncPendingMutation) -> Unit)?
-        get() = syncOutbox.mutationObserverForTesting
-        set(value) {
-            syncOutbox.mutationObserverForTesting = value
-        }
-
-    @VisibleForTesting
-    internal fun applySyncRepositoryStateForTesting(state: SyncRepositoryState) {
-        applySyncRepositoryState(state)
-    }
-
-    @VisibleForTesting
     internal fun dispatchGeckoEngineEventForTesting(event: BrowserEngineEvent) {
         onGeckoEngineEvent(event)
     }
@@ -1161,66 +1138,6 @@ class BrowserController(
         host = ::isFindInPageSessionCurrent,
         postDelayed = { runnable, delayMillis -> mainHandler.postDelayed(runnable, delayMillis) },
         removeCallbacks = mainHandler::removeCallbacks,
-    )
-    val syncIconCatalog: SyncDeviceIconCatalog by lazy(LazyThreadSafetyMode.NONE) {
-        SyncDeviceIconCatalog.decode(
-            activity.assets.open("candy_sync_device_icons_v1.json")
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() },
-        )
-    }
-    private val syncRepositoryDelegate = lazy(LazyThreadSafetyMode.NONE) {
-        CandySyncRepository(
-            settingsStore = AndroidSyncSettingsStore(activity),
-            vaultStore = AndroidSyncVaultStore(activity),
-            cacheStore = AndroidSyncCacheStore(activity),
-            iconCatalog = syncIconCatalog, deferInitialLoad = true,
-        )
-    }
-    private val syncRepository: CandySyncRepository get() = syncRepositoryDelegate.value
-    var syncState by mutableStateOf(
-        SyncRepositoryState(
-            settings = null,
-            status = dev.sk2andy.materialbrowser.sync.SyncStatus.Unconfigured,
-            profiles = emptyList(),
-            pendingCount = 0,
-            lastCursor = null,
-            lastSuccessAt = null,
-        ),
-    )
-        private set
-    private val syncOutbox = SyncTabOutbox(
-        send = { mutation ->
-            if (syncRepositoryDelegate.isInitialized()) {
-                syncRepository.mutate(mutation)
-            } else {
-                java.util.concurrent.CompletableFuture.completedFuture(
-                    dev.sk2andy.materialbrowser.sync.SyncWriteOutcome.Failed(retryable = false),
-                )
-            }
-        },
-        mainThread = object : SyncTabOutbox.Scheduler {
-            override fun post(task: Runnable) {
-                mainHandler.post(task)
-            }
-
-            override fun postDelayed(task: Runnable, delayMillis: Long) {
-                mainHandler.postDelayed(task, delayMillis)
-            }
-
-            override fun cancel(task: Runnable) = mainHandler.removeCallbacks(task)
-        },
-        host = object : SyncTabOutbox.Host {
-            override val tabs: List<BrowserTab> get() = this@BrowserController.tabs
-            override val selectedTabId: String get() = this@BrowserController.selectedTabId
-            override val syncState: SyncRepositoryState get() = this@BrowserController.syncState
-            override val isDestroyed: Boolean get() = destroyed
-            override fun isSessionEphemeralTab(tabId: String) = this@BrowserController.isSessionEphemeralTab(tabId)
-            override fun syncTargetDeviceId(profileId: String) = this@BrowserController.syncTargetDeviceId(profileId)
-            override fun loadRemoteNavigation(tabId: String, url: String) {
-                browserEngineSessions[tabId]?.let { session -> loadGeckoWithPrivacy(tabId, session, url) }
-            }
-        },
     )
     private val fileChooserValidationExecutor = Executors.newSingleThreadExecutor()
     private val externalAppLookupExecutor = Executors.newSingleThreadExecutor { task ->
@@ -1620,26 +1537,10 @@ class BrowserController(
     private fun profileForId(profileId: String): BrowserProfile? =
         profiles.firstOrNull { it.id == profileId }
 
-    private fun isSyncedProfile(profileId: String): Boolean =
-        profiles.any { it.id == profileId && it.isSynced }
-
-    private fun syncTargetDeviceId(profileId: String): String? {
-        profiles.firstOrNull { it.id == profileId }?.syncedDeviceId?.let { return it }
-        val state = syncState
-        val currentDeviceId = state.currentDeviceId ?: return null
-        val configuredProfileId = state.settings?.localProfileId
-            ?.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: activeProfileId.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: localProfiles.firstOrNull()?.id
-        return currentDeviceId.takeIf { configuredProfileId == profileId }
-    }
-
-    private fun isSyncTargetProfile(profileId: String): Boolean =
-        syncTargetDeviceId(profileId) != null
+    private fun isSyncedProfile(profileId: String): Boolean = false
 
     /** A local workspace this device syncs as; it can't be deleted while it is bound. */
-    fun isBoundSyncProfile(profileId: String): Boolean =
-        !isSyncedProfile(profileId) && syncTargetDeviceId(profileId) != null
+    fun isBoundSyncProfile(profileId: String): Boolean = false
 
     val canToggleSelectedDomainMute: Boolean
         get() = supportsPageContentActions && canToggleDomainMute(selectedTabId)
@@ -4509,7 +4410,6 @@ class BrowserController(
                 httpStatusCode = null,
             )
         }
-        syncOutbox.markLocalNavigationPending(tabId, target)
         if (target == BLANK_URL) {
             closeBrowserEngineSession(tabId)
         } else if (existingSession == null) {
@@ -4537,7 +4437,6 @@ class BrowserController(
         if (tab?.url == page) return
         // A typed address took the tab before the engine was asked; the engine never left [page].
         pageUrls[tabId] = page
-        syncOutbox.pendingLocalNavigationUrls.remove(tabId)
         updateProtectionRequestContext(tabId, page)
         updateTab(tabId) { it.copy(url = page, isLoading = false, progress = 100, error = null, failureKind = null, httpStatusCode = null) }
         persist()
@@ -4830,10 +4729,8 @@ class BrowserController(
             }
         }
         tabs += tab
-        syncOutbox.markTabPending(tab)
         updateSelectedTabId(tab.id)
         rememberSelectedTab(activeProfileId, tab.id)
-        syncOutbox.enqueueTab(tab.id)
         persist()
         return tab.id
     }
@@ -4881,10 +4778,6 @@ class BrowserController(
             profileId = openerTab?.profileId ?: activeProfileId,
         )
         tabs += tab
-        if (!transientPopup) {
-            syncOutbox.markTabPending(tab)
-            syncOutbox.enqueueTab(tab.id)
-        }
         if (transientPopup) transientPopupTabIds += tab.id
         persist()
         if (!transientPopup) {
@@ -4906,10 +4799,6 @@ class BrowserController(
         }
         if (opened.isEmpty()) return emptyList()
         tabs += opened
-        opened.forEach { tab ->
-            syncOutbox.markTabPending(tab)
-            syncOutbox.enqueueTab(tab.id)
-        }
         persist()
         tabStackController.create(opened.map(BrowserTab::id), deviceName.trim(), TabStackColor.Grape)
         return opened.map(BrowserTab::id)
@@ -4938,8 +4827,6 @@ class BrowserController(
             federatedLoginCompatibilityTabIds.remove(tab.id)
         }
         updateTab(tab.id) { current -> current.startingLoad(url = offer.targetUrl) }
-        tabs.firstOrNull { it.id == tab.id }?.let(syncOutbox::markTabPending)
-        syncOutbox.scheduleNavigation(tab.id)
         loadGeckoWithPrivacy(tab.id, view, offer.targetUrl)
         selectTab(tab.id)
     }
@@ -5556,7 +5443,6 @@ class BrowserController(
             profiles.none { it.id == profileId }
         ) return false
         val targetIsSynced = isSyncedProfile(profileId)
-        val targetSyncs = isSyncTargetProfile(profileId)
         if (sourceTab.isIncognito && targetIsSynced) return false
         if (sourceTab.profileId == activeProfileId && activeTabs.size == 1 && tabs.size >= MAX_TABS) {
             Toast.makeText(
@@ -5567,16 +5453,11 @@ class BrowserController(
             return false
         }
         val sourceIndex = activeTabs.indexOfFirst { it.id == tabId }
-        if (isSyncTargetProfile(sourceTab.profileId)) syncOutbox.enqueueClose(sourceTab)
         val movedTab = sourceTab.copy(
             profileId = profileId,
             isIncognito = sourceTab.isIncognito && !targetIsSynced,
             blockedCount = 0,
-            syncCandyId = if (targetSyncs && !sourceTab.isIncognito) {
-                sourceTab.syncCandyId ?: UUID.randomUUID().toString()
-            } else {
-                null
-            },
+            syncCandyId = null,
         )
         if (tabId == selectedTabId) clearPermissionActivity(tabId)
         clearPrivacyDataForTab(tabId)
@@ -5592,10 +5473,6 @@ class BrowserController(
             profileId,
             TabPinningRules.orderedTabs(tabs.filter { it.profileId == profileId }),
         )
-        if (targetSyncs && !movedTab.isIncognito) {
-            syncOutbox.markTabPending(movedTab)
-            syncOutbox.enqueueTab(movedTab.id)
-        }
         if (tabId == selectedTabId) {
             updateSelectedTabId(
                 activeTabs.getOrNull(sourceIndex.coerceAtMost(activeTabs.lastIndex))?.id
@@ -6198,7 +6075,6 @@ class BrowserController(
         }
         recovery.restored = true
         navigationSourceTabs.remove(event.tabId)
-        syncOutbox.forgetNavigation(event.tabId)
         pageUrls[event.tabId] = recovery.sourceTab.url
         updateTab(event.tabId) { tab ->
             tab.copy(
@@ -6920,12 +6796,7 @@ class BrowserController(
                 error = null,
                 failureKind = null,
                 httpStatusCode = null,
-                syncCandyId = when {
-                    enabled -> null
-                    isBoundSyncProfile(it.profileId) ->
-                        it.syncCandyId ?: UUID.randomUUID().toString()
-                    else -> it.syncCandyId
-                },
+                syncCandyId = if (enabled) null else it.syncCandyId,
             )
         }
         if (wasLastIncognitoTab) clearIncognitoProfile()
@@ -6954,7 +6825,6 @@ class BrowserController(
         val originalStack = tabStacks.firstOrNull { tabId in it.tabIds }
         val wasSelected = selectedTabId == tabId
         val originalTabIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
-        syncOutbox.enqueueClose(closingTab)
         val closesLastIncognitoTab =
             closingTab.isIncognito && tabs.count(BrowserTab::isIncognito) == 1
         if (closesLastIncognitoTab) prepareIncognitoProfileForRemoval()
@@ -6973,7 +6843,6 @@ class BrowserController(
             )
             touchTab(selectedTabId, nowMillis)
             rememberSelectedTab(activeProfileId, selectedTabId)
-            syncOutbox.markTabPending(selectedTab)
         }
         // Also when a fresh private tab replaced the last one: the closed session's data must go.
         if (closesLastIncognitoTab) clearIncognitoProfile()
@@ -7030,9 +6899,6 @@ class BrowserController(
         closedTabUndo.clear()
         updateSelectedTabId(result.selectedTabId)
         rememberSelectedTab(activeProfileId, selectedTabId)
-        syncOutbox.markTabPending(token.tab)
-        syncOutbox.enqueueTab(token.tab.id, forceOpen = true)
-        syncOutbox.enqueueOrder(token.tab.profileId)
         persist()
         return true
     }
@@ -7223,7 +7089,6 @@ class BrowserController(
             )
         ) return null
 
-        syncOutbox.enqueueClose(tab)
         removeTabRuntimeForSnooze(tab)
         tabs.clear()
         tabs += updatedTabs
@@ -7292,8 +7157,6 @@ class BrowserController(
         updateSelectedTabId(result.selectedTabId)
         if (selectedTabId == result.restoredTab.id) activeProfileId = result.restoredTab.profileId
         rememberSelectedTab(activeProfileId, selectedTabId)
-        syncOutbox.markTabPending(result.restoredTab)
-        syncOutbox.enqueueTab(result.restoredTab.id)
         persist()
         snoozeScheduler.schedule(result.snoozedTabs, nowMillis)
         return true
@@ -7349,8 +7212,6 @@ class BrowserController(
         snoozedTabs.clear()
         snoozedTabs += remaining
         startupCoordinator.markSnoozedTabsMutated()
-        syncOutbox.markTabPending(restoredTab)
-        syncOutbox.enqueueTab(restoredTab.id)
         persist()
         snoozeScheduler.schedule(remaining, nowMillis)
         return true
@@ -7538,7 +7399,7 @@ class BrowserController(
         val closeIds = confirmedTabIds.filter(currentlyClosable::contains)
         if (closeIds.isEmpty()) return 0
         val removedIncognitoTab = tabs.any { it.id in closeIds && it.isIncognito }
-        tabs.filter { it.id in closeIds }.forEach(syncOutbox::enqueueClose); closeIds.forEach(::removeTabResources)
+        closeIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in closeIds }
         if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) clearIncognitoProfile()
         persist()
@@ -7970,31 +7831,6 @@ class BrowserController(
                 }
             }
         }
-    }
-
-    fun configureSync(settings: SyncConnectionSettings): Boolean =
-        settings.localProfileId
-            ?.takeIf { profileId -> localProfiles.any { it.id == profileId } }
-            ?.let { syncRepository.configure(settings) }
-            ?: false
-
-    fun enrollSync(
-        serverPassword: CharArray,
-        passphrase: CharArray,
-        onComplete: (SyncEnrollmentOutcome) -> Unit,
-    ) {
-        syncRepository.enroll(serverPassword, passphrase).whenComplete { outcome, _ ->
-            mainHandler.post {
-                if (!destroyed) {
-                    onComplete(outcome ?: SyncEnrollmentOutcome.Failed)
-                    if (outcome == SyncEnrollmentOutcome.Enrolled) syncRepository.refresh()
-                }
-            }
-        }
-    }
-
-    fun refreshSync() {
-        syncRepository.refresh()
     }
 
     fun onAppearanceConfigurationChanged() {
@@ -8794,8 +8630,6 @@ class BrowserController(
         memoryPressure.close()
         SnoozeRuntimeRegistry.unregister(snoozeRestoreCallback)
         PrivateTabsRuntimeRegistry.unregister(closeAllPrivateTabsCallback)
-        syncOutbox.close()
-        if (syncRepositoryDelegate.isInitialized()) syncRepository.close()
         closeFindInPage()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
         clearGeckoMediaPresentation()
@@ -10510,10 +10344,6 @@ class BrowserController(
 
     private fun onGeckoEngineEvent(event: BrowserEngineEvent) {
         if (destroyed || browserEngineSessions[event.tabId] == null) return
-        if (syncOutbox.ignoreSupersededRemoteNavigationEvent(event)) {
-            engineViewRevision++
-            return
-        }
         val recoveredNavigation = externalAppNavigationRecoveries[event.tabId]
             ?.takeIf { recovery -> recovery.restored }
         if (
@@ -10646,7 +10476,6 @@ class BrowserController(
                         httpStatusCode = null,
                     )
                 }
-                syncOutbox.markLocalNavigationPending(event.tabId, event.address)
             }
             BrowserEngineEventType.NavigationCommitted -> {
                 navigationSourceTabs.remove(event.tabId)
@@ -10680,10 +10509,6 @@ class BrowserController(
                         .ifBlank { currentTab?.title.orEmpty() }
                     if (recordHistory(event.tabId, committedUrl, committedTitle)) captureRecall(event.tabId)
                 }
-                syncOutbox.scheduleNavigation(
-                    tabId = event.tabId,
-                    remoteNavigationFinished = true,
-                )
                 persist()
                 committedUrl?.let { url ->
                     addressBar.scheduleAutoDockProbe(event.tabId, url)
@@ -10697,7 +10522,6 @@ class BrowserController(
                 }
                 navigationSourceTabs.remove(event.tabId)
                 externalNavigationGrants.remove(event.tabId)
-                syncOutbox.forgetNavigation(event.tabId)
                 connectivityMonitor.refresh()
                 updateTab(event.tabId) { tab ->
                     tab.copy(
@@ -10745,15 +10569,10 @@ class BrowserController(
                 if (effectiveChangedUrl != null && changedTitle != null) {
                     retitleHistoryVisit(event.tabId, effectiveChangedUrl, changedTitle)
                 }
-                if (currentTab?.isLoading == true && event.isLoading == false) {
-                    syncOutbox.clearRemoteNavigationTracking(event.tabId)
-                }
                 if (currentTab?.isLoading == false) {
                     if (event.isLoading != true &&
                         normalizedChangedUrl != null && normalizedChangedUrl != previousUrl) {
                         refreshGeckoSafeAreaForSameDocumentNavigation(event.tabId)
-                        syncOutbox.markLocalNavigationPending(event.tabId, normalizedChangedUrl)
-                        syncOutbox.scheduleNavigation(event.tabId)
                         addressBar.scheduleAutoDockProbe(event.tabId, normalizedChangedUrl)
                         if (BrowsingLibraryRules.recordsSameDocumentVisit(previousUrl, normalizedChangedUrl)) {
                             recordHistory(event.tabId, normalizedChangedUrl, event.title ?: currentTab.title)
@@ -10768,7 +10587,6 @@ class BrowserController(
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
                 cancelPendingGeckoPreviewCapture(event.tabId)
-                syncOutbox.forgetNavigation(event.tabId)
                 if (geckoMediaPresentation?.tabId == event.tabId) {
                     clearGeckoMediaPresentation()
                 }
@@ -10794,7 +10612,6 @@ class BrowserController(
                 externalAppNavigationRecoveries.remove(event.tabId)
                 removePendingInitialBrowserEngineNavigation(event.tabId)
                 browserEngineSessions[event.tabId]?.let(::cancelPendingInlineMediaPlayerOpen)
-                syncOutbox.forgetNavigation(event.tabId)
                 if (geckoMediaPresentation?.tabId == event.tabId) {
                     clearGeckoMediaPresentation()
                 }
@@ -11845,199 +11662,8 @@ class BrowserController(
         }
     }
 
-    private fun syncProtectedRuntimeTabIds(): Set<String> = buildSet {
-        addAll(activeFederatedLoginFlowTabIds())
-        addAll(transientPopupTabIds)
-        addAll(syncOutbox.pendingLocalNavigationUrls.keys)
-        pendingPopupNavigations.forEach { (popupTabId, pending) ->
-            add(popupTabId)
-            add(pending.openerTabId)
-        }
-    }
-
     private fun savePersistentFilterRules() {
         candyRuleRepository.save(filterBook.persistentRules())
-    }
-
-    private fun applySyncRepositoryState(state: SyncRepositoryState) {
-        syncState = state
-        val currentDeviceId = state.currentDeviceId
-        val settings = state.settings
-        val boundProfileId = settings?.localProfileId
-            ?.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: activeProfileId.takeIf { candidate -> localProfiles.any { it.id == candidate } }
-            ?: localProfiles.firstOrNull()?.id
-        if (
-            currentDeviceId != null &&
-            settings != null &&
-            settings.localProfileId == null &&
-            boundProfileId != null
-        ) {
-            syncRepository.configure(settings.copy(localProfileId = boundProfileId))
-        }
-        profiles.indices.forEach { index ->
-            val profile = profiles[index]
-            if (!profile.isSynced) {
-                val linkedDeviceId = currentDeviceId.takeIf { profile.id == boundProfileId }
-                if (profile.linkedSyncDeviceId != linkedDeviceId) {
-                    profiles[index] = profile.copy(linkedSyncDeviceId = linkedDeviceId)
-                }
-            }
-        }
-        val remoteById = state.profiles
-            .filterNot { it.deviceId == currentDeviceId }
-            .associateBy(SyncProfile::deviceId)
-        syncOutbox.pendingLocalNavigationUrls.entries.removeAll { (tabId, expectedUrl) ->
-            val tab = tabs.firstOrNull { candidate -> candidate.id == tabId }
-                ?: return@removeAll true
-            val candyId = tab.syncCandyId ?: return@removeAll true
-            val targetDeviceId = profileForId(tab.profileId)?.syncedDeviceId
-                ?: currentDeviceId.takeIf { tab.profileId == boundProfileId }
-                ?: return@removeAll true
-            state.profiles.firstOrNull { profile -> profile.deviceId == targetDeviceId }
-                ?.tabs
-                ?.firstOrNull { remoteTab -> remoteTab.candyId == candyId }
-                ?.url
-                ?.let(BrowserUriPolicy::normalizeHttpUrl) == expectedUrl
-        }
-        syncOutbox.locallyPendingCandyIds.removeAll { candyId ->
-            candyId !in syncOutbox.pendingReopenMutationIds &&
-                state.profiles.any { profile -> profile.tabs.any { it.candyId == candyId } }
-        }
-
-        val removedProfiles = profiles.filter { profile ->
-            profile.isSynced && profile.syncedDeviceId !in remoteById
-        }
-        if (removedProfiles.any { it.id == activeProfileId }) {
-            selectProfileNow(localProfiles.first().id)
-        }
-        val removedProfileIds = removedProfiles.mapTo(hashSetOf(), BrowserProfile::id)
-        tabs.filter { it.profileId in removedProfileIds }
-            .map(BrowserTab::id)
-            .forEach(::removeTabResources)
-        tabs.removeAll { it.profileId in removedProfileIds }
-        profiles.removeAll { it.id in removedProfileIds }
-
-        val ownProfile = state.profiles.firstOrNull { it.deviceId == currentDeviceId }
-        if (ownProfile != null && boundProfileId != null) {
-            publishUntrackedLinkedTabs(boundProfileId, ownProfile)
-            val linkedCapacity = (
-                MAX_TABS - tabs.count { it.profileId != boundProfileId }
-                ).coerceAtLeast(0)
-            val reconciliation = SyncedProfileRuntimeRules.reconcileLinkedProfile(
-                profile = ownProfile,
-                localProfileId = boundProfileId,
-                existingTabs = tabs,
-                nowMillis = System.currentTimeMillis(),
-                maxTabs = linkedCapacity,
-                locallyPendingCandyIds = syncOutbox.locallyPendingCandyIds,
-                protectedRuntimeTabIds = syncProtectedRuntimeTabIds(),
-            )
-            reconciliation.removedRuntimeTabIds.forEach(::removeTabResources)
-            tabOrder.replaceProfileTabs(boundProfileId, reconciliation.tabs)
-            reconciliation.hydrations.forEach(syncOutbox::prepareHydration)
-            reconciliation.navigations.forEach(syncOutbox::applyNavigation)
-        }
-
-        var remainingCapacity = (MAX_TABS - tabs.count { !isSyncedProfile(it.profileId) })
-            .coerceAtLeast(0)
-        state.profiles.filterNot { it.deviceId == currentDeviceId }.forEach { remote ->
-            val profileId = SyncedProfileRuntimeRules.profileId(remote.deviceId)
-            val existingProfile = profiles.firstOrNull { it.id == profileId }
-            val reconciliation = SyncedProfileRuntimeRules.reconcile(
-                profile = remote,
-                existingTabs = tabs,
-                nowMillis = System.currentTimeMillis(),
-                maxTabs = remainingCapacity,
-                locallyPendingCandyIds = syncOutbox.locallyPendingCandyIds,
-                protectedRuntimeTabIds = syncProtectedRuntimeTabIds(),
-            )
-            remainingCapacity = (remainingCapacity - reconciliation.tabs.size).coerceAtLeast(0)
-            val selectedRuntimeTabId = existingProfile?.selectedTabId
-                ?.takeIf { id -> reconciliation.tabs.any { it.id == id } }
-                ?: remote.tabs.firstOrNull(SyncTab::active)?.candyId?.let { candyId ->
-                    reconciliation.tabs.firstOrNull { it.syncCandyId == candyId }?.id
-                }
-                ?: reconciliation.tabs.firstOrNull()?.id
-            val iconEmoji = syncIconCatalog.icons
-                .firstOrNull { it.id == remote.icon.catalogId }
-                ?.emoji
-                ?: DEFAULT_PROFILE_EMOJI
-            val runtimeProfile = SyncedProfileRuntimeRules.runtimeProfile(
-                profile = remote,
-                iconEmoji = iconEmoji,
-                selectedTabId = selectedRuntimeTabId,
-            )
-            val profileIndex = profiles.indexOfFirst { it.id == profileId }
-            if (profileIndex >= 0) profiles[profileIndex] = runtimeProfile else profiles += runtimeProfile
-
-            reconciliation.removedRuntimeTabIds.forEach(::removeTabResources)
-            tabOrder.replaceProfileTabs(profileId, reconciliation.tabs)
-            reconciliation.hydrations.forEach(syncOutbox::prepareHydration)
-            reconciliation.navigations.forEach(syncOutbox::applyNavigation)
-        }
-
-        if (activeTabs.none { it.id == selectedTabId }) {
-            val replacement = profiles.first { it.id == activeProfileId }.selectedTabId
-                ?.let { id -> activeTabs.firstOrNull { it.id == id } }
-                ?: activeTabs.firstOrNull()
-                ?: if (tabs.size < MAX_TABS) newTabState().also(tabs::add) else null
-            if (replacement != null) {
-                updateSelectedTabId(replacement.id)
-                rememberSelectedTab(activeProfileId, replacement.id)
-            } else {
-                selectProfileNow(localProfiles.first().id)
-            }
-        }
-        persist()
-    }
-
-    private fun publishUntrackedLinkedTabs(
-        profileId: String,
-        remote: SyncProfile,
-    ) {
-        val assignedCandyIds = mutableSetOf<String>()
-        tabs.indices.forEach { index ->
-            val tab = tabs[index]
-            if (
-                tab.profileId == profileId &&
-                !tab.isIncognito &&
-                !isSessionEphemeralTab(tab.id) &&
-                tab.syncCandyId == null &&
-                (tab.url == BLANK_URL || BrowserUriPolicy.normalizeHttpUrl(tab.url) != null)
-            ) {
-                val candyId = UUID.randomUUID().toString()
-                tabs[index] = tab.copy(syncCandyId = candyId)
-                assignedCandyIds += candyId
-            }
-        }
-        tabs.filter { tab ->
-            tab.profileId == profileId && !tab.isIncognito && !isSessionEphemeralTab(tab.id)
-        }
-            .forEach { tab ->
-                val candyId = tab.syncCandyId ?: return@forEach
-                if (candyId !in assignedCandyIds) return@forEach
-                val tabIndex = tabs.filter { candidate ->
-                    candidate.profileId == profileId &&
-                        !candidate.isIncognito &&
-                        !isSessionEphemeralTab(candidate.id)
-                }
-                    .indexOfFirst { it.id == tab.id }
-                val outbound = SyncedProfileRuntimeRules.outboundTab(
-                    tab = tab,
-                    index = tabIndex,
-                    selectedTabId = selectedTabId,
-                ) ?: return@forEach
-                syncOutbox.locallyPendingCandyIds += candyId
-                syncOutbox.mutate(
-                    SyncPendingMutation.Open(
-                        mutationId = UUID.randomUUID().toString(),
-                        targetDeviceId = remote.deviceId,
-                        tab = outbound,
-                    ),
-                )
-            }
-        if (assignedCandyIds.isNotEmpty()) persist()
     }
 
     private fun rebuildCandyMatcher() {
@@ -12073,9 +11699,6 @@ class BrowserController(
         url = url,
         title = if (url == BLANK_URL) "" else AddressResolver.displayText(url),
         isLoading = url != BLANK_URL,
-        syncCandyId = UUID.randomUUID().toString().takeIf {
-            !isIncognito && isSyncTargetProfile(profileId)
-        },
     )
 
     private fun touchTab(tabId: String, nowMillis: Long) {
@@ -12144,7 +11767,6 @@ class BrowserController(
         ) {
             prepareIncognitoProfileForRemoval()
         }
-        tabs.filter { it.id in tabIds }.forEach(syncOutbox::enqueueClose)
         tabIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in tabIds }
         if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) {
@@ -12153,7 +11775,6 @@ class BrowserController(
         if (activeTabs.isEmpty()) {
             val replacement = newTabState(nowMillis = nowMillis)
             tabs += replacement
-            syncOutbox.markTabPending(replacement)
             updateSelectedTabId(activeTabs.first().id)
         } else if (tabs.none { it.id == selectedTabId }) {
             updateSelectedTabId(activeTabs.maxByOrNull(BrowserTab::lastAccessedAt)!!.id)
@@ -12187,7 +11808,6 @@ class BrowserController(
             geckoSessionStateStore.delete(tabId)
             webViewStateRepository.delete(tabId)
         }
-        syncOutbox.forgetTab(tabId, tabs.firstOrNull { it.id == tabId }?.syncCandyId)
         clearPermissionActivity(tabId)
         clearPrivacyDataForTab(tabId)
         residentSessionAccess.forget(tabId)
@@ -12259,7 +11879,6 @@ class BrowserController(
             snoozeScheduler.schedule(snoozedTabs, nowMillis)
             return 0
         }
-        val oldIds = tabs.mapTo(hashSetOf(), BrowserTab::id)
         val validSelection = selectedTabId.takeIf { selected ->
             result.tabs.any { it.id == selected }
         } ?: result.tabs.firstOrNull { it.profileId == activeProfileId }?.id
@@ -12277,12 +11896,6 @@ class BrowserController(
         snoozedTabs.clear()
         snoozedTabs += remaining
         startupCoordinator.markSnoozedTabsMutated()
-        result.tabs.asSequence()
-            .filter { it.id !in oldIds }
-            .forEach { restoredTab ->
-                syncOutbox.markTabPending(restoredTab)
-                syncOutbox.enqueueTab(restoredTab.id)
-            }
         persist()
         snoozeScheduler.schedule(remaining, nowMillis)
         val notificationTabs = SnoozeRestoreCoordinator.restoredNotificationTabs(

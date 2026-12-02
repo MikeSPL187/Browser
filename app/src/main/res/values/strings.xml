@@ -2418,6 +2418,16 @@
     <string name="v5_webdav_status_server">Server error</string>
     <string name="v5_webdav_delete_failed_title">Data not deleted</string>
     <string name="v5_webdav_delete_failed_message">%1$s did not answer, so Vola’s data is still on it. This phone stays connected: try again when the server is back.</string>
+    <string name="v5_webdav_phrase_matches_credential">Use a separate encryption phrase that differs from your server login and app password.</string>
+    <string name="v5_webdav_status_remote_deleted">Server data deleted</string>
+    <string name="v5_webdav_error_remote_deleted">Vola’s sync space on the server was deleted. Disconnect to stop syncing, or start over with a new encryption phrase.</string>
+    <string name="v5_webdav_status_storage_error">Keystore error</string>
+    <string name="v5_webdav_error_storage_error">Saved sync keys could not be unlocked by the system keystore. Reset sync and connect again with your phrase.</string>
+    <string name="v5_webdav_status_storage_corrupted">Sync data damaged</string>
+    <string name="v5_webdav_error_storage_corrupted">Local sync data on this device could not be read. Reset sync and connect again with your phrase.</string>
+    <string name="v5_webdav_reset_sync">Reset local sync</string>
+    <string name="v5_webdav_connect_again">Connect again</string>
+    <string name="v5_webdav_start_over_phrase_footer">Enter a new encryption phrase (at least %1$d characters). Vola’s data on %2$s will be replaced for every device; tabs and bookmarks on this phone stay.</string>
     <plurals name="v5_webdav_tabs">
         <item quantity="one">%d tab</item>
         <item quantity="other">%d tabs</item>

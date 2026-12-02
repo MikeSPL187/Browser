@@ -2530,6 +2530,16 @@
     <string name="v5_webdav_status_server">Ошибка сервера</string>
     <string name="v5_webdav_delete_failed_title">Данные не удалены</string>
     <string name="v5_webdav_delete_failed_message">%1$s не ответил, и данные Vola остались на нём. Телефон остался подключён: повторите, когда сервер будет доступен.</string>
+    <string name="v5_webdav_phrase_matches_credential">Используйте отдельную фразу шифрования, отличную от логина и пароля приложения.</string>
+    <string name="v5_webdav_status_remote_deleted">Данные на сервере удалены</string>
+    <string name="v5_webdav_error_remote_deleted">Данные Vola на сервере были удалены. Отключите синхронизацию или начните заново с новой фразой шифрования.</string>
+    <string name="v5_webdav_status_storage_error">Ошибка хранилища ключей</string>
+    <string name="v5_webdav_error_storage_error">Системное хранилище ключей не смогло расшифровать сохранённые ключи синхронизации. Сбросьте синхронизацию и подключитесь снова с вашей фразой.</string>
+    <string name="v5_webdav_status_storage_corrupted">Данные синхронизации повреждены</string>
+    <string name="v5_webdav_error_storage_corrupted">Локальные данные синхронизации на этом устройстве повреждены. Сбросьте синхронизацию и подключитесь снова с вашей фразой.</string>
+    <string name="v5_webdav_reset_sync">Сбросить синхронизацию</string>
+    <string name="v5_webdav_connect_again">Подключиться снова</string>
+    <string name="v5_webdav_start_over_phrase_footer">Введите новую фразу шифрования (не менее %1$d символов). Данные Vola на %2$s будут заменены для всех устройств; вкладки и закладки на этом телефоне останутся.</string>
     <plurals name="v5_webdav_tabs">
         <item quantity="one">%d вкладка</item>
         <item quantity="few">%d вкладки</item>

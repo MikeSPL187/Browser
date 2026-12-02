@@ -29,7 +29,6 @@ import dev.sk2andy.materialbrowser.browser.SearchEngine
 import dev.sk2andy.materialbrowser.browser.SearxngSettings
 import dev.sk2andy.materialbrowser.browser.StartupAddressFocusMode
 import dev.sk2andy.materialbrowser.browser.WebRtcProtectionMode
-import dev.sk2andy.materialbrowser.browser.isSynced
 import dev.sk2andy.materialbrowser.browser.actions.ExternalDownloadManagerApp
 import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
 import dev.sk2andy.materialbrowser.browser.suggestions.SearchSuggestionProvider
@@ -41,10 +40,6 @@ import dev.sk2andy.materialbrowser.data.HistoryRecordingMode
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsRouter
 import dev.sk2andy.materialbrowser.ui.v5.ProvideV5SettingsSkin
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
-import dev.sk2andy.materialbrowser.sync.SyncConnectionSettings
-import dev.sk2andy.materialbrowser.sync.SyncDeviceIconCatalog
-import dev.sk2andy.materialbrowser.sync.SyncEnrollmentOutcome
-import dev.sk2andy.materialbrowser.sync.SyncRepositoryState
 
 @Composable
 internal fun SettingsScreen(
@@ -105,8 +100,6 @@ internal fun SettingsScreen(
     isUserScriptSupported: Boolean,
     userScripts: List<UserscriptUiItem>,
     toppingCatalogState: ToppingCatalogUiState,
-    syncState: SyncRepositoryState,
-    syncIconCatalog: SyncDeviceIconCatalog,
     onDestinationChanged: (SettingsDestination) -> Unit,
     onBrowserEngineKindChanged: (AndroidBrowserEngineKind) -> Unit = {},
     onAppearanceSettingsChanged: (AppearanceSettings) -> Unit,
@@ -166,9 +159,6 @@ internal fun SettingsScreen(
     onToggleTopping: (id: String, enabled: Boolean) -> Unit,
     onUpdateTopping: (id: String) -> Unit,
     onRefreshToppingCatalog: () -> Unit,
-    onConfigureSync: (SyncConnectionSettings) -> Boolean,
-    onEnrollSync: (CharArray, CharArray, (SyncEnrollmentOutcome) -> Unit) -> Unit,
-    onRefreshSync: () -> Unit,
     onFilterStudio: () -> Unit,
     onExportAppData: () -> Unit,
     onImportAppData: () -> Unit,
@@ -342,20 +332,7 @@ internal fun SettingsScreen(
 
                 SettingsDestination.Sync -> {
                     val toHome = { onDestinationChanged(SettingsDestination.Home) }
-                    val serverPage: @Composable (() -> Unit) -> Unit = { back ->
-                        SyncSettingsPage(
-                            state = syncState,
-                            iconCatalog = syncIconCatalog,
-                            localProfiles = profiles.filterNot(BrowserProfile::isSynced),
-                            activeProfileId = activeProfileId,
-                            onConfigure = onConfigureSync,
-                            onEnroll = onEnrollSync,
-                            onRefresh = onRefreshSync,
-                            onOpenDocumentation = onOpenLegalUrl,
-                            onBack = back,
-                        )
-                    }
-                    if (syncSettings != null) syncSettings(toHome) else serverPage(toHome)
+                    if (syncSettings != null) syncSettings(toHome) else LaunchedEffect(Unit) { toHome() }
                 }
 
                 SettingsDestination.ProtectionAndData,
