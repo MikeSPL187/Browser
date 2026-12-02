@@ -99,5 +99,9 @@ internal fun DomainMuteMenuItem(
     )
 }
 
+internal object DomainMuteMenuTestTags {
+    const val Item = "domain_mute_menu_item"
+}
+
 internal typealias TabActionsMenuTestTags =
     dev.sk2andy.materialbrowser.shared.ui.TabActionsMenuTestTags

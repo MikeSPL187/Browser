@@ -20,7 +20,6 @@ enum class SettingsHomeIcon {
     Downloads,
     Userscripts,
     FirefoxExtensions,
-    SiteCapsules,
     ProtectionAndData,
     DeveloperOptions,
     AboutLegal,
@@ -81,7 +80,6 @@ object SettingsHomeRules {
                 ),
             )
         }
-        add(item(SettingsHomeCard.Features, SettingsDestination.SiteCapsules, SettingsHomeIcon.SiteCapsules, WorkspaceAccent.Amber))
         add(item(SettingsHomeCard.Features, SettingsDestination.Downloads, SettingsHomeIcon.Downloads, WorkspaceAccent.Green))
         if (hasTranslation) {
             add(item(SettingsHomeCard.Features, SettingsDestination.Translation, SettingsHomeIcon.Translation, WorkspaceAccent.Blue))

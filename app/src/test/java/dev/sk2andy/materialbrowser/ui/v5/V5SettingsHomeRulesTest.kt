@@ -28,12 +28,11 @@ class V5SettingsHomeRulesTest {
     }
 
     @Test
-    fun `every page the current home lists is in a v5 group, but site capsules`() {
+    fun `every page the home lists is in a v5 group`() {
         val items = SettingsHomeRules.items(hasFirefoxExtensions = false, hasDeveloperOptions = false)
         val shown = V5SettingsHomeRules.groups(items).flatten()
-        val expected = items.filterNot { it.destination == SettingsDestination.SiteCapsules }
-        assertEquals(expected.toSet(), shown.toSet())
-        assertEquals(expected.size, shown.size)
+        assertEquals(items.toSet(), shown.toSet())
+        assertEquals(items.size, shown.size)
     }
 
     @Test

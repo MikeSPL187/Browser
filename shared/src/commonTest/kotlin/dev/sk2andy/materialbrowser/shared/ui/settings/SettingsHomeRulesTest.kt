@@ -23,7 +23,6 @@ class SettingsHomeRulesTest {
                 listOf(
                     SettingsDestination.Userscripts,
                     null,
-                    SettingsDestination.SiteCapsules,
                     SettingsDestination.Downloads,
                 ),
                 listOf(SettingsDestination.Browser, SettingsDestination.AboutLegal),
@@ -44,11 +43,6 @@ class SettingsHomeRulesTest {
         val pagesOfTheHome = SettingsDestination.entries.toSet() - setOf(
             SettingsDestination.Home,
             // Opened from inside other pages, not from the home.
-            SettingsDestination.AddressBarLongPressActions,
-            SettingsDestination.AddressBarActions,
-            SettingsDestination.MenuActions,
-            SettingsDestination.LinkPeekActions,
-            SettingsDestination.Themes,
             SettingsDestination.ToppingCatalog,
             SettingsDestination.ProtectionMore,
             SettingsDestination.BrowserMore,

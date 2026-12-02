@@ -12,7 +12,6 @@ import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPor
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionActionKey
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionChromeHost
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionSessionIdentity
@@ -133,8 +132,6 @@ internal interface AndroidBrowserEngineFactory {
         contentKind: BrowserEngineContentKind,
         privacyPolicy: GeckoPrivacyPolicy = GeckoPrivacyPolicy.Disabled,
         privacyEventSink: GeckoPrivacyEventSink = GeckoPrivacyEventSink { },
-        trailHistoryEventSink: GeckoCandyTrailHistoryEventSink =
-            GeckoCandyTrailHistoryEventSink { _, _ -> },
         eventSink: BrowserEngineEventSink,
     ): AndroidBrowserEngineSessionPort
 }

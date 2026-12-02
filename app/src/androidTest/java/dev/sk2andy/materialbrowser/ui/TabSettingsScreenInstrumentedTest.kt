@@ -8,8 +8,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,7 +18,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
-import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,8 +25,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class TabSettingsScreenInstrumentedTest {
@@ -47,25 +42,14 @@ class TabSettingsScreenInstrumentedTest {
                 TabsAndGesturesSettingsPage(
                     inactiveTabLifetime = lifetime,
                     residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
                     automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
                     profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
                     archiveInactiveTabs = archive,
                     onInactiveTabLifetimeChanged = {},
                     onArchiveInactiveTabsChanged = { archive = it },
                     onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
                     onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
                     onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarActions = {},
                     onBack = {},
                 )
             }
@@ -86,25 +70,14 @@ class TabSettingsScreenInstrumentedTest {
                 TabsAndGesturesSettingsPage(
                     inactiveTabLifetime = InactiveTabLifetime.Never,
                     residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
                     automaticTabSortingEnabled = false,
                     isClosedTabUndoEnabled = enabled,
-                    dismissResistancePercent = 40,
                     profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
                     onInactiveTabLifetimeChanged = {},
                     onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
                     onAutomaticTabSortingEnabledChanged = {},
                     onClosedTabUndoEnabledChanged = { enabled = it },
-                    onDismissResistancePercentChanged = {},
                     onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarActions = {},
                     onBack = {},
                 )
             }
@@ -118,99 +91,6 @@ class TabSettingsScreenInstrumentedTest {
     }
 
     @Test
-    fun bottomStartIsAvailableForGridAndListOnly() {
-        var mode by mutableStateOf(TabOverviewMode.Grid)
-        composeRule.setContent {
-            MaterialBrowserTheme {
-                TabsAndGesturesSettingsPage(
-                    inactiveTabLifetime = InactiveTabLifetime.Never,
-                    residentTabLimit = 10,
-                    tabOverviewMode = mode,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
-                    automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
-                    profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
-                    onInactiveTabLifetimeChanged = {},
-                    onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = { mode = it },
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
-                    onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
-                    onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarActions = {},
-                    onBack = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(TabSettingsTestTags.ListStartsAtBottom).assertIsEnabled()
-        composeRule.onNode(
-            hasText(context.getString(R.string.settings_tab_overview_mode)) and
-                hasText(context.getString(R.string.tab_overview_mode_grid)),
-        )
-            .performClick()
-        composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_list))
-            .performClick()
-        composeRule.onNodeWithTag(TabSettingsTestTags.ListStartsAtBottom).assertIsEnabled()
-        composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_list))
-            .performClick()
-        composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_hero))
-            .performClick()
-        composeRule.onNodeWithTag(TabSettingsTestTags.ListStartsAtBottom).assertIsNotEnabled()
-    }
-
-    @Test
-    fun actionEditorEntriesInvokeCallbacks() {
-        val linkPeekOpened = AtomicBoolean()
-        val addressBarLongPressOpened = AtomicBoolean()
-        composeRule.setContent {
-            MaterialBrowserTheme {
-                TabsAndGesturesSettingsPage(
-                    inactiveTabLifetime = InactiveTabLifetime.Never,
-                    residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
-                    automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
-                    profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
-                    onInactiveTabLifetimeChanged = {},
-                    onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
-                    onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
-                    onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarLongPressActions = { addressBarLongPressOpened.set(true) },
-                    onLinkPeekActions = { linkPeekOpened.set(true) },
-                    onAddressBarActions = {},
-                    onBack = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText(context.getString(R.string.settings_link_peek_actions_title))
-            .performScrollTo()
-            .performClick()
-
-        assertTrue(linkPeekOpened.get())
-        composeRule.onNodeWithText(
-            context.getString(R.string.settings_address_bar_long_press_title),
-        )
-            .performScrollTo()
-            .performClick()
-
-        assertTrue(addressBarLongPressOpened.get())
-    }
-
-    @Test
     fun linkLongPressChoiceShowsAllActionsAndUpdatesSetting() {
         var action by mutableStateOf(LinkLongPressAction.LinkPeek)
         composeRule.setContent {
@@ -218,25 +98,14 @@ class TabSettingsScreenInstrumentedTest {
                 TabsAndGesturesSettingsPage(
                     inactiveTabLifetime = InactiveTabLifetime.Never,
                     residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
                     automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
                     profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
                     linkLongPressAction = action,
                     onInactiveTabLifetimeChanged = {},
                     onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
                     onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
                     onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
                     onLinkLongPressActionChanged = { action = it },
-                    onAddressBarActions = {},
                     onBack = {},
                 )
             }
@@ -281,25 +150,15 @@ class TabSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 TabsAndGesturesSettingsPage(
+                    layer = SettingsLayer.More,
                     inactiveTabLifetime = InactiveTabLifetime.Never,
                     residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
                     automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
                     profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
                     onInactiveTabLifetimeChanged = {},
                     onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
                     onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
                     onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarActions = {},
                     onBack = {},
                 )
             }
@@ -323,114 +182,5 @@ class TabSettingsScreenInstrumentedTest {
                 15,
             ),
         ).assertExists()
-    }
-
-    @Test
-    fun tabOrderingOptionsExposeModeAndCallbacks() {
-        val listStartsAtBottom = AtomicBoolean()
-        val automaticSorting = AtomicBoolean()
-        val overviewMode = AtomicReference<TabOverviewMode?>()
-        val stackFolderMode = AtomicReference<TabOverviewMode?>()
-        var currentOverviewMode by mutableStateOf(TabOverviewMode.Hero)
-        var currentStackFolderMode by mutableStateOf(TabOverviewMode.Grid)
-        composeRule.setContent {
-            MaterialBrowserTheme {
-                TabsAndGesturesSettingsPage(
-                    inactiveTabLifetime = InactiveTabLifetime.Never,
-                    residentTabLimit = 10,
-                    tabOverviewMode = currentOverviewMode,
-                    tabStackFolderMode = currentStackFolderMode,
-                    tabListStartsAtBottom = false,
-                    automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
-                    profilesEnabled = true,
-                    isAddressBarDockingEnabled = true,
-                    onInactiveTabLifetimeChanged = {},
-                    onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = { mode ->
-                        currentOverviewMode = mode
-                        overviewMode.set(mode)
-                    },
-                    onTabStackFolderModeChanged = { mode ->
-                        currentStackFolderMode = mode
-                        stackFolderMode.set(mode)
-                    },
-                    onTabListStartsAtBottomChanged = listStartsAtBottom::set,
-                    onAutomaticTabSortingEnabledChanged = automaticSorting::set,
-                    onDismissResistancePercentChanged = {},
-                    onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = {},
-                    onAddressBarActions = {},
-                    onBack = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_hero))
-            .performClick()
-        composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_list))
-            .assertExists()
-            .performClick()
-        if (TabStacksFeature.ENABLED) {
-            composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_grid))
-                .performClick()
-            composeRule.onNodeWithText(context.getString(R.string.tab_overview_mode_hero))
-                .assertExists()
-                .performClick()
-        } else {
-            // Stacks are hidden until the overview draws them, and their folder setting with them.
-            composeRule.onNodeWithTag(TabSettingsTestTags.StackFolderMode).assertDoesNotExist()
-        }
-        // The card rows below the overview modes start off screen; a click there misses.
-        composeRule.onNodeWithTag(TabSettingsTestTags.ListStartsAtBottom)
-            .performScrollTo()
-            .assertIsEnabled()
-            .performClick()
-        composeRule.onNodeWithTag(TabSettingsTestTags.AutomaticSorting)
-            .performScrollTo()
-            .assertIsEnabled()
-            .performClick()
-
-        assertTrue(automaticSorting.get())
-        assertTrue(listStartsAtBottom.get())
-        assertTrue(overviewMode.get() == TabOverviewMode.List)
-        if (TabStacksFeature.ENABLED) assertTrue(stackFolderMode.get() == TabOverviewMode.Hero)
-    }
-
-    @Test
-    fun addressBarDockingSwitchCanDisableParking() {
-        var enabled by mutableStateOf(true)
-        composeRule.setContent {
-            MaterialBrowserTheme {
-                TabsAndGesturesSettingsPage(
-                    inactiveTabLifetime = InactiveTabLifetime.Never,
-                    residentTabLimit = 10,
-                    tabOverviewMode = TabOverviewMode.Grid,
-                    tabStackFolderMode = TabOverviewMode.Grid,
-                    tabListStartsAtBottom = false,
-                    automaticTabSortingEnabled = false,
-                    dismissResistancePercent = 40,
-                    profilesEnabled = true,
-                    isAddressBarDockingEnabled = enabled,
-                    onInactiveTabLifetimeChanged = {},
-                    onResidentTabLimitChanged = {},
-                    onTabOverviewModeChanged = {},
-                    onTabStackFolderModeChanged = {},
-                    onTabListStartsAtBottomChanged = {},
-                    onAutomaticTabSortingEnabledChanged = {},
-                    onDismissResistancePercentChanged = {},
-                    onProfilesEnabledChanged = {},
-                    onAddressBarDockingEnabledChanged = { enabled = it },
-                    onAddressBarActions = {},
-                    onBack = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(TabSettingsTestTags.AddressBarDocking)
-            .performScrollTo()
-            .performClick()
-
-        assertFalse(enabled)
     }
 }
