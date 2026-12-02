@@ -19,7 +19,9 @@ class PendingDownloadSafety(
  * Holds back a download that [DownloadSafetyCheck] has something to say about, one at a time.
  * Downloads without findings pass straight through. The sheet reads [pending].
  */
-class DownloadSafetyGate {
+class DownloadSafetyGate(
+    private val isDangerousUrl: (String) -> Boolean = { false },
+) {
     var pending by mutableStateOf<PendingDownloadSafety?>(null)
         private set
     private val queue = ArrayDeque<PendingDownloadSafety>()
@@ -28,7 +30,12 @@ class DownloadSafetyGate {
     fun hold(request: BrowserDownloadRequest, save: () -> Unit, cancel: () -> Unit): Boolean = hold(
         fileName = request.fileName,
         sourceHost = hostOf(request.url),
-        findings = DownloadSafetyCheck.findings(request.url, request.fileName, request.mimeType),
+        findings = DownloadSafetyCheck.findings(
+            url = request.url,
+            fileName = request.fileName,
+            mimeType = request.mimeType,
+            isDangerousUrl = isDangerousUrl,
+        ),
         save = save,
         cancel = cancel,
     )
@@ -67,8 +74,18 @@ class DownloadSafetyGate {
         save: () -> Unit,
         cancel: () -> Unit,
     ): Boolean {
-        val seen = DownloadSafetyCheck.findings(checked.url, checked.fileName, checked.mimeType).toSet()
-        val findings = DownloadSafetyCheck.findings(final.url, final.fileName, final.mimeType)
+        val seen = DownloadSafetyCheck.findings(
+            url = checked.url,
+            fileName = checked.fileName,
+            mimeType = checked.mimeType,
+            isDangerousUrl = isDangerousUrl,
+        ).toSet()
+        val findings = DownloadSafetyCheck.findings(
+            url = final.url,
+            fileName = final.fileName,
+            mimeType = final.mimeType,
+            isDangerousUrl = isDangerousUrl,
+        )
         if (findings.all { it in seen }) return false
         return hold(final.fileName, hostOf(final.url), findings, save, cancel)
     }

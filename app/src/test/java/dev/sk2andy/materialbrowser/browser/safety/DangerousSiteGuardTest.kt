@@ -142,4 +142,33 @@ class DangerousSiteGuardTest {
         )
         assertEquals("apple.com", guard.check("https://аpple.com/?filter[a]=1|2")?.imitatedHost)
     }
+
+    @Test
+    fun `checkDownload and isDangerousDownload catch threat hosts and lookalikes without tab state`() {
+        val listed = DangerousSiteGuard(listedHosts = { host -> host == "malware.example" }) {
+            listOf("https://bank.example.ru/")
+        }
+
+        assertEquals(
+            BlockedSite("https://malware.example/payload.apk", "malware.example", imitatedHost = null),
+            listed.checkDownload("https://malware.example/payload.apk"),
+        )
+        assertTrue(listed.isDangerousDownload("https://malware.example/payload.apk"))
+        assertTrue(listed.isDangerousDownload("https://bank-exarnple.ru/app.exe"))
+        assertNull(listed.checkDownload("https://en.wikipedia.org/file.pdf"))
+        assertFalse(listed.isDangerousDownload("https://en.wikipedia.org/file.pdf"))
+        assertTrue(listed.blocked.isEmpty())
+    }
+
+    @Test
+    fun `checkDownload and isDangerousDownload respect allow session bypass`() {
+        val listed = DangerousSiteGuard(listedHosts = { host -> host == "malware.example" }) {
+            emptyList()
+        }
+
+        assertTrue(listed.intercept("tab", "https://malware.example/"))
+        assertEquals("https://malware.example/", listed.allow("tab"))
+        assertNull(listed.checkDownload("https://malware.example/payload.apk"))
+        assertFalse(listed.isDangerousDownload("https://malware.example/payload.apk"))
+    }
 }

@@ -73,6 +73,12 @@ class DangerousSiteGuard(
         return BlockedSite(url = url, host = key, imitatedHost = imitated)
     }
 
+    /** What would stop a download from [url], without remembering it for any tab. */
+    fun checkDownload(url: String): BlockedSite? = check(url)
+
+    /** True when a download from [url] comes from a known threat host or lookalike site. */
+    fun isDangerousDownload(url: String): Boolean = check(url) != null
+
     /** A web page off the stopped host; a page of that site itself is no safety. */
     private fun isSafePage(url: String, blockedHost: String): Boolean {
         val scheme = url.substringBefore(':').lowercase(Locale.ROOT)

@@ -2,19 +2,34 @@ package dev.sk2andy.materialbrowser.browser.safety
 
 import android.content.Context
 import dev.sk2andy.materialbrowser.blocking.SortedHostIndex
+import dev.sk2andy.materialbrowser.browser.safety.ota.SignedListOtaConfig
+import dev.sk2andy.materialbrowser.browser.safety.ota.SignedListOtaStore
 import java.net.IDN
-import java.util.concurrent.CompletableFuture
 import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Known phishing, malware and scam hosts (HaGeZi Threat Intelligence Feeds, stage S2), bundled with
  * the app and checked on the phone: no address leaves it. The list loads off the main thread;
- * until it is ready no host counts as listed.
+ * initial lookups wait boundedly up to [initialWaitMillis] before failing open.
  */
-internal class ThreatHostList(private val index: CompletableFuture<SortedHostIndex>) {
+internal class ThreatHostList(
+    private val index: CompletableFuture<SortedHostIndex>,
+    private val initialWaitMillis: Long = DEFAULT_INITIAL_WAIT_MILLIS,
+    private val nanoTime: () -> Long = System::nanoTime,
+) {
+    @Volatile
+    private var activeIndex: SortedHostIndex? = null
+    private val initialWaitDeadlineNanos = AtomicLong(UNSET_DEADLINE)
+
     /** True when [host] or one of its parent domains is on the list. */
     fun contains(host: String): Boolean {
-        val loaded = index.getNow(null) ?: return false
+        val loaded = resolveIndex() ?: return false
         var candidate = asciiHost(host) ?: return false
         while (true) {
             if (candidate in loaded) return true
@@ -24,6 +39,53 @@ internal class ThreatHostList(private val index: CompletableFuture<SortedHostInd
         }
     }
 
+    /** Atomically replaces the active host index, e.g. after a verified OTA list update. */
+    fun swapIndex(newIndex: SortedHostIndex) {
+        activeIndex = newIndex
+    }
+
+    private fun resolveIndex(): SortedHostIndex? {
+        activeIndex?.let { return it }
+        completedIndexOrNull()?.let { loaded ->
+            activeIndex = loaded
+            return loaded
+        }
+        if (initialWaitMillis <= 0L) return null
+        val now = nanoTime()
+        var deadline = initialWaitDeadlineNanos.get()
+        if (deadline == UNSET_DEADLINE) {
+            val candidate = now + TimeUnit.MILLISECONDS.toNanos(initialWaitMillis)
+            deadline = if (initialWaitDeadlineNanos.compareAndSet(UNSET_DEADLINE, candidate)) {
+                candidate
+            } else {
+                initialWaitDeadlineNanos.get()
+            }
+        }
+        val remainingNanos = deadline - now
+        if (remainingNanos <= 0L) return activeIndex ?: completedIndexOrNull()
+        return try {
+            index.get(remainingNanos, TimeUnit.NANOSECONDS).also { loaded ->
+                activeIndex = loaded
+            }
+        } catch (_: TimeoutException) {
+            activeIndex
+        } catch (_: CancellationException) {
+            activeIndex
+        } catch (_: ExecutionException) {
+            activeIndex
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            activeIndex
+        }
+    }
+
+    private fun completedIndexOrNull(): SortedHostIndex? =
+        if (index.isDone && !index.isCompletedExceptionally && !index.isCancelled) {
+            runCatching { index.getNow(null) }.getOrNull()
+        } else {
+            null
+        }
+
     /** The list stores hosts in ASCII (punycode for international names), lowercase. */
     private fun asciiHost(host: String): String? = runCatching {
         IDN.toASCII(host.trim().trim('.'), IDN.ALLOW_UNASSIGNED).lowercase(Locale.ROOT)
@@ -31,21 +93,52 @@ internal class ThreatHostList(private val index: CompletableFuture<SortedHostInd
 
     companion object {
         private const val ASSET = "threat_hosts.txt"
+        private const val UNSET_DEADLINE = Long.MIN_VALUE
+        internal const val DEFAULT_INITIAL_WAIT_MILLIS = 250L
+        internal const val LIST_ID = "threat_hosts"
+        internal const val BUNDLED_VERSION = 2026120100L
 
         @Volatile
         private var instance: ThreatHostList? = null
 
         fun get(context: Context): ThreatHostList = instance ?: synchronized(this) {
             instance ?: run {
-                val assets = context.applicationContext.assets
-                ThreatHostList(
-                    CompletableFuture.supplyAsync {
-                        runCatching {
-                            assets.open(ASSET).use { SortedHostIndex.from(it.readBytes()) }
-                        }.getOrDefault(SortedHostIndex.Empty)
-                    },
-                )
+                val appContext = context.applicationContext
+                ThreatHostList(CompletableFuture.supplyAsync { loadIndex(appContext) })
             }.also { instance = it }
+        }
+
+        fun reloadFromOtaIfInitialized(context: Context) {
+            val current = instance ?: return
+            val appContext = context.applicationContext
+            CompletableFuture.runAsync {
+                val otaStore = SignedListOtaStore.defaultFor(appContext)
+                val otaBytes = otaStore.readVerified(
+                    listId = LIST_ID,
+                    publicKeys = SignedListOtaConfig.defaultPublicKeys(),
+                    minVersion = BUNDLED_VERSION,
+                ) ?: return@runAsync
+                runCatching { SortedHostIndex.from(otaBytes) }
+                    .onSuccess(current::swapIndex)
+                    .onFailure { otaStore.delete(LIST_ID) }
+            }
+        }
+
+        private fun loadIndex(appContext: Context): SortedHostIndex {
+            val otaStore = SignedListOtaStore.defaultFor(appContext)
+            val otaBytes = otaStore.readVerified(
+                listId = LIST_ID,
+                publicKeys = SignedListOtaConfig.defaultPublicKeys(),
+                minVersion = BUNDLED_VERSION,
+            )
+            if (otaBytes != null) {
+                runCatching { SortedHostIndex.from(otaBytes) }
+                    .onSuccess { return it }
+                    .onFailure { otaStore.delete(LIST_ID) }
+            }
+            return runCatching {
+                appContext.assets.open(ASSET).use { SortedHostIndex.from(it.readBytes()) }
+            }.getOrDefault(SortedHostIndex.Empty)
         }
     }
 }

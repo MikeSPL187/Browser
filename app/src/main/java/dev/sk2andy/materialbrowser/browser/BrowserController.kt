@@ -145,6 +145,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.safety.BackToSafety
 import dev.sk2andy.materialbrowser.browser.safety.DangerousSiteGuard
+import dev.sk2andy.materialbrowser.browser.safety.ota.SignedListOtaScheduler
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPictureInPictureRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
@@ -1607,14 +1608,12 @@ class BrowserController(
         host = object : DownloadRouter.Host {
             override val settings: BrowserDownloadSettings get() = downloadSettings
             override fun isIncognito(tabId: String): Boolean = tabs.any { it.id == tabId && it.isIncognito }
+            override fun isDangerousDownloadUrl(url: String): Boolean = dangerousSites.isDangerousDownload(url)
             override fun requestNotificationPermission() = requestDownloadNotificationPermission()
             override fun report(result: DownloadActionResult) = showDownloadResult(result)
         },
-        enqueueBuiltIn = downloadManager::enqueue,
-        launchExternal = externalDownloadManager::launch,
-        discover = { request ->
-            externalDownloadDiscoveryForTesting?.invoke(request) ?: externalDownloadManager.discover(request)
-        },
+        enqueueBuiltIn = downloadManager::enqueue, launchExternal = externalDownloadManager::launch,
+        discover = { externalDownloadDiscoveryForTesting?.invoke(it) ?: externalDownloadManager.discover(it) },
     )
 
     @VisibleForTesting
@@ -2055,9 +2054,10 @@ class BrowserController(
 
     fun exportFilterRules(): String = filterBook.export()
 
-
-    internal fun onFirstFrameRendered() =
+    internal fun onFirstFrameRendered() {
         startupCoordinator.onFirstFrameRendered(::persist) { browserEngineSessionFactory }
+        SignedListOtaScheduler.scheduleIfNeeded(activity)
+    }
 
     private fun retainedSessionStateTabIds(): Set<String> =
         (tabs.asSequence() + unreadableWorkspaceTabs + snoozedTabs.asSequence().map(SnoozedTab::tab))

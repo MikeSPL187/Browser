@@ -300,6 +300,7 @@ internal fun CandyRuleOrigin.label(): String = stringResource(
 internal fun filterErrorLabel(code: String): String = stringResource(
     when {
         code == "https-required" || code == "invalid-url" -> R.string.filter_error_https
+        code == "blocked-address" -> R.string.filter_error_blocked_address
         code == "network" || code.startsWith("http-") -> R.string.filter_error_network
         code in setOf("size-limit", "line-limit", "rule-limit") -> R.string.filter_error_limit
         code == "subscription-css-forbidden" -> R.string.filter_error_subscription_css

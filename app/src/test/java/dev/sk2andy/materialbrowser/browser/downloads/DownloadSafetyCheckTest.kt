@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser.downloads
 
 import dev.sk2andy.materialbrowser.browser.downloads.DownloadSafetyFinding.AndroidApp
+import dev.sk2andy.materialbrowser.browser.downloads.DownloadSafetyFinding.DangerousSite
 import dev.sk2andy.materialbrowser.browser.downloads.DownloadSafetyFinding.DesktopProgram
 import dev.sk2andy.materialbrowser.browser.downloads.DownloadSafetyFinding.DisguisedName
 import dev.sk2andy.materialbrowser.browser.downloads.DownloadSafetyFinding.InsecureSource
@@ -64,6 +65,48 @@ class DownloadSafetyCheckTest {
         assertEquals(
             listOf(TypeMismatch, AndroidApp),
             check(HTTPS, "photo.jpg", "$APK; charset=utf-8"),
+        )
+    }
+
+    @Test
+    fun `dangerous site finding takes priority before all other findings`() {
+        val dangerous = { url: String -> url.contains("evil.example") }
+
+        assertEquals(
+            listOf(DangerousSite),
+            DownloadSafetyCheck.findings(
+                url = "https://evil.example/report.pdf",
+                fileName = "report.pdf",
+                mimeType = "application/pdf",
+                isDangerousUrl = dangerous,
+            ),
+        )
+        assertEquals(
+            listOf(DangerousSite, DisguisedName, AndroidApp),
+            DownloadSafetyCheck.findings(
+                url = "https://evil.example/invoice.pdf.apk",
+                fileName = "invoice.pdf.apk",
+                mimeType = APK,
+                isDangerousUrl = dangerous,
+            ),
+        )
+        assertEquals(
+            listOf(DangerousSite, InsecureSource),
+            DownloadSafetyCheck.findings(
+                url = "http://evil.example/report.pdf",
+                fileName = "report.pdf",
+                mimeType = "application/pdf",
+                isDangerousUrl = dangerous,
+            ),
+        )
+        assertEquals(
+            emptyList<DownloadSafetyFinding>(),
+            DownloadSafetyCheck.findings(
+                url = "https://safe.example/report.pdf",
+                fileName = "report.pdf",
+                mimeType = "application/pdf",
+                isDangerousUrl = dangerous,
+            ),
         )
     }
 

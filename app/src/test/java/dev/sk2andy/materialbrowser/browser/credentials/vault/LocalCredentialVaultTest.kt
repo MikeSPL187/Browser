@@ -7,8 +7,10 @@ import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -228,6 +230,55 @@ class LocalCredentialVaultTest {
         assertFalse("a read overlapped a write", storage.overlapped)
     }
 
+    @Test
+    fun `biometric slot creates, exposes payload copy, unlocks, and replaces stale device slot`() {
+        val storage = MemoryStorage()
+        val bio = FakeBiometricWrapper(seed = 11)
+        val vault = LocalCredentialVault(storage, random)
+
+        assertEquals(VaultOpenResult.Opened, vault.create(listOf(bio, recovery())))
+        assertEquals(setOf(VaultSlotType.BIOMETRIC, VaultSlotType.RECOVERY_PHRASE), vault.slotTypes())
+        val bioPayload = vault.slotPayload(VaultSlotType.BIOMETRIC)
+        assertNotNull(bioPayload)
+        assertNull(vault.slotPayload(VaultSlotType.DEVICE))
+
+        // Mutating the returned copy must not affect stored slot payload.
+        val copyBefore = bioPayload!!.copyOf()
+        bioPayload[0] = (bioPayload[0].toInt() xor 0xFF).toByte()
+        assertArrayEquals(copyBefore, vault.slotPayload(VaultSlotType.BIOMETRIC))
+
+        vault.save(draft("bio-secret"), 10)
+        vault.lock()
+        assertEquals(VaultOpenResult.NoSlot, vault.unlock(FakeDeviceWrapper()))
+        assertEquals(VaultOpenResult.Opened, vault.unlock(bio))
+        assertEquals(listOf("bio-secret"), vault.loginsFor(ORIGIN).map(VaultLogin::password))
+
+        // Rebinding from BIOMETRIC -> DEVICE atomically removes BIOMETRIC slot.
+        val device = FakeDeviceWrapper(seed = 13)
+        assertEquals(
+            VaultOpenResult.Opened,
+            vault.replaceSlot(device, removeSlotTypes = setOf(VaultSlotType.BIOMETRIC)),
+        )
+        assertEquals(setOf(VaultSlotType.DEVICE, VaultSlotType.RECOVERY_PHRASE), vault.slotTypes())
+        assertNull(vault.slotPayload(VaultSlotType.BIOMETRIC))
+        assertNotNull(vault.slotPayload(VaultSlotType.DEVICE))
+        vault.lock()
+        assertEquals(VaultOpenResult.NoSlot, vault.unlock(bio))
+        assertEquals(VaultOpenResult.Opened, vault.unlock(device))
+
+        // Rebinding from DEVICE -> BIOMETRIC atomically removes stale DEVICE slot.
+        val nextBio = FakeBiometricWrapper(seed = 17)
+        assertEquals(
+            VaultOpenResult.Opened,
+            vault.replaceSlot(nextBio, removeSlotTypes = setOf(VaultSlotType.DEVICE)),
+        )
+        assertEquals(setOf(VaultSlotType.BIOMETRIC, VaultSlotType.RECOVERY_PHRASE), vault.slotTypes())
+        assertNull(vault.slotPayload(VaultSlotType.DEVICE))
+        vault.lock()
+        assertEquals(VaultOpenResult.NoSlot, vault.unlock(device))
+        assertEquals(VaultOpenResult.Opened, vault.unlock(nextBio))
+    }
+
     /** Unlocks with [device] while [meanwhile] runs during its Keystore unwrap. */
     private fun LocalCredentialVault.slowUnlock(device: VaultKeyWrapper, meanwhile: () -> Unit): VaultOpenResult {
         val unwrapping = CountDownLatch(1)
@@ -324,8 +375,24 @@ class LocalCredentialVaultTest {
         }
     }
 
+    private class FakeBiometricWrapper(
+        seed: Byte = 11,
+    ) : VaultKeyWrapper {
+        private val bioKey = ByteArray(VaultCrypto.KEY_BYTES) { seed }
+        private val random = SecureRandom()
+
+        override val slotType = VaultSlotType.BIOMETRIC
+
+        override fun wrap(vaultKey: ByteArray): VaultKeyOutcome<ByteArray> =
+            VaultKeyOutcome.Done(VaultCrypto.seal(bioKey, vaultKey, BIO_AAD, random))
+
+        override fun unwrap(payload: ByteArray): VaultKeyOutcome<ByteArray> =
+            VaultCrypto.open(bioKey, payload, BIO_AAD)?.let { VaultKeyOutcome.Done(it) } ?: VaultKeyOutcome.Refused
+    }
+
     private companion object {
         const val ORIGIN = "https://example.com"
         val AAD = "test-device".toByteArray()
+        val BIO_AAD = "test-biometric".toByteArray()
     }
 }

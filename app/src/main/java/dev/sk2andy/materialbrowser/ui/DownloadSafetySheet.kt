@@ -70,10 +70,15 @@ private fun DownloadSafetySheetV5(pending: PendingDownloadSafety, onDownload: ()
             V5ListGroup {
                 pending.findings.forEach { finding ->
                     val (icon, title, detail) = finding.describe()
+                    val tile = when {
+                        finding == DownloadSafetyFinding.DangerousSite -> V5Tile.Red
+                        finding.isWarning() -> V5Tile.Orange
+                        else -> V5Tile.Gray
+                    }
                     V5ListRow(
                         title = stringResource(title),
                         subtitle = stringResource(detail),
-                        icon = V5RowIcon(icon, if (finding.isWarning()) V5Tile.Orange else V5Tile.Gray),
+                        icon = V5RowIcon(icon, tile),
                     )
                 }
             }
@@ -83,6 +88,11 @@ private fun DownloadSafetySheetV5(pending: PendingDownloadSafety, onDownload: ()
 
 /** A finding's glyph, title and explanation. */
 private fun DownloadSafetyFinding.describe(): Triple<ImageVector, Int, Int> = when (this) {
+    DownloadSafetyFinding.DangerousSite -> Triple(
+        VolaIcons.Dangerous,
+        R.string.download_safety_dangerous_site_title,
+        R.string.download_safety_dangerous_site_detail,
+    )
     DownloadSafetyFinding.DisguisedName -> Triple(
         VolaIcons.WarningFilled,
         R.string.download_safety_disguised_title,
@@ -112,6 +122,7 @@ private fun DownloadSafetyFinding.describe(): Triple<ImageVector, Int, Int> = wh
 
 /** Findings that can harm the phone itself get the warning color; the rest stay neutral. */
 private fun DownloadSafetyFinding.isWarning(): Boolean = when (this) {
+    DownloadSafetyFinding.DangerousSite,
     DownloadSafetyFinding.DisguisedName,
     DownloadSafetyFinding.TypeMismatch,
     DownloadSafetyFinding.AndroidApp,

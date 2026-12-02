@@ -30,6 +30,10 @@ internal class AndroidCredentialPromptHost private constructor(
         prompt: CredentialLoginSavePrompt,
         onComplete: (Boolean) -> Unit,
     ) {
+        if (!CredentialPromptRules.allowsSystemCredentialManagerOrigin(prompt.identity.origin)) {
+            onComplete(false)
+            return
+        }
         val completion = begin(fallback = false, onComplete = onComplete) ?: return
         val cancellationSignal = CancellationSignal().also(completion::attach)
         val request = runCatching {
@@ -63,6 +67,10 @@ internal class AndroidCredentialPromptHost private constructor(
         prompt: CredentialLoginSelectPrompt,
         onComplete: (CredentialLogin?) -> Unit,
     ) {
+        if (!CredentialPromptRules.allowsSystemCredentialManagerOrigin(prompt.identity.origin)) {
+            onComplete(null)
+            return
+        }
         val completion = begin<CredentialLogin?>(fallback = null, onComplete = onComplete) ?: return
         val cancellationSignal = CancellationSignal().also(completion::attach)
         val request = runCatching {

@@ -1038,6 +1038,8 @@
     <string name="error_download_start_failed">Download could not be started</string>
     <string name="download_safety_title">Check the file before saving</string>
     <string name="download_safety_source">%1$s · from %2$s</string>
+    <string name="download_safety_dangerous_site_title">Dangerous download source</string>
+    <string name="download_safety_dangerous_site_detail">This address is on a list of phishing and malware sites or pretends to be another</string>
     <string name="download_safety_disguised_title">The name pretends to be a document</string>
     <string name="download_safety_disguised_detail">The familiar extension hides the real one: a program</string>
     <string name="download_safety_mismatch_title">The file isn’t what its name says</string>
@@ -1330,6 +1332,7 @@
     <string name="filter_origin_subscription">Subscription</string>
     <string name="filter_error_line">Line %1$d: %2$s</string>
     <string name="filter_error_https">A valid HTTPS URL is required.</string>
+    <string name="filter_error_blocked_address">This address points to a private or local network.</string>
     <string name="filter_error_network">The source could not be fetched.</string>
     <string name="filter_error_limit">The import exceeds Vola’s size, line, or rule limit. Nothing will be imported.</string>
     <string name="filter_error_subscription_css">Subscriptions accept domain and pair rules only.</string>
@@ -1791,6 +1794,7 @@
     <string name="passwords_no_screen_lock">Set a screen lock on the phone first.</string>
     <string name="passwords_prompt_title">Vola passwords</string>
     <string name="passwords_prompt_subtitle">Confirm it’s you</string>
+    <string name="passwords_use_screen_lock">Use screen lock</string>
     <string name="passwords_failed">Something went wrong. Try again.</string>
     <string name="passwords_auth_lockout">Too many attempts. Unlock the phone with its PIN, then try again.</string>
     <string name="passwords_unlocking">Opening passwords…</string>
