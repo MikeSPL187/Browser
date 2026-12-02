@@ -96,12 +96,12 @@ internal object VaultUnlockCoordinator {
     ) {
         var outcome: VaultOpenResult? = null
         try {
-            outcome = withContext(NonCancellable + ioDispatcher) {
+            withContext(NonCancellable + ioDispatcher) {
                 val result = unlock()
+                outcome = result
                 if (result == VaultOpenResult.Opened && isClosed()) {
                     lockVaultOnly()
                 }
-                result
             }
         } finally {
             if (finished.compareAndSet(false, true)) {

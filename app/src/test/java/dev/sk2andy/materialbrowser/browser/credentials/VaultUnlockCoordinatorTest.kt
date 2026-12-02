@@ -12,7 +12,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -135,30 +136,32 @@ class VaultUnlockCoordinatorTest {
         try {
             val mainDispatcher = fakeMainExecutor.asCoroutineDispatcher()
             val ioDispatcher = fakeIoExecutor.asCoroutineDispatcher()
-            val lockVaultThread = AtomicReference<String>()
-            val lockSessionThread = AtomicReference<String>()
-            val onFailedThread = AtomicReference<String>()
+            val mainThread = AtomicReference<Thread>()
+            val lockVaultThread = AtomicReference<Thread>()
+            val lockSessionThread = AtomicReference<Thread>()
+            val onFailedThread = AtomicReference<Thread>()
             val finished = AtomicBoolean(false)
 
             val job = launch(mainDispatcher) {
+                mainThread.set(Thread.currentThread())
                 VaultUnlockCoordinator.executeUnlock(
                     isClosed = { true },
                     ioDispatcher = ioDispatcher,
                     unlock = { VaultOpenResult.Opened },
-                    lockVaultOnly = { lockVaultThread.set(Thread.currentThread().name) },
-                    lockSessionOnMain = { lockSessionThread.set(Thread.currentThread().name) },
+                    lockVaultOnly = { lockVaultThread.set(Thread.currentThread()) },
+                    lockSessionOnMain = { lockSessionThread.set(Thread.currentThread()) },
                     touchSession = {},
                     finished = finished,
                     onOpened = {},
-                    onFailed = { onFailedThread.set(Thread.currentThread().name) },
+                    onFailed = { onFailedThread.set(Thread.currentThread()) },
                 )
             }
             job.join()
 
-            assertEquals("fake-io", lockVaultThread.get())
-            assertEquals("fake-main", lockSessionThread.get())
-            assertEquals("fake-main", onFailedThread.get())
-            assertNotEquals(lockVaultThread.get(), lockSessionThread.get())
+            assertTrue(lockVaultThread.get().name.startsWith("fake-io"))
+            assertSame(mainThread.get(), lockSessionThread.get())
+            assertSame(mainThread.get(), onFailedThread.get())
+            assertNotSame(mainThread.get(), lockVaultThread.get())
         } finally {
             fakeMainExecutor.shutdownNow()
             fakeIoExecutor.shutdownNow()
@@ -172,16 +175,18 @@ class VaultUnlockCoordinatorTest {
         try {
             val mainDispatcher = fakeMainExecutor.asCoroutineDispatcher()
             val ioDispatcher = fakeIoExecutor.asCoroutineDispatcher()
+            val mainThread = AtomicReference<Thread>()
             val isClosedCalls = AtomicInteger(0)
             val lockVaultOnlyCount = AtomicInteger(0)
             val lockSessionOnMainCount = AtomicInteger(0)
-            val lockSessionThread = AtomicReference<String>()
+            val lockSessionThread = AtomicReference<Thread>()
             val touchedCount = AtomicInteger(0)
             val openedCount = AtomicInteger(0)
             val failedOutcome = AtomicReference<VaultOpenResult?>()
             val finished = AtomicBoolean(false)
 
             val job = launch(mainDispatcher) {
+                mainThread.set(Thread.currentThread())
                 VaultUnlockCoordinator.executeUnlock(
                     isClosed = {
                         // First check happens on IO inside withContext -> false;
@@ -192,7 +197,7 @@ class VaultUnlockCoordinatorTest {
                     unlock = { VaultOpenResult.Opened },
                     lockVaultOnly = { lockVaultOnlyCount.incrementAndGet() },
                     lockSessionOnMain = {
-                        lockSessionThread.set(Thread.currentThread().name)
+                        lockSessionThread.set(Thread.currentThread())
                         lockSessionOnMainCount.incrementAndGet()
                     },
                     touchSession = { touchedCount.incrementAndGet() },
@@ -205,7 +210,7 @@ class VaultUnlockCoordinatorTest {
 
             assertEquals(0, lockVaultOnlyCount.get())
             assertEquals(1, lockSessionOnMainCount.get())
-            assertEquals("fake-main", lockSessionThread.get())
+            assertSame(mainThread.get(), lockSessionThread.get())
             assertEquals(0, touchedCount.get())
             assertEquals(0, openedCount.get())
             assertEquals(VaultOpenResult.Opened, failedOutcome.get())
