@@ -219,7 +219,7 @@ class ContentBlockerDecisionRulesTest {
             buildString {
                 appendLine(AdvancedFilterRules.HEADER)
                 appendLine("# Rules: 2")
-                appendLine(advancedRule("B", "O", "adv-popup.example", "*", pages = "bank.example"))
+                appendLine(advancedRule("B", "P", "adv-popup.example", "*", pages = "bank.example"))
                 appendLine(advancedRule("B", "P", "*", "*", pages = "bank.example", behavior = "W"))
             },
         )
