@@ -105,6 +105,30 @@ class V5TokensTest {
             0.01f)
     }
 
+    @Test
+    fun `largeTitle caps effective scaling at 1_5x when font scale exceeds 1_5`() {
+        assertEquals(1.5f, V5Type.LARGE_TITLE_MAX_SCALE, EPSILON)
+        assertEquals(34f, V5Type.cappedLargeTitleSizeSp(34f, fontScale = 1.0f), EPSILON)
+        assertEquals(34f, V5Type.cappedLargeTitleSizeSp(34f, fontScale = 1.5f), EPSILON)
+        val at2x = V5Type.cappedLargeTitleSizeSp(34f, fontScale = 2.0f)
+        assertEquals(25.5f, at2x, EPSILON)
+        assertEquals(34f * 1.5f, at2x * 2.0f, EPSILON)
+        assertEquals(34f, V5Type.cappedLargeTitleSizeSp(34f, fontScale = Float.NaN), EPSILON)
+    }
+
+    @Test
+    fun `scaledIconDp grows with font scale and caps at iconMax`() {
+        assertEquals(24f, V5Sizes.scaledIconDp(24f, fontScale = 1.0f), EPSILON)
+        assertEquals(24f, V5Sizes.scaledIconDp(24f, fontScale = 0.85f), EPSILON)
+        assertEquals(30f, V5Sizes.scaledIconDp(24f, fontScale = 1.25f), EPSILON)
+        assertEquals(32f, V5Sizes.scaledIconDp(24f, fontScale = 2.0f), EPSILON)
+        assertEquals(30f, V5Sizes.scaledIconDp(20f, fontScale = 1.5f), EPSILON)
+        assertEquals(32f, V5Sizes.scaledIconDp(20f, fontScale = 2.0f), EPSILON)
+        assertEquals(24f, V5Sizes.scaledIconDp(20f, fontScale = 2.0f, maxDp = 24f), EPSILON)
+        assertEquals(0f, V5Sizes.scaledIconDp(0f, fontScale = 2.0f), EPSILON)
+        assertEquals(24f, V5Sizes.scaledIconDp(24f, fontScale = Float.NaN), EPSILON)
+    }
+
     private companion object {
         const val EPSILON = 0.01f
     }

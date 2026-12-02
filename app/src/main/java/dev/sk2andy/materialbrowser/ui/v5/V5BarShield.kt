@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import dev.sk2andy.materialbrowser.R
@@ -42,6 +43,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type.tabular
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import kotlinx.coroutines.delay
 
 /**
@@ -104,22 +106,25 @@ internal fun V5BarShield(
         activity.takeIf { activityVisible },
     ).joinToString(". ")
     val showsCount = !privateTab && blockedCount > 0 && LocalDensity.current.fontScale < COUNT_MAX_FONT_SCALE
+    val iconSize = v5IconSize(V5Sizes.iconSmall)
     Box(
         modifier
             .heightIn(min = V5Sizes.barCapsule)
             .widthIn(min = V5Sizes.barCapsule)
             .clip(V5Theme.shapes.full)
+            .testTag(PermissionRadarTestTags.ActivityBadge)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = V5Spacing.space2)
-            .semantics { contentDescription = description }
-            .testTag(PermissionRadarTestTags.ActivityBadge),
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            Modifier.graphicsLayer {
-                scaleX = pulse.value
-                scaleY = pulse.value
-            },
+            Modifier
+                .clearAndSetSemantics {}
+                .graphicsLayer {
+                    scaleX = pulse.value
+                    scaleY = pulse.value
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
         ) {
@@ -129,7 +134,7 @@ internal fun V5BarShield(
                         painterResource(R.drawable.ic_incognito_filled),
                         contentDescription = null,
                         tint = ink,
-                        modifier = Modifier.size(V5Sizes.iconSmall),
+                        modifier = Modifier.size(iconSize),
                     )
                 } else {
                     Icon(
@@ -140,7 +145,7 @@ internal fun V5BarShield(
                         },
                         contentDescription = null,
                         tint = ink,
-                        modifier = Modifier.size(V5Sizes.iconSmall),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
                 if (activityVisible) {

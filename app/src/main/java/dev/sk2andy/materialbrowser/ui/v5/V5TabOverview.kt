@@ -93,6 +93,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -398,7 +399,12 @@ private fun Header(query: String, onQueryChange: (String) -> Unit, onCloseAll: (
         )
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(VolaIcons.MoreHoriz, contentDescription = stringResource(R.string.cd_more_options), tint = colors.label)
+                Icon(
+                    VolaIcons.MoreHoriz,
+                    contentDescription = stringResource(R.string.cd_more_options),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
             // «More» offers closing every tab here, in red as an action that removes.
             V5PromptSheet(
@@ -703,7 +709,12 @@ private fun Toolbar(
                     .testTag(V5OverviewTestTags.NewTab),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(VolaIcons.Add, contentDescription = stringResource(R.string.cd_new_tab), tint = colors.label)
+                Icon(
+                    VolaIcons.Add,
+                    contentDescription = stringResource(R.string.cd_new_tab),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
         } else {
             // The bar keeps its layout: the chip stays centered.
@@ -811,10 +822,15 @@ private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Flo
     return entrance
 }
 
-/** Two cards a row on a phone, more on a wider window ([V5TabOverviewRules.columns]); cells share the rest. */
+/** Two cards a row on a phone (one on narrow screens at 180%+ font), more on wider windows; cells share the rest. */
 private object V5OverviewColumns : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = V5TabOverviewRules.columns(availableSize, V5Sizes.tabCardMinWidth.roundToPx(), spacing)
+        val count = V5TabOverviewRules.columns(
+            widthDp = availableSize.toDp().value,
+            fontScale = fontScale,
+            minCardDp = V5Sizes.tabCardMinWidth.value,
+            gapDp = spacing.toDp().value,
+        )
         val cells = availableSize - spacing * (count - 1)
         return List(count) { index -> cells / count + if (index < cells % count) 1 else 0 }
     }

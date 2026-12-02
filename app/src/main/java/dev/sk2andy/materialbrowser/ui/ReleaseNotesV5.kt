@@ -22,13 +22,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,8 +58,7 @@ internal fun ReleaseNotesScreenV5(
     onOpenLink: (String) -> Unit,
 ) {
     BackHandler(onBack = onDone)
-    VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < RELEASE_NOTES_DARK_LUMINANCE) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
         Column(
             Modifier
                 .fillMaxSize()
@@ -99,7 +96,6 @@ internal fun ReleaseNotesScreenV5(
                 )
             }
         }
-    }
 }
 
 @Composable
@@ -227,9 +223,6 @@ private fun ReleaseNotesBlockV5(block: ReleaseNotesBlock, onOpenLink: (String) -
         ReleaseNotesBlock.Divider -> HorizontalDivider(thickness = V5Spacing.hairline, color = colors.separator)
     }
 }
-
-/** Below this background luminance the shell is dark. */
-private const val RELEASE_NOTES_DARK_LUMINANCE = 0.5f
 
 private val PreviewNotes = """
 # Vola 0.4.0

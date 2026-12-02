@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -40,7 +38,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
@@ -71,12 +69,10 @@ internal fun SettingsHomeV5(
     /** The profile card under the search (canvas «Settings»); null leaves it out. */
     profileCard: (@Composable () -> Unit)? = null,
 ) {
-    val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_SHELL_LUMINANCE
     val byItem = entries.associateBy { it.item }
     val groups = V5SettingsHomeRules.groups(entries.map { it.item })
     var siteTint by rememberV5Preference(V5SiteTintSetting)
-    VolaV5Theme(dark = darkShell) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
         Column(
             Modifier
                 .fillMaxSize()
@@ -93,7 +89,7 @@ internal fun SettingsHomeV5(
                 }
                 Text(
                     stringResource(R.string.settings_title),
-                    style = V5Theme.type.largeTitle,
+                    style = V5Type.cappedLargeTitle(),
                     color = colors.label,
                     modifier = Modifier
                         .padding(horizontal = V5Spacing.marginPhone)
@@ -141,7 +137,6 @@ internal fun SettingsHomeV5(
                 }
             }
         }
-    }
 }
 
 /** «Search settings»: a field-shaped button into the current settings search. */
@@ -170,6 +165,3 @@ private fun SearchField(onSearch: () -> Unit) {
         )
     }
 }
-
-/** Below this background luminance the current theme is dark. */
-private const val DARK_SHELL_LUMINANCE = 0.5f

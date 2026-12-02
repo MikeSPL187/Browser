@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -35,7 +33,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionReques
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -75,9 +72,7 @@ internal fun FirefoxExtensionManagerV5(
     // A removed extension's page has nothing left to show: the list comes back.
     val open = state.snapshot.extensions.firstOrNull { it.id == openId }
     BackHandler { if (open != null) openId = null else onDismiss() }
-    val dark = MaterialTheme.colorScheme.background.luminance() < DARK_SHELL_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
         Column(
             Modifier
                 .fillMaxSize()
@@ -165,7 +160,6 @@ internal fun FirefoxExtensionManagerV5(
             ),
             onDismiss = { removingId = null },
         )
-    }
 }
 
 @Composable
@@ -366,5 +360,3 @@ internal object FirefoxExtensionManagerV5Rules {
         state.message?.let(::extensionManagerMessageRes),
     )
 }
-
-private const val DARK_SHELL_LUMINANCE = 0.5f

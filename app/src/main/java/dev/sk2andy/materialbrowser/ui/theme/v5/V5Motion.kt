@@ -107,6 +107,18 @@ object V5Motion {
 
     fun <T> reducedFade(): FiniteAnimationSpec<T> = tween(durationMillis = REDUCED_FADE_MILLIS)
 
-    /** False when the user removed animations (Settings → Accessibility → Remove animations). */
-    val animationsEnabled: Boolean get() = ValueAnimator.areAnimatorsEnabled()
+    /** App-level animations preference synced from [AppearanceSettings.animationsEnabled]. */
+    @Volatile
+    var preferenceAnimationsEnabled: Boolean = true
+
+    /** Pure rule combining app animation preference and system animator duration scale. */
+    fun isAnimationsEnabled(prefEnabled: Boolean, animatorScaleEnabled: Boolean): Boolean =
+        prefEnabled && animatorScaleEnabled
+
+    /** False when the user removed animations (system Accessibility or app Appearance settings). */
+    val animationsEnabled: Boolean
+        get() = isAnimationsEnabled(
+            prefEnabled = preferenceAnimationsEnabled,
+            animatorScaleEnabled = ValueAnimator.areAnimatorsEnabled(),
+        )
 }

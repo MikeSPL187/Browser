@@ -1,5 +1,7 @@
 package dev.sk2andy.materialbrowser.ui.theme.v5
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -165,6 +167,14 @@ object V5Sizes {
     val iconSmall: Dp = 20.dp
     val iconMax: Dp = 32.dp
 
+    /** Pure rule scaling an icon from [baseDp] with [fontScale] while capping at [maxDp]. */
+    fun scaledIconDp(baseDp: Float, fontScale: Float, maxDp: Float = 32f): Float {
+        if (baseDp <= 0f) return 0f
+        val safeMax = maxOf(baseDp, maxDp)
+        val scale = if (fontScale.isFinite() && fontScale > 1f) fontScale else 1f
+        return (baseDp * scale).coerceAtMost(safeMax)
+    }
+
     /** The dot of a tab group, and of profiles in an overflowing switcher. */
     val dot: Dp = 8.dp
     /** The border of a tab card in a colored group. */
@@ -288,3 +298,8 @@ object V5Sizes {
     val syncScanFrame: Dp = 252.dp
     val syncScanFrameBorder: Dp = 3.dp
 }
+
+/** Scales an icon gently with system font scale, capped at [max] ([V5Sizes.iconMax] = 32 dp). */
+@Composable
+fun v5IconSize(base: Dp, max: Dp = V5Sizes.iconMax): Dp =
+    V5Sizes.scaledIconDp(base.value, LocalDensity.current.fontScale, max.value).dp

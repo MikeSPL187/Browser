@@ -65,6 +65,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -404,7 +406,11 @@ private fun Pinned(
                 modifier = Modifier.testTag(V5NewTabTestTags.PinnedNote),
             )
         }
-        V5NewTabRules.rows(shown.size, canAdd = state.canAdd && !editing).forEach { row ->
+        val columns = V5NewTabRules.columns(
+            widthDp = LocalConfiguration.current.screenWidthDp.toFloat(),
+            fontScale = LocalDensity.current.fontScale,
+        )
+        V5NewTabRules.rows(shown.size, canAdd = state.canAdd && !editing, columns = columns).forEach { row ->
             val lifted = row.any { it is V5NewTabRules.Cell.Site && shown[it.index] == dragId }
             Row(Modifier.fillMaxWidth().zIndex(if (lifted) 1f else 0f)) {
                 row.forEach { cell ->
@@ -498,7 +504,7 @@ private fun Pinned(
                         V5NewTabRules.Cell.Add -> AddTile(onAdd, cellModifier, inviting = state.fresh != null)
                     }
                 }
-                repeat(V5Sizes.PINNED_COLUMNS - row.size) {
+                repeat(columns - row.size) {
                     if (state.fresh != null) V5FreshSlot(Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                 }
             }

@@ -47,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -101,8 +100,7 @@ import dev.sk2andy.materialbrowser.reader.ReaderStudioSession
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
-import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
-import dev.sk2andy.materialbrowser.ui.theme.auraBrush
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import eightbitlab.com.blurview.BlurTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -329,14 +327,6 @@ internal fun BrowserScreen(
                 ?.asImageBitmap()
                 ?.let { bitmap -> ProfileWallpaperRuntime(bitmap, wallpaper) }
         }
-    val tabSwitcherWallpaperRuntime = activeLocalProfile
-        ?.tabSwitcherWallpaper
-        ?.let { wallpaper ->
-            controller.activeProfileTabSwitcherWallpaperBitmap
-                ?.takeIf { bitmap -> !bitmap.isRecycled }
-                ?.asImageBitmap()
-                ?.let { bitmap -> ProfileWallpaperRuntime(bitmap, wallpaper) }
-        }
     val visibleProfiles = if (controller.profilesEnabled) {
         controller.localBrowserProfiles
     } else {
@@ -359,13 +349,6 @@ internal fun BrowserScreen(
     }
     val linkPeekAddressBarExpanded = controller.contentActions.isLinkPeekVisible ||
         keepLinkPeekAddressBarExpanded
-    val blankTabModeProgress = rememberBlankTabModeProgress(
-        tabId = selectedTab.id,
-        incognito = selectedTab.isIncognito,
-    )
-    var blankTabModeRevealOrigin by remember(selectedTab.id) {
-        mutableStateOf(Offset.Unspecified)
-    }
     val context = LocalContext.current
     val readerLibraryRepository = remember(context) { ReaderLibraryRepository.get(context) }
     val accessibilityManager = remember(context) {
@@ -1199,7 +1182,7 @@ internal fun BrowserScreen(
             .onGloballyPositioned { coordinates ->
                 browserRootBottomInWindowPx = coordinates.boundsInWindow().bottom.roundToInt()
             }
-            .background(VolaTheme.auraBrush)
+            .background(V5Theme.colors.background)
             .hiddenUnderModal(controller.contentActions.isLinkPeekVisible || LocalBrowserUnderFirstRun.current).linkGlancePageScale(),
     ) {
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
@@ -1430,12 +1413,9 @@ internal fun BrowserScreen(
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
             if (afterFirstFrame || tabOverviewVisible) StartupComposition("TabOverview") { TabOverview(
                 controller = controller,
-                backgroundWallpaper = tabSwitcherWallpaperRuntime,
                 visible = tabOverviewVisible,
-                bottomBarTopPx = bottomBarTopPx,
                 onClose = closeTabOverview,
                 onSelect = ::selectOverviewTab,
-                onSelectDismissAnchor = ::selectOverviewTab,
                 onNewTab = {
                     val previousTabId = controller.selectedTabId
                     openNewTabAndEdit()
@@ -1446,17 +1426,6 @@ internal fun BrowserScreen(
                     openNewTabAndEdit(isIncognito = true)
                     if (controller.selectedTabId != previousTabId) closeTabOverview()
                 },
-                onOpenSettings = { openSettings(SettingsDestination.Home) },
-                onOpenSyncSettings = { openSettings(SettingsDestination.Sync) },
-                onEditProfileWallpaper = ::openProfileWallpaperEditor,
-                onConfigureCreatedProfile = { profileId, options ->
-                    configureProfile(
-                        profileId = profileId,
-                        wallpaperTargets = options.wallpaperTargets.toList(),
-                        protection = options.protection,
-                    )
-                },
-                destinationChromeVisible = overviewDestinationChromeVisible,
                 onEntryHeroStarted = { animated ->
                     overviewMorphJob?.cancel()
                     overviewMorphProgress.floatValue = 0f
@@ -1474,9 +1443,6 @@ internal fun BrowserScreen(
                     }
                 },
                 onEntryHeroCompleted = { overviewEntryHeroCompleted = true },
-                onExitHeroVisibilityChanged = { overviewExitHeroVisible = it },
-                onToggleFavoriteTab = toggleFavoriteWithFeedback,
-                onSnoozeTab = { tabId -> snoozeTabId = tabId },
             ) }
         }
 

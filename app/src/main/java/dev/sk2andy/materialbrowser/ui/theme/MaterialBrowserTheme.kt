@@ -141,7 +141,7 @@ fun MaterialBrowserTheme(
  * uses the high-contrast variant of the workspace scheme.
  */
 @Composable
-private fun rememberSystemHighContrast(): Boolean =
+internal fun rememberSystemHighContrast(): Boolean =
     if (
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
         !LocalInspectionMode.current

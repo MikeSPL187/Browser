@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -39,7 +37,6 @@ import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -85,9 +82,7 @@ internal fun UserscriptManagementV5(
         busy = false
         actionError = error
     }
-    val dark = MaterialTheme.colorScheme.background.luminance() < USERSCRIPT_DARK_SHELL_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
         Column(
             modifier
                 .fillMaxSize()
@@ -187,7 +182,6 @@ internal fun UserscriptManagementV5(
                 }
             },
         )
-    }
 }
 
 /** What the editor opens with: the script to replace ([id], none for a new one) and its source. */
@@ -523,5 +517,3 @@ internal object UserscriptManagementV5Rules {
         actionError?.let(::UserscriptNotice),
     )
 }
-
-private const val USERSCRIPT_DARK_SHELL_LUMINANCE = 0.5f

@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRules
 import dev.sk2andy.materialbrowser.data.HistoryEntry
+import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryTestTags
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,19 +39,21 @@ class HistoryLibraryV5InstrumentedTest {
 
     private fun show(history: List<HistoryEntry> = listOf(visit)) {
         composeRule.setContent {
-            HistoryLibraryV5(
-                profileId = "personal",
-                history = history,
-                recallMatches = emptyList(),
-                onRecallQuery = { _, _ -> },
-                onDelete = { calls += "delete ${it.title}" },
-                onClear = { calls += "clear" },
-                onOpen = { calls += "open" },
-                onSwitch = {},
-                onClose = {},
-                onNewTab = { calls += "new tab" },
-                profileName = "Учёба",
-            )
+            VolaV5Theme {
+                HistoryLibraryV5(
+                    profileId = "personal",
+                    history = history,
+                    recallMatches = emptyList(),
+                    onRecallQuery = { _, _ -> },
+                    onDelete = { calls += "delete ${it.title}" },
+                    onClear = { calls += "clear" },
+                    onOpen = { calls += "open" },
+                    onSwitch = {},
+                    onClose = {},
+                    onNewTab = { calls += "new tab" },
+                    profileName = "Учёба",
+                )
+            }
         }
         composeRule.waitForIdle()
     }
