@@ -264,7 +264,8 @@ class BrowserSessionStoreSingletonTest {
             val externalRaw = """[{"id":"$DEFAULT_PROFILE_ID","emoji":"C","name":"Default"}]"""
             prefs.edit().putString(BrowserSessionStore.KEY_PROFILES, externalRaw).commit()
             assertFalse(store.loadStoredProfiles().hasUnreadableEntries)
-            assertEquals(2, prefs.readCount(BrowserSessionStore.KEY_PROFILES))
+            // Reads: (1) initial store.loadStoredProfiles, (2) freshReader.loadStoredProfiles, (3) post-invalidation reload.
+            assertEquals(3, prefs.readCount(BrowserSessionStore.KEY_PROFILES))
         } finally {
             ioExecutor.shutdownNow()
         }
