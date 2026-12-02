@@ -418,7 +418,7 @@ internal class GeckoViewRuntimeHandle private constructor(
                     ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
                 )
                 .build()
-            val store = BrowserSessionStore(appContext)
+            val store = BrowserSessionStore.getInstance(appContext)
             val runtimeSettings = GeckoRuntimeSettingsFactory.create(
                 contentBlocking = contentBlocking,
                 dnsOverHttpsSettings = store.loadDnsOverHttpsSettings(),

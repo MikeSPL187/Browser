@@ -480,7 +480,7 @@ class BrowserControllerProfilesInstrumentedTest {
         activeProfileId: String,
     ): BrowserSessionStore {
         clear(activity)
-        return BrowserSessionStore(activity).also { store ->
+        return BrowserSessionStore.getInstance(activity).also { store ->
             store.saveProfiles(profiles, activeProfileId)
             store.saveTabs(
                 tabs = listOf(

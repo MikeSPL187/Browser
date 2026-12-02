@@ -38,7 +38,7 @@ class BrowserControllerSearchSettingsInstrumentedTest {
     @Test
     fun disablingHistorySuggestionsHidesStoredHistoryAndPersistsChoice() {
         activityRule.scenario.onActivity { activity ->
-            BrowserSessionStore(activity).saveHistory(
+            BrowserSessionStore.getInstance(activity).saveHistory(
                 listOf(
                     HistoryEntry(
                         url = HISTORY_URL,
@@ -54,7 +54,7 @@ class BrowserControllerSearchSettingsInstrumentedTest {
 
                 assertFalse(browserController.isHistorySuggestionsEnabled)
                 assertFalse(browserController.historySuggestionUrls("history").contains(HISTORY_URL))
-                assertFalse(BrowserSessionStore(activity).loadHistorySuggestionsEnabled())
+                assertFalse(BrowserSessionStore.getInstance(activity).loadHistorySuggestionsEnabled())
             }
         }
     }

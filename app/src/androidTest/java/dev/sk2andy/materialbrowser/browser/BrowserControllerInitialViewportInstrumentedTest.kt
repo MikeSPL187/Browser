@@ -41,7 +41,7 @@ class BrowserControllerInitialViewportInstrumentedTest {
                 controller?.destroy()
                 controller = null
             } finally {
-                val store = BrowserSessionStore(composeRule.activity)
+                val store = BrowserSessionStore.getInstance(composeRule.activity)
                 originalEngineKind?.let { kind ->
                     assertTrue(store.saveAndroidBrowserEngineKind(kind))
                 }
@@ -78,7 +78,7 @@ class BrowserControllerInitialViewportInstrumentedTest {
         }.use { server ->
             lateinit var host: FrameLayout
             composeRule.runOnIdle {
-                val store = BrowserSessionStore(composeRule.activity)
+                val store = BrowserSessionStore.getInstance(composeRule.activity)
                 originalEngineKind = store.loadAndroidBrowserEngineKind()
                 originalHistoryRecordingMode = store.loadHistoryRecordingMode()
                 store.loadTabs().let { (tabs, selectedTabId) ->

@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionStateListener
@@ -179,6 +180,42 @@ class GeckoBrowserEngineAdapterTest {
         adapter.execute(BrowserEngineCommands.close())
         assertNull(adapter.sessionStateSnapshot())
         assertFalse(adapter.restoreSessionState("{stale}"))
+    }
+
+    @Test
+    fun `engine-neutral EngineSessionState capture and restore stay behind Gecko adapter`() {
+        val session = FakeGeckoBrowserSession().apply { serializedState = "{encoded-gecko}" }
+        val adapter = GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { },
+        )
+
+        assertEquals(
+            EngineSessionState.Encoded("{encoded-gecko}"),
+            adapter.captureSessionState(transient = false),
+        )
+        assertEquals(
+            EngineSessionState.Encoded("{encoded-gecko}"),
+            adapter.captureSessionState(transient = true),
+        )
+        assertTrue(adapter.restoreEngineSessionState(EngineSessionState.Encoded("{restored-gecko}")))
+        assertEquals("{restored-gecko}", session.restoredState)
+
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        val platformBundle = allocateInstance.invoke(theUnsafe, android.os.Bundle::class.java) as android.os.Bundle
+        assertFalse(
+            adapter.restoreEngineSessionState(
+                EngineSessionState.PlatformBundle(platformBundle, expectedUrl = "https://example.com/"),
+            ),
+        )
+        assertEquals("{restored-gecko}", session.restoredState)
+
+        adapter.execute(BrowserEngineCommands.close())
+        assertNull(adapter.captureSessionState(transient = false))
+        assertFalse(adapter.restoreEngineSessionState(EngineSessionState.Encoded("{closed}")))
     }
 
     @Test

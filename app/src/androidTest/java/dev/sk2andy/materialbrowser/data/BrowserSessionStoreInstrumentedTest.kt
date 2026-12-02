@@ -1442,4 +1442,26 @@ class BrowserSessionStoreInstrumentedTest {
         preferences.edit().putString("external_app_link_handling", "unknown").commit()
         assertEquals(ExternalAppLinkHandling.Automatic, store.loadExternalAppLinkHandling())
     }
+    @Test
+    fun concurrentGetInstanceReturnsSingleProcessSingletonBackedByApplicationContext() {
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val startGate = java.util.concurrent.CountDownLatch(1)
+        val instances = java.util.concurrent.ConcurrentHashMap.newKeySet<BrowserSessionStore>()
+        try {
+            val futures = (0 until 8).map {
+                workers.submit {
+                    startGate.await()
+                    val wrapped = android.content.ContextWrapper(context)
+                    instances += BrowserSessionStore.getInstance(wrapped)
+                }
+            }
+            startGate.countDown()
+            futures.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+        } finally {
+            workers.shutdownNow()
+        }
+
+        assertEquals(1, instances.size)
+        assertEquals(BrowserSessionStore.getInstance(context.applicationContext), instances.single())
+    }
 }

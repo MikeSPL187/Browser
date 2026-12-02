@@ -67,7 +67,7 @@ class HistoryActivity : ComponentActivity() {
         }
         BrowsingHistoryLifecycle.install(application)
         enableEdgeToEdge()
-        val store = BrowserSessionStore(this)
+        val store = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val (storedProfiles, storedActiveProfileId) = store.loadProfiles()
@@ -150,7 +150,7 @@ class HistoryActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val currentAccessibleProfileIds = BrowserSessionStore(this).let { store ->
+        val currentAccessibleProfileIds = BrowserSessionStore.getInstance(this).let { store ->
             val (storedProfiles) = store.loadProfiles()
             val configuredProfiles = if (store.loadProfilesEnabled()) {
                 storedProfiles

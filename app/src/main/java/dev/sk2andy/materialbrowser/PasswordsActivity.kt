@@ -214,7 +214,7 @@ class PasswordsActivity : FragmentActivity() {
 
     /** System WebView fills sites through Android's autofill service; the screen says so. */
     private val systemFillOnly: Boolean by lazy {
-        BrowserSessionStore(this).loadAndroidBrowserEngineKind() == AndroidBrowserEngineKind.SystemWebView
+        BrowserSessionStore.getInstance(this).loadAndroidBrowserEngineKind() == AndroidBrowserEngineKind.SystemWebView
     }
     private var isFullImmersiveModeEnabled = false
 
@@ -226,7 +226,7 @@ class PasswordsActivity : FragmentActivity() {
         }
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
-        val store = BrowserSessionStore(this)
+        val store = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = store.loadAppearanceSettings()
@@ -773,7 +773,7 @@ class PasswordsActivity : FragmentActivity() {
         if (logins.isNotEmpty() && !vault.isUnlocked) {
             // Without a screen lock there is no vault at all: bookmarks must not wait for one too.
             val moved = favorites.isNotEmpty() &&
-                (BrowserSessionStore(this).mergeImportedFavoritesCommitted(favorites)?.importedCount ?: 0) > 0
+                (BrowserSessionStore.getInstance(this).mergeImportedFavoritesCommitted(favorites)?.importedCount ?: 0) > 0
             if (moved) FavoriteLibrarySignal.markChanged()
             return ImportOutcome.NeedsVault(passwordFiles, bookmarksImported = moved)
         }
@@ -781,7 +781,7 @@ class PasswordsActivity : FragmentActivity() {
             ImportOutcome.Done(PasswordsRoute.ImportGuide(source, problem ?: fallback))
         if (logins.isEmpty() && favorites.isEmpty()) return problem(PasswordImportProblem.NoLogins)
 
-        val merged = if (favorites.isEmpty()) null else BrowserSessionStore(this).mergeImportedFavoritesCommitted(favorites)
+        val merged = if (favorites.isEmpty()) null else BrowserSessionStore.getInstance(this).mergeImportedFavoritesCommitted(favorites)
         if (merged != null && merged.importedCount > 0) FavoriteLibrarySignal.markChanged()
         val summary = if (logins.isEmpty()) {
             null

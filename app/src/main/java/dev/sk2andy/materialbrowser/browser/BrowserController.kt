@@ -134,6 +134,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.safety.BackToSafety
 import dev.sk2andy.materialbrowser.browser.safety.DangerousSiteGuard
 import dev.sk2andy.materialbrowser.browser.safety.ota.SignedListOtaScheduler
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPictureInPictureRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
@@ -145,7 +146,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingInteractionDelegat
 import dev.sk2andy.materialbrowser.browser.engine.GeckoViewInsetHost
 import dev.sk2andy.materialbrowser.browser.engine.GeckoViewInsetRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoViewInsets
-import dev.sk2andy.materialbrowser.browser.systemwebview.SystemWebViewBrowserEngineFactory
 import dev.sk2andy.materialbrowser.browser.integration.AssistantSummaryLauncher
 import dev.sk2andy.materialbrowser.browser.integration.AssistantSummaryRequest
 import dev.sk2andy.materialbrowser.browser.integration.AssistantSummaryResult
@@ -299,13 +299,9 @@ class BrowserController(
     private val closeAllPrivateTabsCallback: () -> Int = ::closeAllPrivateTabs
 
     val browserEngineKind: AndroidBrowserEngineKind =
-        BrowserSessionStore(activity.applicationContext).loadAndroidBrowserEngineKind()
+        BrowserSessionStore.getInstance(activity.applicationContext).loadAndroidBrowserEngineKind()
 
-    internal val browserEngineCapabilities = AndroidBrowserEngineRules.capabilities(
-        kind = browserEngineKind,
-        systemWebViewToppingsSupported = browserEngineKind != AndroidBrowserEngineKind.SystemWebView ||
-            SystemWebViewBrowserEngineFactory.isToppingsSupported(),
-    )
+    internal val browserEngineCapabilities = engineFlavor.capabilitiesFor(browserEngineKind)
 
     val usesGeckoEngine: Boolean
         get() = browserEngineCapabilities.firefoxExtensions
@@ -952,7 +948,7 @@ class BrowserController(
             override fun notifyMediaStateChanged() = this@BrowserController.notifyMediaStateChanged()
         },
     )
-    private val transientPlatformViewStates = mutableMapOf<String, Bundle>()
+    private val transientEngineSessionStates = mutableMapOf<String, EngineSessionState>()
     private val geckoViewBindings = mutableMapOf<FrameLayout, GeckoViewBinding>()
     private val geckoViewMutationHosts = mutableSetOf<FrameLayout>()
     private val geckoViewSessionsBeingReleased = mutableSetOf<AndroidBrowserEngineSessionPort>()
@@ -960,15 +956,7 @@ class BrowserController(
         mutableMapOf<FrameLayout, PendingGeckoViewAttach>()
     private var isGeckoViewBindingMutationInProgress = false
     private val browserEngineSessionFactoryLazy = lazy<AndroidBrowserEngineFactory>(LazyThreadSafetyMode.NONE) {
-        val factory = if (BuildConfig.SYSTEM_WEBVIEW_ONLY) {
-            SystemWebViewBrowserEngineFactory(activity)
-        } else when (browserEngineKind) {
-            AndroidBrowserEngineKind.GeckoView ->
-                engineFlavor.createGeckoSessionFactory(activity.applicationContext)
-                    ?: SystemWebViewBrowserEngineFactory(activity)
-            AndroidBrowserEngineKind.SystemWebView ->
-                SystemWebViewBrowserEngineFactory(activity)
-        }
+        val factory = engineFlavor.createSessionFactory(activity, browserEngineKind)
         attachEngineFactory(factory)
         factory
     }
@@ -1230,10 +1218,7 @@ class BrowserController(
     var workspaceDeletionFailures by mutableIntStateOf(0)
         private set
     private val pendingProfileIsolationChanges = mutableSetOf<String>()
-    internal val store = BrowserSessionStore(
-        context = activity,
-        defaultResidentTabLimit = adaptiveDefaultResidentTabLimit(),
-    )
+    internal val store = BrowserSessionStore.getInstance(activity)
     val splitView = SplitViewController { tabId ->
         // The tab left Split View: it is in the background again, unless it is the selected one.
         if (tabId != selectedTabId) browserEngineSessions[tabId]?.setActive(false)
@@ -1991,7 +1976,9 @@ class BrowserController(
         blockerSettings = workerSettings
         inactiveTabLifetime = store.loadInactiveTabLifetime()
         searxngSettings = store.loadSearxngSettings()
-        residentTabLimit = store.loadResidentTabLimit()
+        residentTabLimit = store.loadResidentTabLimit(
+            defaultLimit = adaptiveDefaultResidentTabLimit(),
+        )
         searchEngine = store.loadSearchEngine()
         pageTranslationProvider = store.loadPageTranslationProvider()
         linkLongPressAction = store.loadLinkLongPressAction()
@@ -2023,8 +2010,7 @@ class BrowserController(
         publishBrowserChromeScrollDispatchMode(
             developerSettings.browserChromeScrollDispatchMode,
         )
-        isProfileIsolationSupportedState = usesGeckoEngine ||
-            SystemWebViewBrowserEngineFactory.supportsMultiProfile()
+        isProfileIsolationSupportedState = engineFlavor.supportsMultiProfile(browserEngineKind)
         isVideoAutoplayBlocked =
             isVideoAutoplayBlockingSupported && store.loadVideoAutoplayBlocked()
         appearanceSettings = store.loadAppearanceSettings()
@@ -8518,6 +8504,7 @@ class BrowserController(
         permissionAccess.clearActive()
         permissionAccess.touch()
         browserEngineSessions.forEach(::persistBrowserEngineSessionState)
+        store.flushSessionPersist()
         residentSessionAccess.onBackground()
     }
 
@@ -8689,6 +8676,7 @@ class BrowserController(
         siteDomainSettings.forEach(ProfileSiteDomains::clearPrivate)
         if (startupCoordinator.canPersistFilterRulesOnDestroy()) savePersistentFilterRules()
         persist()
+        store.flushSessionPersist()
         federatedLoginPopupTabIds.clear()
         federatedLoginCompatibilityTabIds.clear()
         destroyLinkPeekPreviewSessions()
@@ -8863,7 +8851,7 @@ class BrowserController(
                     isIncognito = tab.isIncognito,
                     canRestorePersisted = canRestorePersisted,
                     replacesInitialAmpUrl = replacesInitialAmpUrl,
-                    transientPlatformState = transientPlatformViewStates.remove(tab.id),
+                    transientState = transientEngineSessionStates.remove(tab.id),
                     session = session,
                     canApplyAsync = {
                         !destroyed && browserEngineSessions[tab.id] === session &&
@@ -10686,19 +10674,19 @@ class BrowserController(
             webViewStateRepository.delete(tabId)
             return
         }
-        if (!usesGeckoEngine) {
-            session.platformViewStateSnapshot()?.let { state ->
-                webViewStateRepository.save(tabId, state)
+        when (val captured = session.captureSessionState(transient = false)) {
+            is EngineSessionState.PlatformBundle -> webViewStateRepository.save(tabId, captured.bundle)
+            is EngineSessionState.Encoded -> {
+                val snapshot = GeckoSessionStateSnapshotRules.forPersistence(
+                    tabId = tab.id,
+                    profileId = tab.profileId,
+                    isPrivate = false,
+                    encodedState = captured.payload,
+                ) ?: return
+                geckoSessionStateStore.save(snapshot)
             }
-            return
+            null -> Unit
         }
-        val snapshot = GeckoSessionStateSnapshotRules.forPersistence(
-            tabId = tab.id,
-            profileId = tab.profileId,
-            isPrivate = false,
-            encodedState = session.sessionStateSnapshot(),
-        ) ?: return
-        geckoSessionStateStore.save(snapshot)
     }
 
     private fun onBrowserEngineScroll(
@@ -11603,13 +11591,17 @@ class BrowserController(
         val reconciledStacks = TabStackRules.sanitized(tabStacks, tabs)
         if (reconciledStacks != tabStacks) tabStacks.replaceWith(reconciledStacks)
         val persistentTabs = persistableTabs(tabs)
-        store.saveTabs(persistentTabs, selectedTabId)
-        store.saveTabStacks(tabStacks, persistentTabs)
         val persistentProfiles = localProfiles
         val persistentActiveProfileId = activeProfileId
             .takeIf { id -> persistentProfiles.any { it.id == id } }
             ?: persistentProfiles.first().id
-        store.saveProfiles(persistentProfiles, persistentActiveProfileId)
+        store.scheduleSessionPersist(
+            tabs = persistentTabs,
+            selectedTabId = selectedTabId,
+            tabStacks = tabStacks,
+            profiles = persistentProfiles,
+            activeProfileId = persistentActiveProfileId,
+        )
     }
 
     /**
@@ -12191,14 +12183,14 @@ class BrowserController(
         val tabIds = browserEngineSessions.keys.toSet()
         if (tabIds.isEmpty()) return
         browserEngineSessions.forEach { (tabId, session) ->
-            session.transientPlatformViewStateSnapshot()?.let { state ->
-                transientPlatformViewStates[tabId] = state
+            session.captureSessionState(transient = true)?.let { state ->
+                transientEngineSessionStates[tabId] = state
             }
         }
         try {
             recreateEngineSessions(tabIds, reloadImmediately = true)
         } finally {
-            transientPlatformViewStates.keys.removeAll(tabIds)
+            transientEngineSessionStates.keys.removeAll(tabIds)
         }
     }
 
