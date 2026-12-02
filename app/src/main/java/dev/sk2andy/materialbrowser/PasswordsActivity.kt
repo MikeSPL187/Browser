@@ -27,13 +27,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.credentials.VaultBiometricPromptRunner
 import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
+import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreBiometricKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreVaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.LocalCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.RecoveryPhrase
 import dev.sk2andy.materialbrowser.browser.credentials.vault.RecoveryPhraseKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultOpenResult
+import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultSlotType
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginDraft
@@ -540,7 +543,7 @@ class PasswordsActivity : FragmentActivity() {
     }
 
     private fun startSetup() {
-        if (!canAuthenticate()) {
+        if (!VaultBiometricPromptRunner.canAuthenticate(this)) {
             model.message = R.string.passwords_no_screen_lock
             return
         }
@@ -557,50 +560,78 @@ class PasswordsActivity : FragmentActivity() {
             model.route = route.copy(wrong = true)
             return
         }
-        authenticate {
-            runBusy {
-                val recovery = RecoveryPhraseKeyWrapper(route.phrase, random)
-                // The device slot comes first: it must be wrapped inside the short window after the prompt.
-                val result = withContext(Dispatchers.Default) {
-                    vault.create(listOf(KeystoreVaultKeyWrapper(), recovery)).also { recovery.forget() }
-                }
-                when (result) {
-                    VaultOpenResult.Opened -> opened()
-                    VaultOpenResult.AlreadyExists -> model.route = PasswordsRoute.Locked
-                    else -> {
-                        model.message = R.string.passwords_failed
-                        model.route = PasswordsRoute.Intro
+        VaultBiometricPromptRunner.authenticateForCreate(
+            activity = this,
+            isClosed = { isDestroyed || isFinishing },
+            onWrapperReady = { deviceWrapper ->
+                runBusy {
+                    val recovery = RecoveryPhraseKeyWrapper(route.phrase, random)
+                    // The device/biometric slot comes first: CryptoObject / short auth window.
+                    val result = withContext(Dispatchers.Default) {
+                        vault.create(listOf(deviceWrapper, recovery)).also { recovery.forget() }
+                    }
+                    when (result) {
+                        VaultOpenResult.Opened -> opened()
+                        VaultOpenResult.AlreadyExists -> model.route = PasswordsRoute.Locked
+                        else -> {
+                            model.message = R.string.passwords_failed
+                            model.route = PasswordsRoute.Intro
+                        }
                     }
                 }
-            }
-        }
+            },
+            onNoScreenLock = { model.message = R.string.passwords_no_screen_lock },
+            onError = { text -> text?.let { model.message = it } },
+        )
     }
 
     private fun unlock() {
-        if (!canAuthenticate()) {
-            model.message = R.string.passwords_no_screen_lock
-            return
-        }
-        authenticate {
-            runBusy {
-                model.unlocking = true
-                val result = try {
-                    withContext(Dispatchers.IO) { vault.unlock(KeystoreVaultKeyWrapper()) }
-                } finally {
-                    model.unlocking = false
-                }
-                when (result) {
-                    VaultOpenResult.Opened -> opened()
-                    VaultOpenResult.Refused, VaultOpenResult.NoSlot -> {
+        if (model.busy) return
+        lifecycleScope.launch {
+            val (slotTypes, biometricPayload) = withContext(Dispatchers.IO) {
+                vault.slotTypes() to vault.slotPayload(VaultSlotType.BIOMETRIC)
+            }
+            if (!vault.exists) {
+                model.route = PasswordsRoute.Intro
+                return@launch
+            }
+            VaultBiometricPromptRunner.authenticateForUnlock(
+                activity = this@PasswordsActivity,
+                slotTypes = slotTypes,
+                biometricSlotPayload = biometricPayload,
+                isClosed = { isDestroyed || isFinishing },
+                onWrapperReady = { wrapper ->
+                    runBusy {
+                        model.unlocking = true
+                        val result = try {
+                            withContext(Dispatchers.IO) { vault.unlock(wrapper) }
+                        } finally {
+                            model.unlocking = false
+                        }
+                        when (result) {
+                            VaultOpenResult.Opened -> opened()
+                            VaultOpenResult.Refused, VaultOpenResult.NoSlot -> {
+                                model.deviceKeyLost = true
+                                model.message = R.string.passwords_device_key_lost
+                            }
+                            VaultOpenResult.Missing -> model.route = PasswordsRoute.Intro
+                            // Locked or erased while it opened: the screen already shows that.
+                            VaultOpenResult.Superseded -> Unit
+                            else -> model.message = R.string.passwords_failed
+                        }
+                    }
+                },
+                onNoScreenLock = { model.message = R.string.passwords_no_screen_lock },
+                onKeyLostOrRefused = { outcome ->
+                    if (outcome == VaultOpenResult.Refused || outcome == VaultOpenResult.NoSlot) {
                         model.deviceKeyLost = true
                         model.message = R.string.passwords_device_key_lost
+                    } else {
+                        model.message = R.string.passwords_failed
                     }
-                    VaultOpenResult.Missing -> model.route = PasswordsRoute.Intro
-                    // Locked or erased while it opened: the screen already shows that.
-                    VaultOpenResult.Superseded -> Unit
-                    else -> model.message = R.string.passwords_failed
-                }
-            }
+                },
+                onError = { text -> text?.let { model.message = it } },
+            )
         }
     }
 
@@ -625,21 +656,36 @@ class PasswordsActivity : FragmentActivity() {
         }
     }
 
-    /** After the phrase opened the vault, a fresh device key replaces the lost one. */
+    /** After the phrase opened the vault, a fresh device/biometric key replaces the lost one. */
     private fun rebindDevice() {
-        if (!canAuthenticate()) return
+        if (!VaultBiometricPromptRunner.canAuthenticate(this)) return
         val state = model
         val vaultRef = vault
-        authenticate {
-            state.viewModelScope.launch {
-                val device = KeystoreVaultKeyWrapper()
-                val result = withContext(Dispatchers.IO) {
-                    device.deleteKey()
-                    vaultRef.replaceSlot(device)
+        VaultBiometricPromptRunner.authenticateForCreate(
+            activity = this,
+            isClosed = { isDestroyed || isFinishing },
+            onWrapperReady = { wrapper ->
+                state.viewModelScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        if (wrapper.slotType == VaultSlotType.BIOMETRIC) {
+                            vaultRef.replaceSlot(wrapper, removeSlotTypes = setOf(VaultSlotType.DEVICE)).also {
+                                if (it == VaultOpenResult.Opened) KeystoreVaultKeyWrapper().deleteKey()
+                            }
+                        } else {
+                            KeystoreVaultKeyWrapper().deleteKey()
+                            vaultRef.replaceSlot(wrapper, removeSlotTypes = setOf(VaultSlotType.BIOMETRIC)).also {
+                                if (it == VaultOpenResult.Opened) KeystoreBiometricKeyWrapper().deleteKey()
+                            }
+                        }
+                    }
+                    if (result == VaultOpenResult.Opened) state.deviceKeyLost = false
                 }
-                if (result == VaultOpenResult.Opened) state.deviceKeyLost = false
-            }
-        }
+            },
+            onNoScreenLock = {},
+            onError = { text ->
+                text?.let { Toast.makeText(this@PasswordsActivity, it, Toast.LENGTH_LONG).show() }
+            },
+        )
     }
 
     private fun opened() {
@@ -833,7 +879,12 @@ class PasswordsActivity : FragmentActivity() {
 
     private fun erase() = runBusy {
         val erased = withContext(Dispatchers.IO) {
-            vault.destroy().also { done -> if (done) KeystoreVaultKeyWrapper().deleteKey() }
+            vault.destroy().also { done ->
+                if (done) {
+                    KeystoreVaultKeyWrapper().deleteKey()
+                    KeystoreBiometricKeyWrapper().deleteKey()
+                }
+            }
         }
         if (erased) {
             CredentialVaultSession.lockNow()

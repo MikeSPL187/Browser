@@ -124,4 +124,59 @@ class DownloadSafetyGateTest {
         assertNull(DownloadSafetyGate.hostOf(null))
         assertNull(DownloadSafetyGate.hostOf("not a url"))
     }
+
+    @Test
+    fun `hold flags DangerousSite when isDangerousUrl returns true`() {
+        val gate = DownloadSafetyGate(isDangerousUrl = { it.contains("evil.example") })
+        val request = BrowserDownloadRequest(
+            url = "https://evil.example/report.pdf",
+            fileName = "report.pdf",
+            mimeType = "application/pdf",
+        )
+
+        assertTrue(gate.hold(request, save = {}, cancel = {}))
+        assertEquals("evil.example", gate.pending?.sourceHost)
+        assertEquals(listOf(DownloadSafetyFinding.DangerousSite), gate.pending?.findings)
+    }
+
+    @Test
+    fun `holdFinal holds download when redirect lands on a dangerous URL`() {
+        val gate = DownloadSafetyGate(isDangerousUrl = { it.contains("evil.example") })
+        val checked = BrowserDownloadRequest(
+            url = "https://good.example/redirect",
+            fileName = "report.pdf",
+            mimeType = "application/pdf",
+        )
+        val final = BrowserDownloadRequest(
+            url = "https://evil.example/payload.pdf",
+            fileName = "payload.pdf",
+            mimeType = "application/pdf",
+        )
+        val events = mutableListOf<String>()
+
+        assertTrue(gate.holdFinal(checked, final, save = { events += "save" }, cancel = { events += "cancel" }))
+        val pending = requireNotNull(gate.pending)
+        assertEquals("evil.example", pending.sourceHost)
+        assertEquals(listOf(DownloadSafetyFinding.DangerousSite), pending.findings)
+        gate.cancel()
+        assertEquals(listOf("cancel"), events)
+    }
+
+    @Test
+    fun `holdFinal does not re-prompt when checked URL was already dangerous and no new findings appear`() {
+        val gate = DownloadSafetyGate(isDangerousUrl = { it.contains("evil.example") })
+        val checked = BrowserDownloadRequest(
+            url = "https://evil.example/start.pdf",
+            fileName = "start.pdf",
+            mimeType = "application/pdf",
+        )
+        val final = BrowserDownloadRequest(
+            url = "https://evil.example/final.pdf",
+            fileName = "final.pdf",
+            mimeType = "application/pdf",
+        )
+
+        assertFalse(gate.holdFinal(checked, final, save = {}, cancel = {}))
+        assertNull(gate.pending)
+    }
 }

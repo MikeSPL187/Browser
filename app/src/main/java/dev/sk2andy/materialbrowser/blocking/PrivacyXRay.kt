@@ -9,7 +9,26 @@ enum class PrivacyRequestCategory {
     Advertising,
     Analytics,
     Social,
+    Cryptomining,
+    Fingerprinting,
     Other,
+}
+
+object BlockingRequestSource {
+    const val UASSETS_HOSTS = "uassets_hosts"
+    const val UASSETS_PAIRS = "uassets_pairs"
+    const val UASSETS_ADVANCED = "uassets_advanced"
+    const val EASYLIST_HOSTS = "easylist_hosts"
+    const val EASYLIST_NETWORK = "easylist_network"
+    const val HAGEZI_HOSTS = "hagezi_hosts"
+    const val CURATED_HOSTS = "curated_hosts"
+    const val CONSENT_RULES = "consent_rules"
+    const val USER_RULE = "user_rule"
+    const val GECKO_ETP_AD = "gecko_etp_ad"
+    const val GECKO_ETP_ANALYTIC = "gecko_etp_analytic"
+    const val GECKO_ETP_SOCIAL = "gecko_etp_social"
+    const val GECKO_ETP_CRYPTOMINING = "gecko_etp_cryptomining"
+    const val GECKO_ETP_FINGERPRINTING = "gecko_etp_fingerprinting"
 }
 
 enum class PrivacyPartyRelation {
@@ -21,6 +40,7 @@ enum class PrivacyPartyRelation {
 data class SanitizedPrivacyRequest(
     val requestHost: String,
     val pageHost: String?,
+    val source: String? = null,
 )
 
 data class PrivacyDomainSummary(
@@ -139,11 +159,16 @@ object SitePrivacyOverrideRules {
 }
 
 object PrivacyRequestSanitizer {
-    fun sanitize(requestUrl: String, pageUrl: String?): SanitizedPrivacyRequest? {
+    fun sanitize(
+        requestUrl: String,
+        pageUrl: String?,
+        source: String? = null,
+    ): SanitizedPrivacyRequest? {
         val requestHost = webHost(requestUrl) ?: return null
         return SanitizedPrivacyRequest(
             requestHost = requestHost,
             pageHost = pageUrl?.let(::webHost),
+            source = source?.trim()?.takeIf(String::isNotEmpty)?.take(64),
         )
     }
 
@@ -174,48 +199,352 @@ object PrivacyRequestSanitizer {
 }
 
 object PrivacyRequestClassifier {
-    private val advertisingHosts = setOf(
-        "2mdn.net",
-        "adform.net",
-        "adnxs.com",
-        "adsrvr.org",
-        "criteo.com",
-        "criteo.net",
-        "doubleclick.net",
-        "googlesyndication.com",
-        "outbrain.com",
-        "taboola.com",
+    private val cryptominingHosts = setOf(
+        "coinhive.com",
+        "coin-hive.com",
+        "coinhiveproxy.com",
+        "authedmine.com",
+        "cryptonight.net",
+        "crypto-webminer.com",
+        "jsecoin.com",
+        "minero.cc",
+        "nfwebminer.com",
+        "webmine.cz",
+        "webminepool.com",
+        "webminerpool.com",
+        "webminer.pages.dev",
+        "monerominer.rocks",
+        "coinimp.com",
+        "minr.pw",
+        "ppoi.org",
+        "cryptoloot.pro",
+        "crypto-loot.com",
     )
-    private val analyticsHosts = setOf(
-        "amplitude.com",
-        "clarity.ms",
-        "google-analytics.com",
-        "hotjar.com",
-        "mixpanel.com",
-        "segment.io",
+    private val cryptominingTokens = listOf(
+        "coinhive",
+        "authedmine",
+        "cryptonight",
+        "webminer",
+        "cryptominer",
+        "monerominer",
+        "coinimp",
     )
+
+    private val fingerprintingHosts = setOf(
+        "fingerprint.com",
+        "fingerprintjs.com",
+        "fpjs.io",
+        "fpjscdn.net",
+        "ipfingerprint.com",
+        "customfingerprints.bablosoft.com",
+        "fingerprinter-production.herokuapp.com",
+        "iovation.com",
+        "mpsnare.iesnare.com",
+        "threatmetrix.com",
+        "online-metrix.net",
+        "perimeterx.net",
+        "px-cdn.net",
+        "px-cloud.net",
+        "datadome.co",
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "deviceinfo.me",
+        "browserleaks.com",
+    )
+    private val fingerprintingTokens = listOf(
+        "fingerprint",
+        "fpjs",
+        "deviceprint",
+        "browserprint",
+    )
+
     private val socialHosts = setOf(
         "facebook.com",
         "facebook.net",
         "fbcdn.net",
+        "fbsbx.com",
         "instagram.com",
+        "cdninstagram.com",
         "linkedin.com",
+        "licdn.com",
         "pinterest.com",
+        "pinimg.com",
         "tiktok.com",
+        "tiktokv.com",
+        "byteoversea.com",
         "twitter.com",
+        "twimg.com",
+        "ads-twitter.com",
+        "t.co",
         "x.com",
+        "snapchat.com",
+        "sc-cdn.net",
+        "reddit.com",
+        "redditstatic.com",
+        "vk.com",
+        "vk.ru",
+        "ok.ru",
+        "addthis.com",
+        "addtoany.com",
+        "sharethis.com",
+        "disqus.com",
     )
-    fun classify(host: String): PrivacyRequestCategory {
-        return when {
-            host.matchesKnownHost(advertisingHosts) -> PrivacyRequestCategory.Advertising
-            host.matchesKnownHost(analyticsHosts) -> PrivacyRequestCategory.Analytics
-            host.matchesKnownHost(socialHosts) -> PrivacyRequestCategory.Social
-            else -> PrivacyRequestCategory.Other
+
+    private val analyticsHosts = setOf(
+        // Curated analytics/telemetry/measurement vendors from blocked_hosts.txt
+        "adjust.com",
+        "app-measurement.com",
+        "appsflyer.com",
+        "branch.io",
+        "chartbeat.com",
+        "chartbeat.net",
+        "clarity.ms",
+        "clicktale.net",
+        "crashlytics.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "googletagservices.com",
+        "hotjar.com",
+        "hotjar.io",
+        "imrworldwide.com",
+        "insightexpressai.com",
+        "kochava.com",
+        "mixpanel.com",
+        "mouseflow.com",
+        "newrelic.com",
+        "nr-data.net",
+        "parsely.com",
+        "pixel.quantserve.com",
+        "quantcast.com",
+        "quantserve.com",
+        "scorecardresearch.com",
+        "segment.com",
+        "xp.apple.com",
+        // Extended analytics & telemetry domains
+        "amplitude.com",
+        "segment.io",
+        "mc.yandex.ru",
+        "metrika.yandex.ru",
+        "sentry.io",
+        "bugsnag.com",
+        "fullstory.com",
+        "logrocket.com",
+        "heap.io",
+        "heapanalytics.com",
+        "plausible.io",
+        "matomo.cloud",
+        "omtrdc.net",
+        "2o7.net",
+        "optimizely.com",
+        "posthog.com",
+        "datadoghq-browser-agent.com",
+    )
+    private val analyticsTokens = listOf(
+        "analytics",
+        "telemetry",
+        "metrics",
+        "statcounter",
+        "heatmap",
+    )
+    private val analyticsPathSubstrings = listOf(
+        "/gtag/js",
+        "/analytics.js",
+    )
+    private val analyticsPathRegex = Regex("/(?:beacon|collect|matomo|piwik)(?:[/?&#._-]|$)")
+
+    private val advertisingHosts = setOf(
+        // Curated ad/verification/DMP vendors from blocked_hosts.txt
+        "2mdn.net",
+        "adform.net",
+        "adnxs.com",
+        "adroll.com",
+        "adsafeprotected.com",
+        "adservice.google.com",
+        "adsrvr.org",
+        "adtech.de",
+        "advertising.com",
+        "amazon-adsystem.com",
+        "atdmt.com",
+        "bat.bing.com",
+        "bluekai.com",
+        "casalemedia.com",
+        "criteo.com",
+        "criteo.net",
+        "demdex.net",
+        "doubleclick.net",
+        "doubleverify.com",
+        "everesttech.net",
+        "exelator.com",
+        "flashtalking.com",
+        "googleadservices.com",
+        "googlesyndication.com",
+        "indexww.com",
+        "inner-active.mobi",
+        "intentiq.com",
+        "krxd.net",
+        "lijit.com",
+        "mathtag.com",
+        "media.net",
+        "moatads.com",
+        "mookie1.com",
+        "nexac.com",
+        "openx.net",
+        "outbrain.com",
+        "permutive.com",
+        "pubmatic.com",
+        "revcontent.com",
+        "rubiconproject.com",
+        "sharethrough.com",
+        "smartadserver.com",
+        "spotxchange.com",
+        "stickyadstv.com",
+        "taboola.com",
+        "tapad.com",
+        "teads.tv",
+        "tidaltv.com",
+        "tradedoubler.com",
+        "trafficjunky.com",
+        "tribalfusion.com",
+        "turn.com",
+        "unityads.unity3d.com",
+        "yieldlab.net",
+        "yieldmo.com",
+        "zedo.com",
+        // Extended ad networks & SSPs
+        "an.yandex.ru",
+        "adfox.ru",
+        "applovin.com",
+        "ironsrc.com",
+        "vungle.com",
+        "chartboost.com",
+        "inmobi.com",
+        "smaato.net",
+        "mgid.com",
+        "zergnet.com",
+        "triplelift.com",
+        "sovrn.com",
+        "kargo.com",
+        "gumgum.com",
+        "bidswitch.net",
+        "crwdcntrl.net",
+        "rlcdn.com",
+        "flurry.com",
+        "adcolony.com",
+    )
+    private val advertisingLabelRegex = Regex("^ads?[0-9-]*$")
+    private val advertisingTokens = listOf(
+        "adserver",
+        "adservice",
+        "adsystem",
+        "adtech",
+        "prebid",
+        "bidder",
+        "retarget",
+    )
+    private val advertisingPathSubstrings = listOf(
+        "/gampad/ads",
+        "/pagead/",
+        "/prebid",
+        "/ads_banner",
+    )
+
+    private val advertisingFallbackSources = setOf(
+        BlockingRequestSource.UASSETS_HOSTS,
+        BlockingRequestSource.UASSETS_PAIRS,
+        BlockingRequestSource.UASSETS_ADVANCED,
+        BlockingRequestSource.EASYLIST_NETWORK,
+        BlockingRequestSource.EASYLIST_HOSTS,
+        BlockingRequestSource.CONSENT_RULES,
+    )
+
+    fun classify(
+        host: String,
+        source: String? = null,
+        requestUrl: String? = null,
+    ): PrivacyRequestCategory {
+        val normalizedSource = source?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+        when (normalizedSource) {
+            "cryptomining", BlockingRequestSource.GECKO_ETP_CRYPTOMINING ->
+                return PrivacyRequestCategory.Cryptomining
+            "fingerprinting", BlockingRequestSource.GECKO_ETP_FINGERPRINTING ->
+                return PrivacyRequestCategory.Fingerprinting
+            "social", BlockingRequestSource.GECKO_ETP_SOCIAL ->
+                return PrivacyRequestCategory.Social
+            "analytics", BlockingRequestSource.GECKO_ETP_ANALYTIC ->
+                return PrivacyRequestCategory.Analytics
+            "advertising", BlockingRequestSource.GECKO_ETP_AD ->
+                return PrivacyRequestCategory.Advertising
+        }
+
+        val normalizedHost = PrivacyRequestSanitizer.normalizeHost(host)
+            ?: host.trim().trim('.').lowercase(Locale.ROOT)
+        val labels = if (normalizedHost.isNotEmpty()) normalizedHost.split('.') else emptyList()
+        val pathAndQuery = extractPathAndQuery(requestUrl)
+
+        if (
+            normalizedHost.matchesKnownHost(cryptominingHosts) ||
+            labels.containsAnyToken(cryptominingTokens) ||
+            pathAndQuery.containsAnyToken(cryptominingTokens)
+        ) {
+            return PrivacyRequestCategory.Cryptomining
+        }
+
+        if (
+            normalizedHost.matchesKnownHost(fingerprintingHosts) ||
+            labels.containsAnyToken(fingerprintingTokens) ||
+            pathAndQuery.containsAnyToken(fingerprintingTokens)
+        ) {
+            return PrivacyRequestCategory.Fingerprinting
+        }
+
+        if (normalizedHost.matchesKnownHost(socialHosts)) {
+            return PrivacyRequestCategory.Social
+        }
+
+        if (
+            normalizedHost.matchesKnownHost(analyticsHosts) ||
+            labels.containsAnyToken(analyticsTokens) ||
+            pathAndQuery.containsAnyToken(analyticsTokens) ||
+            pathAndQuery.containsAnyToken(analyticsPathSubstrings) ||
+            (pathAndQuery != null && analyticsPathRegex.containsMatchIn(pathAndQuery))
+        ) {
+            return PrivacyRequestCategory.Analytics
+        }
+
+        if (
+            normalizedHost.matchesKnownHost(advertisingHosts) ||
+            labels.any(advertisingLabelRegex::matches) ||
+            labels.containsAnyToken(advertisingTokens) ||
+            pathAndQuery.containsAnyToken(advertisingTokens) ||
+            pathAndQuery.containsAnyToken(advertisingPathSubstrings)
+        ) {
+            return PrivacyRequestCategory.Advertising
+        }
+
+        return if (normalizedSource in advertisingFallbackSources) {
+            PrivacyRequestCategory.Advertising
+        } else {
+            PrivacyRequestCategory.Other
         }
     }
 
     private fun String.matchesKnownHost(knownHosts: Set<String>): Boolean =
-        knownHosts.any { known -> this == known || endsWith(".$known") }
+        isNotEmpty() && knownHosts.any { known -> this == known || endsWith(".$known") }
+
+    private fun List<String>.containsAnyToken(tokens: List<String>): Boolean =
+        any { label -> tokens.any { token -> token in label } }
+
+    private fun String?.containsAnyToken(tokens: List<String>): Boolean =
+        this != null && tokens.any { token -> token in this }
+
+    private fun extractPathAndQuery(requestUrl: String?): String? {
+        if (requestUrl.isNullOrBlank()) return null
+        val uri = runCatching { URI(requestUrl) }.getOrNull() ?: return requestUrl.lowercase(Locale.ROOT)
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery
+        val combined = if (query.isNullOrEmpty()) path else "$path?$query"
+        return combined.lowercase(Locale.ROOT).takeIf(String::isNotEmpty)
+    }
 }
 
 object PrivacyPartyClassifier {
@@ -267,7 +596,11 @@ object PrivacyAggregation {
         val domains = current.domains.associateByTo(linkedMapOf(), PrivacyDomainSummary::host)
 
         requests.forEach { request ->
-            val category = PrivacyRequestClassifier.classify(request.requestHost)
+            val category = PrivacyRequestClassifier.classify(
+                host = request.requestHost,
+                source = request.source,
+                requestUrl = null,
+            )
             val party = PrivacyPartyClassifier.classify(request.requestHost, request.pageHost)
             totalBlocked = totalBlocked.saturatedIncrement()
             categoryCounts[category] = categoryCounts.getOrDefault(category, 0).saturatedIncrement()
@@ -337,12 +670,18 @@ class PrivacyXRayRepository(
 ) {
     private val accumulators = ConcurrentHashMap<String, TabAccumulator>()
 
-    fun record(tabId: String, requestUrl: String, pageUrl: String?): Boolean {
-        val request = PrivacyRequestSanitizer.sanitize(requestUrl, pageUrl) ?: return false
+    fun record(
+        tabId: String,
+        requestUrl: String,
+        pageUrl: String?,
+        source: String? = null,
+    ): Boolean {
+        val request = PrivacyRequestSanitizer.sanitize(requestUrl, pageUrl, source) ?: return false
         accumulators.computeIfAbsent(tabId) { TabAccumulator(domainLimit) }.record(
             request = request,
             wasBlocked = true,
             decision = null,
+            requestUrl = requestUrl,
         )
         return true
     }
@@ -353,12 +692,14 @@ class PrivacyXRayRepository(
         pageUrl: String?,
         wasBlocked: Boolean,
         decision: PrivacyRuleDecisionSummary,
+        source: String? = null,
     ): Boolean {
-        val request = PrivacyRequestSanitizer.sanitize(requestUrl, pageUrl) ?: return false
+        val request = PrivacyRequestSanitizer.sanitize(requestUrl, pageUrl, source) ?: return false
         accumulators.computeIfAbsent(tabId) { TabAccumulator(domainLimit) }.record(
             request = request,
             wasBlocked = wasBlocked,
             decision = decision,
+            requestUrl = requestUrl,
         )
         return true
     }
@@ -386,8 +727,13 @@ class PrivacyXRayRepository(
             request: SanitizedPrivacyRequest,
             wasBlocked: Boolean,
             decision: PrivacyRuleDecisionSummary?,
+            requestUrl: String? = null,
         ) {
-            val category = PrivacyRequestClassifier.classify(request.requestHost)
+            val category = PrivacyRequestClassifier.classify(
+                host = request.requestHost,
+                source = request.source,
+                requestUrl = requestUrl,
+            )
             val party = PrivacyPartyClassifier.classify(request.requestHost, request.pageHost)
             if (wasBlocked) {
                 totalBlocked = totalBlocked.saturatedIncrement()

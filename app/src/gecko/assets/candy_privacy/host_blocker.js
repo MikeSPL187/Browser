@@ -20,15 +20,24 @@
       .filter((line) => line && !line.startsWith("#"));
   }
 
-  function hostSet(texts) {
-    const hosts = new Set();
-    for (const text of texts) {
+  function listEntry(item) {
+    if (typeof item === "string") return { source: null, text: item };
+    return {
+      source: typeof item?.source === "string" && item.source ? item.source : null,
+      text: item?.text || "",
+    };
+  }
+
+  function hostSourceMap(items) {
+    const hosts = new Map();
+    for (const item of items) {
+      const { source, text } = listEntry(item);
       for (const line of ruleLines(text)) {
         let rule = line.toLowerCase();
         if (rule.startsWith("||")) rule = rule.slice(2);
         if (rule.endsWith("^")) rule = rule.slice(0, -1);
         rule = trimDots(rule);
-        if (isHostRule(rule)) hosts.add(rule);
+        if (isHostRule(rule) && !hosts.has(rule)) hosts.set(rule, source);
       }
     }
     return hosts;
@@ -130,9 +139,10 @@
     return firstLength - secondLength;
   }
 
-  function hostPairs(texts, acceptsPage) {
+  function hostPairs(items, acceptsPage, tagged = false) {
     const byRequestHost = new Map();
-    for (const text of texts) {
+    for (const item of items) {
+      const { source, text } = listEntry(item);
       for (const line of ruleLines(text)) {
         const tab = line.indexOf("\t");
         if (tab < 0) continue;
@@ -140,7 +150,7 @@
         const page = acceptsPage(line.slice(tab + 1).toLowerCase());
         if (!isHostRule(requestHost) || page === null) continue;
         if (!byRequestHost.has(requestHost)) byRequestHost.set(requestHost, []);
-        byRequestHost.get(requestHost).push(page);
+        byRequestHost.get(requestHost).push(tagged ? { page, source } : page);
       }
     }
     return byRequestHost;
@@ -179,6 +189,17 @@
     }
   }
 
+  function firstParentMatch(host, match) {
+    let candidate = host;
+    while (true) {
+      const matched = match(candidate);
+      if (matched !== null && matched !== undefined) return matched;
+      const dot = candidate.indexOf(".");
+      if (dot < 0) return null;
+      candidate = candidate.slice(dot + 1);
+    }
+  }
+
   function normalizeHost(host) {
     if (typeof host !== "string") return null;
     const normalized = trimDots(host.toLowerCase());
@@ -210,9 +231,12 @@
     familyPairs = [],
     hostPatternMatches = global.CandyPrivacyRules?.hostPatternMatches,
   } = {}) {
-    const blockedHosts = hostSet(hostLists);
-    const indexes = indexedLists.map(sortedHostIndex);
-    const blockedPageHosts = hostPairs(blockedPairs, pageHostOrAny);
+    const blockedHostSources = hostSourceMap(hostLists);
+    const indexedEntries = indexedLists.map((item) => {
+      const { source, text } = listEntry(item);
+      return { source, index: sortedHostIndex(text) };
+    });
+    const blockedPageHosts = hostPairs(blockedPairs, pageHostOrAny, true);
     const allowedPageHosts = hostPairs(allowedPairs, pageHostOrAny);
     const familyPatterns = hostPairs(familyPairs, pageHostPattern);
     // Without the matcher the owner family exceptions would vanish silently and block Google's own
@@ -221,29 +245,51 @@
       throw new Error("Family exceptions need CandyPrivacyRules.hostPatternMatches");
     }
 
-    function isListed(candidate) {
-      return blockedHosts.has(candidate) || indexes.some((index) => index.has(candidate));
+    function matchListedHost(candidate) {
+      if (blockedHostSources.has(candidate)) {
+        return { blocked: true, source: blockedHostSources.get(candidate) };
+      }
+      for (const entry of indexedEntries) {
+        if (entry.index.has(candidate)) {
+          return { blocked: true, source: entry.source };
+        }
+      }
+      return null;
     }
 
     // Strict site protection drops the lists' compatibility exceptions (allow pairs and owner
     // families); the current site itself still never blocks its own hosts.
-    function shouldBlockHosts(requestHost, pageHost, { strict = false } = {}) {
+    function decideHosts(requestHost, pageHost, { strict = false } = {}) {
       const request = normalizeHost(requestHost);
-      if (request === null) return false;
+      if (request === null) return null;
       const page = normalizeHost(pageHost);
       // The current site keeps working even when a list names its own host.
-      if (page !== null && isSameHostOrSubdomain(request, page)) return false;
+      if (page !== null && isSameHostOrSubdomain(request, page)) return null;
       if (!strict && anyParent(request, (candidate) => (allowedPageHosts.get(candidate) || []).some((allowed) =>
-        allowed === "*" || (page !== null && matchesHostOrSubdomain(page, allowed))))) return false;
+        allowed === "*" || (page !== null && matchesHostOrSubdomain(page, allowed))))) return null;
       if (!strict && page !== null && anyParent(request, (candidate) =>
-        (familyPatterns.get(candidate) || []).some((pattern) => hostPatternMatches(page, pattern)))) return false;
-      if (page !== null && anyParent(request, (candidate) =>
-        (blockedPageHosts.get(candidate) || []).some((blocked) => matchesHostOrSubdomain(page, blocked)))) return true;
-      return anyParent(request, isListed);
+        (familyPatterns.get(candidate) || []).some((pattern) => hostPatternMatches(page, pattern)))) return null;
+      if (page !== null) {
+        const pairMatch = firstParentMatch(request, (candidate) => {
+          const entries = blockedPageHosts.get(candidate);
+          if (!entries) return null;
+          for (const entry of entries) {
+            if (matchesHostOrSubdomain(page, entry.page)) return entry;
+          }
+          return null;
+        });
+        if (pairMatch) return { blocked: true, source: pairMatch.source };
+      }
+      return firstParentMatch(request, matchListedHost);
+    }
+
+    function shouldBlockHosts(requestHost, pageHost, options) {
+      return decideHosts(requestHost, pageHost, options) !== null;
     }
 
     return {
-      indexedSizes: indexes.map((index) => index.size),
+      indexedSizes: indexedEntries.map((entry) => entry.index.size),
+      decideHosts,
       shouldBlockHosts,
       shouldBlock(requestUrl, pageUrl) {
         const requestHost = hostOfWebUrl(requestUrl);

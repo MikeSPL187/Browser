@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.text.format.Formatter
+import androidx.core.app.NotificationCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.R
@@ -17,6 +18,7 @@ import dev.sk2andy.materialbrowser.data.DownloadEntry
 import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
 import dev.sk2andy.materialbrowser.data.DownloadStatus
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -231,6 +233,87 @@ class CandyDownloadNotifierInstrumentedTest {
             assertTrue(manager.activeNotifications.none { active -> active.id == notificationId })
         } finally {
             notifier.cancel(transferId)
+        }
+    }
+
+    @Test
+    fun foregroundSyncRunsOnLifecycleChangesAndReconcileKeepsActiveForegroundNotification() {
+        val context = notificationContext()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val syncCalls = AtomicInteger(0)
+        val notifier = CandyDownloadNotifier(
+            context = context,
+            canNotifyOverride = { true },
+            onForegroundSync = { syncCalls.incrementAndGet() },
+        )
+        val transferId = DownloadRuntimeRegistry.nextTransferId()
+        notifier.ensureChannel()
+        manager.cancel(DownloadForegroundService.FOREGROUND_NOTIFICATION_ID)
+
+        DownloadRuntimeRegistry.started(
+            id = transferId,
+            name = "sync-fixture.bin",
+            source = "https://example.com/sync-fixture.bin",
+            mime = "application/octet-stream",
+            total = 200L,
+            startedAt = 10L,
+            mediaStoreId = 91_004L,
+            cancel = {},
+            pause = { true },
+            resume = { true },
+        )
+
+        try {
+            notifier.started(transferId)
+            assertEquals(1, syncCalls.get())
+
+            DownloadRuntimeRegistry.progress(transferId, bytes = 100L, total = 200L, updatedAt = 15L)
+            notifier.progress(transferId)
+            assertEquals(1, syncCalls.get())
+
+            val foregroundNotification = NotificationCompat.Builder(context, CandyDownloadNotifier.CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_reader_download)
+                .setContentTitle("Active download")
+                .setOngoing(true)
+                .build()
+            manager.notify(DownloadForegroundService.FOREGROUND_NOTIFICATION_ID, foregroundNotification)
+            awaitNotification(manager, DownloadForegroundService.FOREGROUND_NOTIFICATION_ID)
+
+            // Active running transfer must retain FOREGROUND_NOTIFICATION_ID during reconciliation.
+            notifier.reconcileOrphanedActiveNotifications()
+            SystemClock.sleep(100L)
+            assertTrue(
+                manager.activeNotifications.any {
+                    it.id == DownloadForegroundService.FOREGROUND_NOTIFICATION_ID
+                },
+            )
+
+            DownloadRuntimeRegistry.paused(transferId, paused = true, updatedAt = 20L)
+            notifier.paused(transferId)
+            assertEquals(2, syncCalls.get())
+
+            // Once no transfers are running, an orphaned FGS notification is cleaned up.
+            notifier.reconcileOrphanedActiveNotifications()
+            awaitCondition {
+                manager.activeNotifications.none {
+                    it.id == DownloadForegroundService.FOREGROUND_NOTIFICATION_ID
+                }
+            }
+
+            notifier.complete(
+                transferId = transferId,
+                fileName = "sync-fixture.bin",
+                mimeType = "application/octet-stream",
+                uri = Uri.parse("content://media/external/downloads/91004"),
+            )
+            assertEquals(3, syncCalls.get())
+
+            notifier.cancel(transferId)
+            assertEquals(4, syncCalls.get())
+        } finally {
+            DownloadRuntimeRegistry.completed(transferId)
+            manager.cancel(DownloadForegroundService.FOREGROUND_NOTIFICATION_ID)
+            manager.cancel(CandyDownloadNotifier.notificationId(transferId))
         }
     }
 

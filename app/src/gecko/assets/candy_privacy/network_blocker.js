@@ -14,6 +14,13 @@
     networkFilters: "easylist_network_filters.txt",
     exemptSites: "financial_sites.txt",
   });
+  const LIST_SOURCES = Object.freeze({
+    "blocked_hosts.txt": "curated_hosts",
+    "uassets_blocked_hosts.txt": "uassets_hosts",
+    "easylist_blocked_hosts.txt": "easylist_hosts",
+    "hagezi_blocked_hosts.txt": "hagezi_hosts",
+    "uassets_blocked_host_pairs.txt": "uassets_pairs",
+  });
 
   // URL rules bucketed by target host, so a request checks a handful of rules instead of all.
   function advancedIndex(rules) {
@@ -71,7 +78,7 @@
       if (rule.k !== "P" && rule.k !== "H") continue;
       if (winner === null || precedes(rule, winner)) winner = rule;
     }
-    return winner === null ? null : { action: winner.a, ruleId: winner.id, builtIn: false };
+    return winner === null ? null : { action: winner.a, ruleId: winner.id, builtIn: false, source: "user_rule" };
   }
 
   function create({
@@ -134,7 +141,7 @@
       const context = typeof documentHost === "string" && documentHost ? documentHost.toLowerCase() : page;
       const user = userDecision(userRules, requestHost, page);
       if (user !== null) return user;
-      if (exempt(page) || exempt(context) || (Array.isArray(frameHosts) && frameHosts.some(exempt))) {
+      if (!strict && (exempt(page) || exempt(context) || (Array.isArray(frameHosts) && frameHosts.some(exempt)))) {
         return null;
       }
       const advanced = rules.advancedDecision(
@@ -147,19 +154,36 @@
       // An exception in any list beats a block in any other, as in uBlock Origin.
       const filtered = filterDecision(requestUrl, type, requestHost, context, { strict });
       if (filtered === "A") return null;
-      if (advanced === "B" || filtered === "B" || hosts.shouldBlockHosts(requestHost, page, { strict })) {
-        return { action: "B", builtIn: true };
+      if (advanced === "B") {
+        return { action: "B", builtIn: true, source: "uassets_advanced" };
+      }
+      if (filtered === "B") {
+        return { action: "B", builtIn: true, source: "easylist_network" };
+      }
+      const hostMatch = typeof hosts.decideHosts === "function" ?
+        hosts.decideHosts(requestHost, page, { strict }) :
+        (hosts.shouldBlockHosts(requestHost, page, { strict }) ? { blocked: true, source: null } : null);
+      if (hostMatch) {
+        return {
+          action: "B",
+          builtIn: true,
+          ...(hostMatch.source ? { source: hostMatch.source } : {}),
+        };
       }
       return null;
     }
 
     // Whether the page's window.open should open nothing (uAssets popup rules, cached per host).
-    function defusesWindowOpen(pageHost) {
-      if (!defusedHosts.has(pageHost)) {
+    function defusesWindowOpen(pageHost, { strict = false } = {}) {
+      const cacheKey = `${strict ? "1" : "0"}:${pageHost}`;
+      if (!defusedHosts.has(cacheKey)) {
         if (defusedHosts.size >= 256) defusedHosts.delete(defusedHosts.keys().next().value);
-        defusedHosts.set(pageHost, !exempt(pageHost) && rules.defusesWindowOpen(windowOpenDefusers, pageHost));
+        defusedHosts.set(
+          cacheKey,
+          (strict || !exempt(pageHost)) && rules.defusesWindowOpen(windowOpenDefusers, pageHost),
+        );
       }
-      return defusedHosts.get(pageHost);
+      return defusedHosts.get(cacheKey);
     }
 
     return {
@@ -176,13 +200,17 @@
   // Reads every list through load(fileName) -> Promise<string>; a missing list fails the load.
   async function load(loadText, options = {}) {
     const read = (names) => Promise.all(names.map(loadText));
+    const readTagged = (names) => Promise.all(names.map(async (name) => ({
+      source: LIST_SOURCES[name] || null,
+      text: await loadText(name),
+    })));
     const [
       hostLists, indexedLists, blockedPairs, allowedPairs, familyPairs, advancedText, networkFiltersText,
       exemptSitesText,
     ] = await Promise.all([
-      read(LIST_FILES.hostLists),
-      read(LIST_FILES.indexedLists),
-      read(LIST_FILES.blockedPairs),
+      readTagged(LIST_FILES.hostLists),
+      readTagged(LIST_FILES.indexedLists),
+      readTagged(LIST_FILES.blockedPairs),
       read(LIST_FILES.allowedPairs),
       read(LIST_FILES.familyPairs),
       loadText(LIST_FILES.advanced),

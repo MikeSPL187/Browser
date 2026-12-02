@@ -15,6 +15,7 @@ internal object DownloadRuntimeRegistry {
 
     /** How failed or cancelled rows start again, oldest first; see [offerRetry]. */
     private val retries = linkedMapOf<Int, () -> Boolean>()
+    private val retryEvictions = linkedMapOf<Int, () -> Unit>()
 
     fun nextTransferId(): Int = nextId.getAndUpdate { value ->
         if (value == Int.MAX_VALUE) 1 else value + 1
@@ -58,11 +59,14 @@ internal object DownloadRuntimeRegistry {
         )
     }
 
-    @Synchronized
     fun completed(id: Int) {
-        entries.remove(id)
-        controls.remove(id)
-        retries.remove(id)
+        val evicted = synchronized(this) {
+            entries.remove(id)
+            controls.remove(id)
+            retries.remove(id)
+            retryEvictions.remove(id)
+        }
+        evicted?.invoke()
     }
 
     @Synchronized
@@ -82,28 +86,47 @@ internal object DownloadRuntimeRegistry {
      * latest [MAX_RETRIES] rows keep theirs: each holds an address in memory. Answers whether the
      * row took it; one that never started writing has no row.
      */
-    @Synchronized
-    fun offerRetry(id: Int, start: () -> Boolean): Boolean {
-        val current = entries[id]?.takeIf { entry -> entry.status.isRetryable } ?: return false
-        entries[id] = current.copy(retry = DownloadRetry.Available)
-        retries.remove(id)
-        retries[id] = start
-        while (retries.size > MAX_RETRIES) {
-            val oldest = retries.keys.first()
-            withholdRetry(oldest, NOT_REMEMBERED)
+    fun offerRetry(id: Int, start: () -> Boolean): Boolean =
+        offerRetry(id = id, onEvicted = null, start = start)
+
+    fun offerRetry(id: Int, onEvicted: (() -> Unit)?, start: () -> Boolean): Boolean {
+        val evicted = mutableListOf<() -> Unit>()
+        val accepted = synchronized(this) {
+            val current = entries[id]?.takeIf { entry -> entry.status.isRetryable } ?: return@synchronized false
+            entries[id] = current.copy(retry = DownloadRetry.Available)
+            retries.remove(id)
+            retryEvictions.remove(id)?.let(evicted::add)
+            retries[id] = start
+            if (onEvicted != null) {
+                retryEvictions[id] = onEvicted
+            }
+            while (retries.size > MAX_RETRIES) {
+                val oldest = retries.keys.first()
+                withholdRetryLocked(oldest, NOT_REMEMBERED)?.let(evicted::add)
+            }
+            true
         }
-        return true
+        evicted.forEach { callback -> callback() }
+        return accepted
     }
 
     /** The transfers whose rows may still start again. */
     @Synchronized
     fun retryableTransferIds(): Set<Int> = retries.keys.toSet()
 
-    @Synchronized
     fun withholdRetry(id: Int, retry: DownloadRetry.Unavailable) {
+        val evicted = synchronized(this) {
+            withholdRetryLocked(id, retry)
+        }
+        evicted?.invoke()
+    }
+
+    private fun withholdRetryLocked(id: Int, retry: DownloadRetry.Unavailable): (() -> Unit)? {
         retries.remove(id)
-        val current = entries[id] ?: return
+        val evicted = retryEvictions.remove(id)
+        val current = entries[id] ?: return evicted
         entries[id] = current.copy(retry = retry)
+        return evicted
     }
 
     /** Starts the row [entryId] again; it waits as pending, without controls, until the attempt ends. */
@@ -124,14 +147,17 @@ internal object DownloadRuntimeRegistry {
     }
 
     /** The attempt to start transfer [id] again ended without a new row; [retry] says whether it may run again. */
-    @Synchronized
     fun retryFailed(id: Int, updatedAt: Long, retry: DownloadRetry = DownloadRetry.Available) {
-        val current = entries[id]?.takeIf { entry -> entry.status == DownloadStatus.Pending } ?: return
-        entries[id] = current.copy(status = DownloadStatus.Failed, lastModified = updatedAt)
-        when {
-            retry is DownloadRetry.Unavailable -> withholdRetry(id, retry)
-            id !in retries -> withholdRetry(id, NOT_REMEMBERED)
+        val evicted = synchronized(this) {
+            val current = entries[id]?.takeIf { entry -> entry.status == DownloadStatus.Pending } ?: return
+            entries[id] = current.copy(status = DownloadStatus.Failed, lastModified = updatedAt)
+            when {
+                retry is DownloadRetry.Unavailable -> withholdRetryLocked(id, retry)
+                id !in retries -> withholdRetryLocked(id, NOT_REMEMBERED)
+                else -> null
+            }
         }
+        evicted?.invoke()
     }
 
     @Synchronized
@@ -192,15 +218,48 @@ internal object DownloadRuntimeRegistry {
         .toSet()
 
     @Synchronized
-    fun snapshot(): List<DownloadEntry> = entries.values.toList()
+    fun activeRunningTransferCount(): Int = entries.values.count { entry ->
+        entry.status == DownloadStatus.Running || entry.status == DownloadStatus.Pending
+    }
 
     @Synchronized
-    fun clear(ids: Collection<Long>) {
-        entries.entries.filter { (_, entry) -> entry.id in ids }.forEach { (id, _) ->
-            controls.remove(id)
-            retries.remove(id)
+    fun hasRunningTransfers(): Boolean = activeRunningTransferCount() > 0
+
+    @Synchronized
+    fun pausableRunningTransferIds(): Set<Int> = entries.asSequence()
+        .filter { (id, entry) ->
+            (entry.status == DownloadStatus.Running || entry.status == DownloadStatus.Pending) &&
+                controls[id]?.pause != null
         }
-        entries.entries.removeAll { (_, entry) -> entry.id in ids }
+        .map { (id, _) -> id }
+        .toSet()
+
+    fun pauseTransfer(transferId: Int): Boolean {
+        val action = synchronized(this) {
+            entries[transferId]
+                ?.takeIf { entry ->
+                    entry.status == DownloadStatus.Running || entry.status == DownloadStatus.Pending
+                }
+                ?.let { controls[transferId]?.pause }
+        } ?: return false
+        return action()
+    }
+
+    @Synchronized
+    fun snapshot(): List<DownloadEntry> = entries.values.toList()
+
+    fun clear(ids: Collection<Long>) {
+        val evicted = synchronized(this) {
+            val callbacks = mutableListOf<() -> Unit>()
+            entries.entries.filter { (_, entry) -> entry.id in ids }.forEach { (id, _) ->
+                controls.remove(id)
+                retries.remove(id)
+                retryEvictions.remove(id)?.let(callbacks::add)
+            }
+            entries.entries.removeAll { (_, entry) -> entry.id in ids }
+            callbacks
+        }
+        evicted.forEach { callback -> callback() }
     }
 
     @Synchronized

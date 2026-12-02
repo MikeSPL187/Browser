@@ -5,6 +5,9 @@ import java.util.Locale
 
 /** Something about a download worth a second look before it is saved, most serious first. */
 enum class DownloadSafetyFinding {
+    /** The download address is a known phishing/malware host or lookalike site. */
+    DangerousSite,
+
     /** The name hides a program behind a document's extension, such as `invoice.pdf.apk`. */
     DisguisedName,
 
@@ -27,13 +30,19 @@ enum class DownloadSafetyFinding {
  * An ordinary file over HTTPS has no findings and downloads without a question.
  */
 object DownloadSafetyCheck {
-    fun findings(url: String, fileName: String, mimeType: String): List<DownloadSafetyFinding> {
+    fun findings(
+        url: String,
+        fileName: String,
+        mimeType: String,
+        isDangerousUrl: (String) -> Boolean = { false },
+    ): List<DownloadSafetyFinding> {
         val extensions = extensionsOf(fileName)
         val last = extensions.lastOrNull()
         val nameIsProgram = last != null && last in programExtensions
         val normalizedMime = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
         val typeIsProgram = normalizedMime in programMimeTypes
         return buildList {
+            if (isDangerousUrl(url)) add(DownloadSafetyFinding.DangerousSite)
             if (nameIsProgram && extensions.dropLast(1).any { it in documentExtensions }) {
                 add(DownloadSafetyFinding.DisguisedName)
             }

@@ -1074,6 +1074,8 @@
     <string name="error_download_start_failed">Не удалось начать загрузку</string>
     <string name="download_safety_title">Проверьте файл перед сохранением</string>
     <string name="download_safety_source">%1$s · с %2$s</string>
+    <string name="download_safety_dangerous_site_title">Опасный источник загрузки</string>
+    <string name="download_safety_dangerous_site_detail">Этот адрес есть в списке фишинговых и вредоносных сайтов или выдаёт себя за другой</string>
     <string name="download_safety_disguised_title">Имя выдаёт себя за документ</string>
     <string name="download_safety_disguised_detail">За привычным расширением спрятано настоящее — программа</string>
     <string name="download_safety_mismatch_title">Файл — не то, что написано в имени</string>
@@ -1232,6 +1234,8 @@
     <string name="privacy_category_advertising">Реклама</string>
     <string name="privacy_category_analytics">Аналитика</string>
     <string name="privacy_category_social">Соцсети</string>
+    <string name="privacy_category_cryptomining">Криптомайнинг</string>
+    <string name="privacy_category_fingerprinting">Сбор отпечатков</string>
     <string name="privacy_category_other">Другое</string>
     <string name="privacy_xray_omitted_domains">Ещё запросов, учтённых только в итогах: %1$d.</string>
     <string name="privacy_party_first">Собственный</string>
@@ -1367,6 +1371,7 @@
     <string name="filter_origin_subscription">Подписка</string>
     <string name="filter_error_line">Строка %1$d: %2$s</string>
     <string name="filter_error_https">Нужен корректный адрес HTTPS.</string>
+    <string name="filter_error_blocked_address">Этот адрес ведёт в локальную или частную сеть.</string>
     <string name="filter_error_network">Не удалось загрузить источник.</string>
     <string name="filter_error_limit">Импорт превышает ограничения Vola по размеру, числу строк или правил. Ничего не будет импортировано.</string>
     <string name="filter_error_subscription_css">Подписки принимают только правила для доменов и пар.</string>
@@ -1843,6 +1848,7 @@
     <string name="passwords_no_screen_lock">Сначала включите блокировку экрана на телефоне.</string>
     <string name="passwords_prompt_title">Пароли Vola</string>
     <string name="passwords_prompt_subtitle">Подтвердите, что это вы</string>
+    <string name="passwords_use_screen_lock">Использовать блокировку экрана</string>
     <string name="passwords_failed">Что-то пошло не так. Попробуйте ещё раз.</string>
     <string name="passwords_auth_lockout">Слишком много попыток. Разблокируйте телефон PIN-кодом и попробуйте снова.</string>
     <string name="passwords_unlocking">Пароли открываются…</string>
@@ -2679,4 +2685,12 @@
     <string name="identity_privacy_policy">Политика конфиденциальности: %1$s</string>
     <string name="identity_terms_of_service">Условия использования: %1$s</string>
     <string name="identity_continue">Продолжить</string>
+    <plurals name="download_service_active_title">
+        <item quantity="one">%1$d активная загрузка</item>
+        <item quantity="few">%1$d активные загрузки</item>
+        <item quantity="many">%1$d активных загрузок</item>
+        <item quantity="other">%1$d активной загрузки</item>
+    </plurals>
+    <string name="download_service_fallback_title">Идут загрузки</string>
+    <string name="download_service_active_summary">Коснитесь, чтобы открыть загрузки</string>
 </resources>

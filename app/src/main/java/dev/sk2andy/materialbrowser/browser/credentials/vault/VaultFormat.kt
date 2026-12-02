@@ -16,6 +16,9 @@ internal object VaultSlotType {
 
     /** Wrapped by a key derived from the 12-word recovery phrase. */
     const val RECOVERY_PHRASE = 2
+
+    /** Wrapped by a Strong Biometric Android Keystore key bound to a per-operation CryptoObject. */
+    const val BIOMETRIC = 3
 }
 
 internal class VaultSlot(val type: Int, val payload: ByteArray)
