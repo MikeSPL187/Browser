@@ -9,6 +9,7 @@ import android.graphics.Region
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -46,7 +47,6 @@ import dev.sk2andy.materialbrowser.browser.BrowserEnginePermissionSetResponse
 import dev.sk2andy.materialbrowser.browser.BrowserEngineWebPromptRequest
 import dev.sk2andy.materialbrowser.browser.BrowserEngineWebPromptResponse
 import dev.sk2andy.materialbrowser.browser.BrowserWebPromptKind
-import dev.sk2andy.materialbrowser.browser.BrowserWebPromptChoice
 import dev.sk2andy.materialbrowser.browser.BrowserEngineScrollEvent
 import dev.sk2andy.materialbrowser.browser.BrowserEngineScrollEventSource
 import dev.sk2andy.materialbrowser.browser.BrowserEngineScrollListener
@@ -1014,7 +1014,7 @@ internal class GeckoViewExtensionRuntime(
 
 private class GeckoViewBrowserSession(
     private val appContext: Context,
-    runtime: GeckoRuntime,
+    private val runtime: GeckoRuntime,
     private val extensionController: WebExtensionController,
     private val extensionRuntime: GeckoExtensionRuntime,
     override val profileId: String,
@@ -1179,6 +1179,8 @@ private class GeckoViewBrowserSession(
     private var pendingRestoredHistoryState: GeckoBrowserHistoryState? = null
     private var restoredHistoryPending = false
     private var restoredHistoryTimeout: Runnable? = null
+    private val evictionRecovery = GeckoContentEvictionRecovery()
+    private var pendingEvictionRecoveryRunnable: Runnable? = null
     // Gecko's cookie mode is runtime-wide, so the matching host claim must exist before Gecko
     // starts a queued main-frame load or native restore, even while the Activity is inactive.
     private var navigationTargetUrl: String? = null
@@ -1288,7 +1290,7 @@ private class GeckoViewBrowserSession(
 
             override fun onCrash(session: GeckoSession) = onContentProcessTerminated()
 
-            override fun onKill(session: GeckoSession) = onContentProcessTerminated()
+            override fun onKill(session: GeckoSession) = onContentProcessKilled()
         }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadError(
@@ -1545,15 +1547,8 @@ private class GeckoViewBrowserSession(
                     GeckoAutoplayDecision.Deny ->
                         GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                     GeckoAutoplayDecision.Defer -> {
-                        val sitePermission = when (perm.permission) {
-                            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
-                                SitePermission.Location
-                            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION ->
-                                SitePermission.Notifications
-                            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS ->
-                                SitePermission.ProtectedMedia
-                            else -> return null
-                        }
+                        val sitePermission = GeckoContentPermissionMapper.toSitePermission(perm.permission)
+                            ?: return null
                         val requestListener = contentPermissionRequestListener
                             ?: return GeckoResult.fromValue(
                                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
@@ -1561,7 +1556,11 @@ private class GeckoViewBrowserSession(
                         val result = GeckoResult<Int>()
                         requestListener.onContentPermissionRequest(
                             BrowserEngineContentPermissionRequest(
-                                origin = perm.uri,
+                                origin = GeckoContentPermissionMapper.requestOrigin(
+                                    geckoPermission = perm.permission,
+                                    uri = perm.uri,
+                                    thirdPartyOrigin = perm.thirdPartyOrigin,
+                                ),
                                 permission = sitePermission,
                                 response = BrowserEngineBooleanResponse { allowed ->
                                     result.complete(
@@ -1804,21 +1803,13 @@ private class GeckoViewBrowserSession(
                         title = prompt.title,
                         message = prompt.message,
                         defaultValue = null,
-                        choices = choices.map { choice ->
-                            BrowserWebPromptChoice(
-                                id = choice.id,
-                                label = choice.label,
-                                selected = choice.selected,
-                                disabled = choice.disabled,
-                                separator = choice.separator,
-                            )
-                        },
+                        choices = GeckoWebPromptMapper.flattenChoices(choices),
                         allowMultiple = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE,
                         response = webPromptResponse(
                             confirm = { value ->
                                 val selected = value.orEmpty().split(CHOICE_VALUE_SEPARATOR)
                                     .filter(String::isNotEmpty)
-                                    .mapNotNull { id -> choices.firstOrNull { it.id == id } }
+                                    .mapNotNull { id -> GeckoWebPromptMapper.findChoiceById(choices, id) }
                                     .toTypedArray()
                                 if (prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE) {
                                     prompt.confirm(selected)
@@ -1836,27 +1827,44 @@ private class GeckoViewBrowserSession(
             override fun onColorPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.ColorPrompt,
-            ) = dispatchWebPrompt(BrowserEngineWebPromptRequest(
-                kind = BrowserWebPromptKind.Color, title = prompt.title, message = null,
-                defaultValue = prompt.defaultValue, response = webPromptResponse(
-                    confirm = { value -> prompt.confirm(value ?: prompt.defaultValue ?: "") }, dismiss = prompt::dismiss,
+            ) = dispatchWebPrompt(
+                GeckoWebPromptMapper.mapColorPrompt(
+                    prompt = prompt,
+                    response = webPromptResponse(
+                        confirm = { value -> prompt.confirm(value ?: prompt.defaultValue ?: "") },
+                        dismiss = prompt::dismiss,
+                    ),
                 ),
-            ), prompt::dismiss)
+                fallback = prompt::dismiss,
+            )
 
             override fun onDateTimePrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.DateTimePrompt,
-            ) = dispatchWebPrompt(BrowserEngineWebPromptRequest(
-                kind = BrowserWebPromptKind.DateTime, title = prompt.title, message = null,
-                defaultValue = prompt.defaultValue, response = webPromptResponse(
-                    confirm = { value -> prompt.confirm(value ?: prompt.defaultValue ?: "") }, dismiss = prompt::dismiss,
+            ) = dispatchWebPrompt(
+                GeckoWebPromptMapper.mapDateTimePrompt(
+                    prompt = prompt,
+                    response = webPromptResponse(
+                        confirm = { value -> prompt.confirm(value ?: prompt.defaultValue ?: "") },
+                        dismiss = prompt::dismiss,
+                    ),
                 ),
-            ), prompt::dismiss)
+                fallback = prompt::dismiss,
+            )
 
             override fun onPopupPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.PopupPrompt,
-            ) = GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+            ) = dispatchWebPrompt(
+                GeckoWebPromptMapper.mapPopupPrompt(
+                    prompt = prompt,
+                    response = webActionPromptResponse(
+                        confirm = { prompt.confirm(AllowOrDeny.ALLOW) },
+                        dismiss = { prompt.confirm(AllowOrDeny.DENY) },
+                    ),
+                ),
+                fallback = { prompt.confirm(AllowOrDeny.DENY) },
+            )
 
             override fun onSharePrompt(
                 session: GeckoSession,
@@ -1873,7 +1881,13 @@ private class GeckoViewBrowserSession(
             override fun onRequestCertificate(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.CertificateRequest,
-            ) = GeckoResult.fromValue(prompt.dismiss())
+            ) = GeckoClientCertPrompt.request(
+                prompt = prompt,
+                context = boundView?.context,
+                mainHandler = mainHandler,
+                isSessionClosed = { closed },
+                isSessionActive = { active },
+            )
 
             override fun onLoginSave(
                 session: GeckoSession,
@@ -2134,6 +2148,7 @@ private class GeckoViewBrowserSession(
                     bootstrapNavigationActive = false
                     return
                 }
+                if (success) evictionRecovery.onRecoveredStableLoad()
                 finishStartedNavigation()
                 updateState { current ->
                     current.copy(
@@ -2888,12 +2903,17 @@ private class GeckoViewBrowserSession(
     override fun setActive(active: Boolean) {
         if (closed) return
         if (!active) boundView?.cancelActiveTouch()
-        if (this.active == active) return
-        session.setActive(active)
-        // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
-        session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
-        extensionController.setTabActive(session, active)
+        if (this.active == active && !(active && evictionRecovery.isEvicted)) return
         this.active = active
+        val recoveredFromEviction = active && evictionRecovery.onActivated()
+        if (recoveredFromEviction) {
+            recoverFromEviction()
+        } else {
+            session.setActive(active)
+            // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
+            session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
+        }
+        extensionController.setTabActive(session, active)
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
             GeckoDomDiagnostics.setActive(session, active && extensionIdentity != null)
             if (!active) privacyBinding.cancelDomProbe()
@@ -2901,7 +2921,9 @@ private class GeckoViewBrowserSession(
         invalidateCredentialPrompts(recreateHost = active)
         if (active) extensionRuntime.onSelectedChromeSessionChanged()
         val cookieBehaviorChanged = reconcileCookieBehavior()
-        if (cookieBehaviorChanged && active && currentPageUrl != null) reloadCurrentPage()
+        if (!recoveredFromEviction && cookieBehaviorChanged && active && currentPageUrl != null) {
+            reloadCurrentPage()
+        }
     }
 
     @UiThread
@@ -3181,6 +3203,12 @@ private class GeckoViewBrowserSession(
         pendingRestoredSessionState = restored
         pendingRestoredHistoryState = restored.toBrowserHistoryState()
         pendingRestoredHistoryState?.currentUrl()?.let(::beginNavigation)
+        if (evictionRecovery.isEvicted) {
+            if (!active) return true
+            evictionRecovery.onActivated()
+            recoverFromEviction()
+            return true
+        }
         restorePendingStateIfReady()
         return true
     }
@@ -3194,6 +3222,17 @@ private class GeckoViewBrowserSession(
     override fun replaceHistoryUrl(url: String): Boolean {
         if (closed) return false
         val safeUrl = BrowserUriPolicy.normalizeHttpUrl(url) ?: return false
+        if (evictionRecovery.isEvicted) {
+            if (!active) {
+                invalidateCredentialPrompts(recreateHost = false)
+                pendingFailedPageRetryUrl = null
+                pendingInitialUrl = safeUrl
+                beginNavigation(safeUrl)
+                return true
+            }
+            evictionRecovery.onActivated()
+            recoverFromEviction()
+        }
         invalidateCredentialPrompts(recreateHost = false)
         beginNavigation(safeUrl)
         if (
@@ -3222,6 +3261,12 @@ private class GeckoViewBrowserSession(
         pendingInitialUrl = null
         pendingFailedPageRetryUrl = safeUrl
         beginNavigation(safeUrl)
+        if (evictionRecovery.isEvicted) {
+            if (!active) return true
+            evictionRecovery.onActivated()
+            recoverFromEviction()
+            return true
+        }
         if (!runPendingFailedPageRetryIfReady()) awaitNavigationReadiness()
         return true
     }
@@ -3245,6 +3290,15 @@ private class GeckoViewBrowserSession(
         privacyFailureDescription?.let { description ->
             failPrivacyGate(description)
             return true
+        }
+        if (evictionRecovery.isEvicted) {
+            if (!active) {
+                pendingInitialUrl = safeUrl
+                beginNavigation(safeUrl)
+                return true
+            }
+            evictionRecovery.onActivated()
+            recoverFromEviction()
         }
         beginNavigation(safeUrl)
         if (
@@ -3332,10 +3386,16 @@ private class GeckoViewBrowserSession(
     }
 
     override fun reload() {
-        if (!closed && privacyBound) {
-            invalidateCredentialPrompts(recreateHost = false)
-            reloadCurrentPage()
+        if (closed || !privacyBound) return
+        if (evictionRecovery.isEvicted) {
+            if (active) {
+                evictionRecovery.onActivated()
+                recoverFromEviction()
+            }
+            return
         }
+        invalidateCredentialPrompts(recreateHost = false)
+        reloadCurrentPage()
     }
 
     override fun stop() {
@@ -3354,6 +3414,8 @@ private class GeckoViewBrowserSession(
     override fun close() {
         if (closed) return
         closed = true
+        cancelPendingEvictionRecovery()
+        evictionRecovery.reset()
         mediaRestorationReadback.cancel()
         pageTranslation.close()
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) GeckoDomDiagnostics.unregisterSession(session)
@@ -3642,7 +3704,100 @@ private class GeckoViewBrowserSession(
         listener?.onStateChanged(state)
     }
 
+    private fun onContentProcessKilled() {
+        if (closed) return
+        cancelPendingEvictionRecovery()
+        invalidateDomProbe()
+        activeMediaSession = null
+        deactivatedMediaSession = null
+        inlineVideoState = GeckoInlineVideoState(
+            isActive = false,
+            isPlaying = false,
+            isPresented = false,
+            width = 0,
+            height = 0,
+            documentNonce = null,
+            elementNonce = null,
+        )
+        updateMediaState { GeckoMediaSessionState() }
+        finishRestoredHistoryWait()
+        navigationTargetUrl = null
+        pendingNavigationAttempts.clear()
+        startedNavigationAttempts.clear()
+        cookieBehavior.remove(cookieBehaviorOwner)
+        invalidateCredentialPrompts(recreateHost = false)
+        contentPresentationGate.onPaintStatusReset()
+        if (state.isLoading) {
+            updateState { current -> current.copy(isLoading = false) }
+        }
+        when (evictionRecovery.onKilled(active = active, nowElapsedMillis = SystemClock.elapsedRealtime())) {
+            EvictionKillAction.MarkEvicted -> Unit
+            EvictionKillAction.RecoverImmediately -> {
+                val runnable = Runnable {
+                    pendingEvictionRecoveryRunnable = null
+                    if (!closed && active && evictionRecovery.isEvicted) {
+                        evictionRecovery.onActivated()
+                        recoverFromEviction()
+                    }
+                }
+                pendingEvictionRecoveryRunnable = runnable
+                mainHandler.post(runnable)
+            }
+            EvictionKillAction.EscalateToCrash -> onContentProcessTerminated()
+        }
+    }
+
+    private fun recoverFromEviction() {
+        cancelPendingEvictionRecovery()
+        if (closed) return
+        if (!session.isOpen) {
+            session.open(runtime)
+        }
+        session.setActive(this.active)
+        session.setPriorityHint(if (this.active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
+        boundView?.let { view ->
+            view.releaseSession()
+            view.setSession(session)
+        }
+        val fallbackUrl = currentPageUrl ?: state.url
+        when (
+            val plan = GeckoContentEvictionRecovery.chooseRestorePlan(
+                hasPendingRestoredState = pendingRestoredSessionState != null,
+                hasLatestSessionState = latestSessionState != null,
+                hasPendingFailedRetry = pendingFailedPageRetryUrl != null,
+                hasPendingInitialUrl = pendingInitialUrl != null,
+                fallbackUrl = fallbackUrl,
+            )
+        ) {
+            EvictionRestorePlan.RestorePendingState -> restorePendingStateIfReady()
+            EvictionRestorePlan.RestoreLatestState -> {
+                latestSessionState?.let { latest ->
+                    pendingRestoredSessionState = GeckoSession.SessionState(latest)
+                    pendingRestoredHistoryState = pendingRestoredSessionState?.toBrowserHistoryState()
+                    restorePendingStateIfReady()
+                }
+            }
+            EvictionRestorePlan.RetryFailedPage -> runPendingFailedPageRetryIfReady()
+            EvictionRestorePlan.LoadPendingInitialUrl -> loadPendingUrlIfReady()
+            is EvictionRestorePlan.LoadFallbackUrl -> {
+                if (plan.url.startsWith("moz-extension://", ignoreCase = true)) {
+                    loadExtensionUrl(plan.url)
+                } else {
+                    loadUrl(plan.url)
+                }
+            }
+            EvictionRestorePlan.None -> Unit
+        }
+    }
+
+    private fun cancelPendingEvictionRecovery() {
+        pendingEvictionRecoveryRunnable?.let(mainHandler::removeCallbacks)
+        pendingEvictionRecoveryRunnable = null
+    }
+
     private fun onContentProcessTerminated() {
+        cancelPendingEvictionRecovery()
+        evictionRecovery.reset()
         invalidateDomProbe()
         pendingInitialUrl = null
         pendingFailedPageRetryUrl = null

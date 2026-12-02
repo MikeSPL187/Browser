@@ -8,10 +8,14 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 
 class GeckoPromptOnlyPermissionRulesTest {
     @Test
-    fun `gecko keeps no answer of its own for location and protected media`() {
+    fun `gecko keeps no answer of its own for vola-governed permissions`() {
         listOf(
             PermissionDelegate.PERMISSION_GEOLOCATION,
             PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
+            PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS,
+            PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS,
+            PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+            PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
         ).forEach { type ->
             assertTrue(GeckoPromptOnlyPermissionRules.needsReset(type, ContentPermission.VALUE_ALLOW))
             assertTrue(GeckoPromptOnlyPermissionRules.needsReset(type, ContentPermission.VALUE_DENY))

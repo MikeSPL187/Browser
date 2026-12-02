@@ -325,6 +325,10 @@ internal fun SitePermission.displayName(): String = when (this) {
     SitePermission.Notifications -> stringResource(R.string.permission_notifications)
     SitePermission.MidiSysex -> stringResource(R.string.permission_midi)
     SitePermission.ProtectedMedia -> stringResource(R.string.permission_protected_media)
+    SitePermission.LocalNetworkAccess -> stringResource(R.string.permission_local_network_access)
+    SitePermission.LocalDeviceAccess -> stringResource(R.string.permission_local_device_access)
+    SitePermission.StorageAccess -> stringResource(R.string.permission_storage_access)
+    SitePermission.PersistentStorage -> stringResource(R.string.permission_persistent_storage)
 }
 
 @DrawableRes
@@ -335,6 +339,10 @@ internal fun SitePermission.icon(): Int = when (this) {
     SitePermission.Notifications -> R.drawable.ic_symbol_notifications
     SitePermission.MidiSysex -> R.drawable.ic_symbol_piano
     SitePermission.ProtectedMedia -> R.drawable.ic_symbol_shield_lock
+    SitePermission.LocalNetworkAccess -> R.drawable.ic_symbol_dns
+    SitePermission.LocalDeviceAccess -> R.drawable.ic_symbol_desktop
+    SitePermission.StorageAccess -> R.drawable.ic_symbol_cookie
+    SitePermission.PersistentStorage -> R.drawable.ic_folder
 }
 
 @Composable

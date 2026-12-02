@@ -16,10 +16,27 @@ class PermissionPromptRulesTest {
             PermissionPromptRules.question(setOf(SitePermission.Notifications)),
         )
         assertEquals(
+            PermissionQuestion.LocalNetworkAccess,
+            PermissionPromptRules.question(setOf(SitePermission.LocalNetworkAccess)),
+        )
+        assertEquals(
+            PermissionQuestion.LocalDeviceAccess,
+            PermissionPromptRules.question(setOf(SitePermission.LocalDeviceAccess)),
+        )
+        assertEquals(
+            PermissionQuestion.StorageAccess,
+            PermissionPromptRules.question(setOf(SitePermission.StorageAccess)),
+        )
+        assertEquals(
+            PermissionQuestion.PersistentStorage,
+            PermissionPromptRules.question(setOf(SitePermission.PersistentStorage)),
+        )
+        assertEquals(
             PermissionQuestion.Other,
             PermissionPromptRules.question(setOf(SitePermission.Location, SitePermission.Camera)),
         )
         assertEquals(PermissionQuestion.Other, PermissionPromptRules.question(setOf(SitePermission.MidiSysex)))
+        assertEquals(PermissionQuestion.Other, PermissionPromptRules.question(setOf(SitePermission.ProtectedMedia)))
     }
 
     @Test
@@ -39,6 +56,24 @@ class PermissionPromptRulesTest {
         assertEquals(
             SitePermission.Camera,
             PermissionPromptRules.heroPermission(setOf(SitePermission.Location, SitePermission.Camera)),
+        )
+        assertEquals(
+            SitePermission.LocalNetworkAccess,
+            PermissionPromptRules.heroPermission(
+                setOf(SitePermission.LocalDeviceAccess, SitePermission.LocalNetworkAccess),
+            ),
+        )
+        assertEquals(
+            SitePermission.StorageAccess,
+            PermissionPromptRules.heroPermission(
+                setOf(SitePermission.PersistentStorage, SitePermission.StorageAccess),
+            ),
+        )
+        assertEquals(
+            SitePermission.PersistentStorage,
+            PermissionPromptRules.heroPermission(
+                setOf(SitePermission.ProtectedMedia, SitePermission.PersistentStorage),
+            ),
         )
         assertEquals(SitePermission.Location, PermissionPromptRules.heroPermission(emptySet()))
     }

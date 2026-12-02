@@ -1107,6 +1107,8 @@ class BrowserController(
     private var blockedPopupSequence = 0L
     internal var blockedPopupOffer by mutableStateOf<BlockedPopupOffer?>(null)
         private set
+    private val popupPromptOffers = PopupPromptOffers(::popupPromptContext, geckoPopupFilter::decidePopup)
+    internal val popupPromptOffer: PopupPromptOffer? get() = popupPromptOffers.offer
     private val federatedLoginOffers = FederatedLoginOffers(
         object : FederatedLoginOffers.Host {
             override val isDestroyed: Boolean get() = destroyed
@@ -1827,12 +1829,8 @@ class BrowserController(
             PageShareRequest.createWebShare(prompt.shareUri, prompt.title, prompt.message)
                 ?.let(PageShareLauncher(activity)::launch) == PageShareResult.Launched
         } else true
-        val responseValue = if (prompt?.kind == BrowserWebPromptKind.Share) {
-            null
-        } else value?.take(BrowserWebPromptRules.MAX_INPUT_LENGTH)
-        runCatching {
-            if (shareLaunched) pending.response.confirm(responseValue) else pending.response.dismiss()
-        }
+        val responseValue = if (prompt?.kind == BrowserWebPromptKind.Share) null else value?.take(BrowserWebPromptRules.MAX_INPUT_LENGTH)
+        runCatching { if (shareLaunched) pending.response.confirm(responseValue) else pending.response.dismiss() }
             .onFailure { runCatching(pending.response::dismiss) }
     }
 
@@ -5286,6 +5284,10 @@ class BrowserController(
         blockedPopupOffer = null
         closeTab(offer.popupTabId)
     }
+
+    fun allowPopupPrompt(token: Long) = popupPromptOffers.allow(token)
+
+    fun dismissPopupPrompt(token: Long) = popupPromptOffers.dismiss(token)
 
     fun showFederatedLoginOptions(token: Long) = federatedLoginOffers.showOptions(token)
 
@@ -9146,6 +9148,7 @@ class BrowserController(
     ) {
         dismissExternalAppPrompt()
         dismissClosedTabUndo()
+        popupPromptOffers.clear()
         val wasActivityStarted = isActivityStarted
         val shouldCloseTabsWhenHidden = wasActivityStarted && !activity.isChangingConfigurations
         if (
@@ -9340,6 +9343,7 @@ class BrowserController(
         pendingPopunderNavigations.clear()
         transientPopupTabIds.clear()
         blockedPopupOffer = null
+        popupPromptOffers.clear()
         federatedLoginOffers.clear()
         captchaOffers.clear()
         pageTranslation.clear()
@@ -10120,35 +10124,28 @@ class BrowserController(
         request: BrowserEngineWebPromptRequest,
     ) {
         val generation = navigationGenerations[tabId]
+        if (request.kind == BrowserWebPromptKind.Popup) {
+            popupPromptOffers.onPrompt(tabId, session, generation, request)
+            return
+        }
         if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) {
             request.response.dismiss()
             return
         }
         cancelPendingWebPrompt()
         val promptId = ++webPromptSequence
-        val prompt = BrowserWebPromptRules.sanitized(
-            id = promptId,
-            tabId = tabId,
-            kind = request.kind,
-            title = request.title,
-            message = request.message,
-            defaultValue = request.defaultValue,
-            choices = request.choices,
-            allowMultiple = request.allowMultiple,
-            shareUri = request.shareUri,
-        )
-        if (prompt == null) {
-            request.response.dismiss()
-            return
+        val prompt = BrowserWebPromptRules.sanitized(promptId, tabId, request) ?: run {
+            request.response.dismiss(); return
         }
-        pendingWebPrompt = PendingWebPrompt(
-            promptId = promptId,
-            tabId = tabId,
-            session = session,
-            navigationGeneration = requireNotNull(generation),
-            response = request.response,
-        )
+        pendingWebPrompt = PendingWebPrompt(promptId, tabId, session, requireNotNull(generation), request.response)
         webPrompt = prompt
+    }
+
+    private fun popupPromptContext(tabId: String, session: AndroidBrowserEngineSessionPort, generation: Int?): PopupPromptContext? {
+        if (!isGeckoRendererCurrent(tabId, session, generation, requireSelected = true)) return null
+        val tab = tabs.firstOrNull { it.id == tabId } ?: return null
+        val openerUrl = pageUrls[tabId] ?: tab.url
+        return PopupPromptContext(openerUrl, isAlwaysBlockPopupsEnabled(tab, openerUrl), geckoBlocksPopups(tabId, openerUrl), isSiteProtectionPaused(tabId, openerUrl))
     }
 
     private fun isGeckoRendererCurrent(
@@ -11759,6 +11756,7 @@ class BrowserController(
         cancelPendingFileChooser(tabId)
         cancelPendingHttpAuthChallenge(tabId)
         cancelPendingWebPrompt(tabId)
+        popupPromptOffers.dismissFor(tabId)
         permissionAccess.removeActiveForTab(tabId)
     }
 
@@ -13002,6 +13000,7 @@ class BrowserController(
         federatedLoginPopupTabIds.remove(tab.id)
         federatedLoginCompatibilityTabIds.remove(tab.id)
         if (blockedPopupOffer?.popupTabId == tab.id) blockedPopupOffer = null
+        popupPromptOffers.dismissFor(tab.id)
         federatedLoginOffers.dismissFor(tab.id)
         captchaOffers.dismissFor(tab.id)
         pageTranslation.dismissOfferFor(tab.id)
@@ -13424,6 +13423,7 @@ class BrowserController(
         }
         selectedTabId = tabId
         if (previousTabId != tabId) {
+            popupPromptOffers.dismissFor(previousTabId)
             refreshGeckoScrollMetricsPolicies(previousTabId, tabId)
             publishFullscreenVideoState()
             browserEngineSessions[tabId]?.setActive(

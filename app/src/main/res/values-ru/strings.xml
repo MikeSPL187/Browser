@@ -1389,6 +1389,10 @@
     <string name="permission_prompt_question_microphone">Дать сайту доступ к микрофону?</string>
     <string name="permission_prompt_question_camera_microphone">Дать сайту доступ к камере и микрофону?</string>
     <string name="permission_prompt_question_notifications">Разрешить уведомления от сайта?</string>
+    <string name="permission_prompt_question_local_network_access">Разрешить доступ к локальной сети?</string>
+    <string name="permission_prompt_question_local_device_access">Разрешить доступ к локальным устройствам?</string>
+    <string name="permission_prompt_question_storage_access">Разрешить встроенному сайту доступ к его cookie?</string>
+    <string name="permission_prompt_question_persistent_storage">Разрешить сайту хранить данные постоянно?</string>
     <string name="permission_prompt_change_later">Решение можно изменить в сведениях о сайте</string>
     <string name="permission_radar_request_title">Запрос разрешения сайтом</string>
     <string name="permission_radar_request_message">%1$s запрашивает доступ: %2$s</string>
@@ -1410,6 +1414,10 @@
     <string name="web_notification_channel_name">Уведомления сайтов</string>
     <string name="permission_midi">Системные сообщения MIDI</string>
     <string name="permission_protected_media">Идентификатор защищённого контента</string>
+    <string name="permission_local_network_access">Доступ к локальной сети</string>
+    <string name="permission_local_device_access">Локальные устройства</string>
+    <string name="permission_storage_access">Cookie встроенного сайта</string>
+    <string name="permission_persistent_storage">Постоянное хранилище</string>
     <string name="permission_decision_ask">Спрашивать</string>
     <string name="permission_decision_allow">Разрешить</string>
     <string name="permission_decision_block">Блокировать</string>
@@ -1532,6 +1540,8 @@
     <string name="cast_position">%1$s / %2$s</string>
     <string name="cast_volume">Громкость устройства</string>
     <string name="popup_blocked">Всплывающее окно заблокировано</string>
+    <string name="popup_prompt_message">Разрешить всплывающее окно?</string>
+    <string name="popup_prompt_message_host">Разрешить всплывающее окно от %1$s?</string>
     <string name="action_open_popup">Открыть</string>
     <string name="http_auth_dialog_title">Вход</string>
     <string name="http_auth_proxy_dialog_title">Вход на прокси</string>
@@ -2448,6 +2458,22 @@
     <string name="v5_first_run_not_now">Не сейчас</string>
     <!-- V28 B9b: the field of a page's prompt() on the v5 prompt sheet -->
     <string name="v5_web_prompt_answer">Ответ</string>
+    <string name="web_prompt_datetime_tab_date">Дата</string>
+    <string name="web_prompt_datetime_tab_time">Время</string>
+    <string name="web_prompt_datetime_seconds_label">Секунды</string>
+    <string name="web_prompt_datetime_seconds_decrease">Уменьшить секунды</string>
+    <string name="web_prompt_datetime_seconds_increase">Увеличить секунды</string>
+    <string name="web_prompt_datetime_year_decrease">Предыдущий год</string>
+    <string name="web_prompt_datetime_year_increase">Следующий год</string>
+    <string name="web_prompt_datetime_week_summary">%1$s (%2$s – %3$s)</string>
+    <string name="web_prompt_datetime_invalid">Выбранное значение не входит в допустимый диапазон или шаг.</string>
+    <string name="web_prompt_color_preview_cd">Выбранный цвет %1$s</string>
+    <string name="web_prompt_color_page_swatches">Предложено сайтом</string>
+    <string name="web_prompt_color_palette">Палитра</string>
+    <string name="web_prompt_color_hue">Оттенок</string>
+    <string name="web_prompt_color_saturation">Насыщенность</string>
+    <string name="web_prompt_color_brightness">Яркость</string>
+    <string name="web_prompt_color_swatch_cd">Цвет %1$s</string>
     <string name="v5_first_run_gestures_title">Два жеста</string>
     <string name="v5_first_run_gesture_tabs_title">Свайп по панели</string>
     <string name="v5_first_run_gesture_tabs_caption">Влево и вправо — соседние вкладки</string>

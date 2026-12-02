@@ -11,6 +11,10 @@ enum class SitePermission {
     Notifications,
     MidiSysex,
     ProtectedMedia,
+    LocalNetworkAccess,
+    LocalDeviceAccess,
+    StorageAccess,
+    PersistentStorage,
 }
 
 enum class SitePermissionDecision {
@@ -209,6 +213,10 @@ val SitePermission.runtimePermissions: Set<String>
         SitePermission.Notifications -> setOf("android.permission.POST_NOTIFICATIONS")
         SitePermission.MidiSysex,
         SitePermission.ProtectedMedia,
+        SitePermission.LocalNetworkAccess,
+        SitePermission.LocalDeviceAccess,
+        SitePermission.StorageAccess,
+        SitePermission.PersistentStorage,
         -> emptySet()
     }
 
