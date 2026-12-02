@@ -2563,4 +2563,10 @@
     <string name="identity_privacy_policy">Privacy policy: %1$s</string>
     <string name="identity_terms_of_service">Terms of service: %1$s</string>
     <string name="identity_continue">Continue</string>
+    <plurals name="download_service_active_title">
+        <item quantity="one">%1$d active download</item>
+        <item quantity="other">%1$d active downloads</item>
+    </plurals>
+    <string name="download_service_fallback_title">Downloads in progress</string>
+    <string name="download_service_active_summary">Tap to view downloads</string>
 </resources>

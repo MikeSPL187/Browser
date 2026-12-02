@@ -175,6 +175,141 @@ class DownloadRuntimeRegistryTest {
         assertFalse(DownloadRuntimeRegistry.retry(-43L))
     }
 
+    @Test
+    fun `running transfer queries exclude paused and terminal entries and pauseTransfer invokes outside lock`() {
+        val pausedId = DownloadRuntimeRegistry.nextTransferId()
+        val unpausableId = DownloadRuntimeRegistry.nextTransferId()
+        val pendingId = DownloadRuntimeRegistry.nextTransferId()
+        var pauseCalledInsideLock = true
+        var pauseCalls = 0
+        try {
+            DownloadRuntimeRegistry.started(
+                id = id,
+                name = "running.bin",
+                source = "https://example.com/running.bin",
+                mime = "application/octet-stream",
+                total = 100L,
+                startedAt = 1L,
+                mediaStoreId = 101L,
+                cancel = {},
+                pause = {
+                    pauseCalls++
+                    pauseCalledInsideLock = Thread.holdsLock(DownloadRuntimeRegistry)
+                    DownloadRuntimeRegistry.paused(id, paused = true, updatedAt = 5L)
+                    true
+                },
+                resume = { true },
+            )
+            DownloadRuntimeRegistry.started(
+                id = pausedId,
+                name = "paused.bin",
+                source = "https://example.com/paused.bin",
+                mime = "application/octet-stream",
+                total = 100L,
+                startedAt = 2L,
+                mediaStoreId = 102L,
+                cancel = {},
+                pause = { true },
+                resume = { true },
+            )
+            DownloadRuntimeRegistry.paused(pausedId, paused = true, updatedAt = 3L)
+
+            DownloadRuntimeRegistry.started(
+                id = unpausableId,
+                name = "blob.bin",
+                source = "blob:https://example.com/blob",
+                mime = "application/octet-stream",
+                total = 100L,
+                startedAt = 4L,
+                mediaStoreId = 103L,
+                cancel = {},
+                pause = null,
+                resume = null,
+            )
+
+            DownloadRuntimeRegistry.started(
+                id = pendingId,
+                name = "pending.bin",
+                source = "https://example.com/pending.bin",
+                mime = "application/octet-stream",
+                total = 100L,
+                startedAt = 5L,
+                mediaStoreId = 104L,
+            )
+            DownloadRuntimeRegistry.failed(pendingId, cancelled = false, updatedAt = 6L)
+            assertTrue(DownloadRuntimeRegistry.offerRetry(pendingId) { true })
+            assertTrue(DownloadRuntimeRegistry.retry(-105L))
+
+            assertEquals(3, DownloadRuntimeRegistry.activeRunningTransferCount())
+            assertTrue(DownloadRuntimeRegistry.hasRunningTransfers())
+            assertEquals(setOf(id), DownloadRuntimeRegistry.pausableRunningTransferIds())
+
+            assertTrue(DownloadRuntimeRegistry.pauseTransfer(id))
+            assertEquals(1, pauseCalls)
+            assertFalse(pauseCalledInsideLock)
+            assertEquals(DownloadStatus.Paused, DownloadRuntimeRegistry.entryForTransfer(id)?.status)
+            assertFalse(DownloadRuntimeRegistry.pauseTransfer(id))
+            assertFalse(DownloadRuntimeRegistry.pauseTransfer(pausedId))
+            assertFalse(DownloadRuntimeRegistry.pauseTransfer(unpausableId))
+            assertEquals(2, DownloadRuntimeRegistry.activeRunningTransferCount())
+            assertTrue(DownloadRuntimeRegistry.pausableRunningTransferIds().isEmpty())
+
+            DownloadRuntimeRegistry.completed(unpausableId)
+            DownloadRuntimeRegistry.completed(pendingId)
+            assertEquals(0, DownloadRuntimeRegistry.activeRunningTransferCount())
+            assertFalse(DownloadRuntimeRegistry.hasRunningTransfers())
+        } finally {
+            DownloadRuntimeRegistry.completed(pausedId)
+            DownloadRuntimeRegistry.completed(unpausableId)
+            DownloadRuntimeRegistry.completed(pendingId)
+        }
+    }
+
+    @Test
+    fun `offerRetry eviction callback runs on overflow, withhold, clear, and completed`() {
+        val ids = List(DownloadRuntimeRegistry.MAX_RETRIES + 1) { DownloadRuntimeRegistry.nextTransferId() }
+        val evicted = mutableListOf<Int>()
+        try {
+            ids.forEachIndexed { index, transferId ->
+                DownloadRuntimeRegistry.started(
+                    id = transferId,
+                    name = "evict-$index.bin",
+                    source = "https://example.com/$index",
+                    mime = "application/octet-stream",
+                    total = -1L,
+                    startedAt = index.toLong(),
+                )
+                DownloadRuntimeRegistry.failed(transferId, cancelled = false, updatedAt = index.toLong())
+                assertTrue(
+                    DownloadRuntimeRegistry.offerRetry(
+                        id = transferId,
+                        onEvicted = { evicted += transferId },
+                        start = { true },
+                    ),
+                )
+            }
+            assertEquals(listOf(ids.first()), evicted)
+
+            val second = ids[1]
+            DownloadRuntimeRegistry.withholdRetry(
+                second,
+                DownloadRetry.Unavailable(DownloadRetryUnavailable.ResponseChanged),
+            )
+            assertEquals(listOf(ids.first(), second), evicted)
+
+            val third = ids[2]
+            val thirdEntryId = requireNotNull(DownloadRuntimeRegistry.entryForTransfer(third)).id
+            DownloadRuntimeRegistry.clear(listOf(thirdEntryId))
+            assertEquals(listOf(ids.first(), second, third), evicted)
+
+            val fourth = ids[3]
+            DownloadRuntimeRegistry.completed(fourth)
+            assertEquals(listOf(ids.first(), second, third, fourth), evicted)
+        } finally {
+            ids.forEach(DownloadRuntimeRegistry::completed)
+        }
+    }
+
     private fun entry() = requireNotNull(DownloadRuntimeRegistry.entryForTransfer(id))
 
     private fun start(

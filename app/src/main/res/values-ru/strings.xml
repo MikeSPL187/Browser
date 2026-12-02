@@ -2679,4 +2679,12 @@
     <string name="identity_privacy_policy">Политика конфиденциальности: %1$s</string>
     <string name="identity_terms_of_service">Условия использования: %1$s</string>
     <string name="identity_continue">Продолжить</string>
+    <plurals name="download_service_active_title">
+        <item quantity="one">%1$d активная загрузка</item>
+        <item quantity="few">%1$d активные загрузки</item>
+        <item quantity="many">%1$d активных загрузок</item>
+        <item quantity="other">%1$d активной загрузки</item>
+    </plurals>
+    <string name="download_service_fallback_title">Идут загрузки</string>
+    <string name="download_service_active_summary">Коснитесь, чтобы открыть загрузки</string>
 </resources>
