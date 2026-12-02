@@ -7,6 +7,7 @@ package dev.sk2andy.materialbrowser.ui.theme.v5
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
@@ -85,7 +86,7 @@ data class V5WindowSizeClass(
 
 private val DefaultV5WindowSizeClass = V5WindowSizeClass.fromDp(390f, 844f)
 
-val LocalV5WindowSizeClass = staticCompositionLocalOf { DefaultV5WindowSizeClass }
+val LocalV5WindowSizeClass = compositionLocalOf { DefaultV5WindowSizeClass }
 private val LocalHasV5WindowSizeClass = staticCompositionLocalOf { false }
 
 /**

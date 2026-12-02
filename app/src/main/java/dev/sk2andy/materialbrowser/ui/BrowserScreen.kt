@@ -1180,6 +1180,7 @@ internal fun BrowserScreen(
             firefoxExtensionOptionsTitle != null,
     )
     val tabletState = rememberBrowserTabletChromeState(chromeLayout.windowSizeClass)
+    val viewportHeightPx = tabletState.viewportHeightPx(chromeLayout, browserHeightPx)
     val pageFrames = rememberBrowserPageFrames(
         controller = controller,
         selectedTab = selectedTab,
@@ -1188,7 +1189,7 @@ internal fun BrowserScreen(
             firefoxExtensionOptionsTitle == null,
         addressBarDocked = addressBarDocked,
         addressBarCompactShown = addressBarCompactShown,
-        browserHeightPx = browserHeightPx,
+        browserHeightPx = viewportHeightPx,
         tabletChromeVisible = chromeLayout.tabletChromeVisible,
         compactBarAtTop = chromeLayout.compactBarAtTop,
     )
@@ -1252,7 +1253,7 @@ internal fun BrowserScreen(
                             controller = controller, fullscreenVideoGestureState = fullscreenVideoGestureState,
                             webViewVideoOnlyPresentation = webViewVideoOnlyPresentation, videoOnlyPresentation = hideBrowserChrome,
                             selectedTab = selectedTab, dragOffset = browserDragOffset, travelDistance = tabSwitchTravelPx,
-                            rootHeightPx = if (contentFramed) (browserHeightPx - contentFrame.topPx - contentFrame.bottomPx).coerceAtLeast(0f) else browserHeightPx,
+                            rootHeightPx = if (contentFramed) (viewportHeightPx - contentFrame.topPx - contentFrame.bottomPx).coerceAtLeast(0f) else viewportHeightPx,
                             // Inside the card nothing overlaps the page from below.
                             bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
                             contentFramed = contentFramed, handoff = tabHandoff, handoffAlpha = tabHandoffAlpha.value,
@@ -1265,37 +1266,36 @@ internal fun BrowserScreen(
                             newTabTopInsetOverride = rememberBrowserNewTabTopInsetOverride(chromeLayout),
                         ) }
                     }
+                    pageFrames.split?.let { split ->
+                        if (!tabOverviewVisible) {
+                            SplitCompanionPane(
+                                controller = controller,
+                                layout = split,
+                                onActivate = controller::activateSplitCompanion,
+                            )
+                        }
+                    }
+                    if (contentFramed) {
+                        BrowserCardsMask(
+                            frames = pageFrames.split?.frames?.let { listOf(it.top, it.bottom) }
+                                ?: listOf(contentFrame),
+                            highlighted = pageFrames.split?.state?.activePane?.ordinal,
+                            coveredBottomPx = pageFrames.coveredBottomPx,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    pageFrames.split?.takeIf { !tabOverviewVisible }?.let { split ->
+                        SplitViewDivider(
+                            layout = split,
+                            heightPx = viewportHeightPx,
+                            onRatioChange = controller.splitView::updateRatio,
+                            onSwap = controller.splitView::swap,
+                            onClose = controller.splitView::close,
+                        )
+                    }
                 }
             }
         }
-        pageFrames.split?.let { split ->
-            if (!tabOverviewVisible) {
-                SplitCompanionPane(
-                    controller = controller,
-                    layout = split,
-                    onActivate = controller::activateSplitCompanion,
-                )
-            }
-        }
-        if (contentFramed) {
-            BrowserCardsMask(
-                frames = pageFrames.split?.frames?.let { listOf(it.top, it.bottom) }
-                    ?: listOf(contentFrame),
-                highlighted = pageFrames.split?.state?.activePane?.ordinal,
-                coveredBottomPx = pageFrames.coveredBottomPx,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        pageFrames.split?.takeIf { !tabOverviewVisible }?.let { split ->
-            SplitViewDivider(
-                layout = split,
-                heightPx = browserHeightPx,
-                onRatioChange = controller.splitView::updateRatio,
-                onSwap = controller.splitView::swap,
-                onClose = controller.splitView::close,
-            )
-        }
-
         controller.findInPageState
             ?.takeIf { firefoxExtensionOptionsTitle == null && !hideBrowserChrome }
             ?.let { findState ->

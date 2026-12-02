@@ -204,6 +204,7 @@ internal fun V5AddressEditor(
                     onArrow = { step ->
                         onHighlight(V5SuggestionLayoutRules.step(state.layout, state.highlightedId, step))
                     },
+                    dockAtTop = dockAtTop,
                     morph = { if (moves) appear.value else 1f },
                 )
             }
@@ -245,6 +246,7 @@ private fun EditorField(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
     onArrow: (Int) -> Unit,
+    dockAtTop: Boolean = false,
     /** How far the field has stretched out of the bar's capsule: 0 at the bar, 1 open; read while laid out. */
     morph: () -> Float = { 1f },
 ) {
@@ -313,12 +315,12 @@ private fun EditorField(
                             .fillMaxWidth()
                             .focusRequester(focus)
                             .onPreviewKeyEvent { event ->
-                                // A hardware keyboard walks the list: up goes away from the field; Esc
+                                // A hardware keyboard walks the list away from the field; Esc
                                 // cancels, as «Cancel» does (А-5).
                                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (event.key) {
-                                    Key.DirectionUp -> true.also { onArrow(1) }
-                                    Key.DirectionDown -> true.also { onArrow(-1) }
+                                    Key.DirectionUp -> true.also { onArrow(if (dockAtTop) -1 else 1) }
+                                    Key.DirectionDown -> true.also { onArrow(if (dockAtTop) 1 else -1) }
                                     Key.Escape -> true.also { onCancel() }
                                     // → or Tab takes the completion into the field, as in Safari.
                                     Key.DirectionRight, Key.Tab -> (completion != null).also { accept ->

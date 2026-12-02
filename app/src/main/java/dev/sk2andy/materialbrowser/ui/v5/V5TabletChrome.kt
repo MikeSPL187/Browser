@@ -263,6 +263,7 @@ internal fun V5TabletTopChrome(
             ) {
                 TabletAddressRow(
                     state = state,
+                    tint = tint,
                     barColors = barColors,
                     onToggleSidebar = onToggleSidebar,
                     onBack = onBack,
@@ -297,6 +298,7 @@ internal fun V5TabletTopChrome(
 @Composable
 private fun TabletAddressRow(
     state: V5TabletBarState,
+    tint: V5SiteTint,
     barColors: V5BarColors,
     onToggleSidebar: () -> Unit,
     onBack: () -> Unit,
@@ -325,14 +327,17 @@ private fun TabletAddressRow(
                 view.performV5Haptic(if (state.sidebarOpen) V5Haptic.ToggleOff else V5Haptic.ToggleOn)
                 onToggleSidebar()
             },
-            modifier = Modifier.testTag(V5TabletTestTags.SidebarToggle),
+            modifier = Modifier
+                .clip(V5Theme.shapes.full)
+                .then(if (state.sidebarOpen) Modifier.background(barColors.field) else Modifier)
+                .testTag(V5TabletTestTags.SidebarToggle),
         ) {
             Icon(
                 imageVector = VolaIcons.TableChart,
                 contentDescription = stringResource(
                     if (state.sidebarOpen) R.string.v5_tablet_sidebar_hide else R.string.v5_tablet_sidebar_show,
                 ),
-                tint = if (state.sidebarOpen) V5Theme.colors.accent else barColors.onTint,
+                tint = if (state.sidebarOpen && tint.neutral) V5Theme.colors.accent else barColors.onTint,
             )
         }
         IconButton(
@@ -533,10 +538,10 @@ private fun TabletTabStrip(
         state = listState,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = V5Sizes.tabletTabStrip)
+            .heightIn(min = V5Sizes.touchTarget)
             .testTag(V5TabletTestTags.TabStrip)
             .semantics { contentDescription = stripDescription },
-        contentPadding = PaddingValues(horizontal = V5Spacing.marginTablet, vertical = V5Spacing.space1),
+        contentPadding = PaddingValues(horizontal = V5Spacing.marginTablet),
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -557,7 +562,8 @@ private fun TabletTabStrip(
             }
             Row(
                 Modifier
-                    .heightIn(min = V5Sizes.tabletTabStrip - V5Spacing.space2)
+                    .heightIn(min = V5Sizes.touchTarget)
+                    .widthIn(min = V5Sizes.touchTarget)
                     .clip(pillShape)
                     .background(pillFill)
                     .then(
@@ -580,7 +586,10 @@ private fun TabletTabStrip(
                         selected = tab.selected
                         contentDescription = spoken
                     }
-                    .padding(start = V5Spacing.space2, end = V5Spacing.space1),
+                    .padding(
+                        start = V5Spacing.space2,
+                        end = if (tab.isPinned) V5Spacing.space2 else V5Spacing.space1,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
             ) {
@@ -613,18 +622,25 @@ private fun TabletTabStrip(
                     )
                     Box(
                         Modifier
-                            .size(V5Sizes.overviewClosePlate)
+                            .size(V5Sizes.touchTarget)
                             .clip(V5Theme.shapes.full)
                             .clickable(role = Role.Button, onClick = { onCloseTab(tab.id) })
                             .testTag(V5TabletTestTags.stripTabClose(tab.id)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = VolaIcons.Close,
-                            contentDescription = stringResource(R.string.v5_overview_close_named, tab.title),
-                            tint = if (tab.selected) colors.labelSecondary else barColors.onTintSecondary,
-                            modifier = Modifier.size(V5Sizes.overviewFavicon),
-                        )
+                        Box(
+                            Modifier
+                                .size(V5Sizes.overviewClosePlate)
+                                .clip(V5Theme.shapes.full),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = VolaIcons.Close,
+                                contentDescription = stringResource(R.string.v5_overview_close_named, tab.title),
+                                tint = if (tab.selected) colors.labelSecondary else barColors.onTintSecondary,
+                                modifier = Modifier.size(V5Sizes.overviewFavicon),
+                            )
+                        }
                     }
                 }
             }
@@ -632,18 +648,25 @@ private fun TabletTabStrip(
         item(key = "tablet_strip_add") {
             Box(
                 Modifier
-                    .size(V5Sizes.tabletTabStrip - V5Spacing.space2)
+                    .size(V5Sizes.touchTarget)
                     .clip(V5Theme.shapes.full)
-                    .background(barColors.field)
                     .clickable(role = Role.Button, onClick = onNewTab),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = VolaIcons.Add,
-                    contentDescription = stringResource(R.string.cd_new_tab),
-                    tint = barColors.onTint,
-                    modifier = Modifier.size(V5Sizes.iconSmall),
-                )
+                Box(
+                    Modifier
+                        .size(V5Sizes.tabletTabStrip - V5Spacing.space2)
+                        .clip(V5Theme.shapes.full)
+                        .background(barColors.field),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = VolaIcons.Add,
+                        contentDescription = stringResource(R.string.cd_new_tab),
+                        tint = barColors.onTint,
+                        modifier = Modifier.size(V5Sizes.iconSmall),
+                    )
+                }
             }
         }
     }
@@ -655,8 +678,8 @@ private fun TabletLoadingLine(visible: Boolean, progress: Float) {
     val shown = remember { Animatable(0f) }
     val target = progress.coerceIn(0f, 1f)
     LaunchedEffect(visible, target) {
-        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec() else V5Motion.reducedFade<Float>()
-        val spec = if (V5Motion.animationsEnabled) V5Motion.effects.spec() else V5Motion.reducedFade<Float>()
+        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
+        val spec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
         if (visible) {
             if (target < width.value) width.snapTo(target)
             launch { shown.animateTo(1f, fastSpec) }
@@ -705,12 +728,18 @@ internal fun V5TabletSidebar(
     AnimatedVisibility(
         visible = state.sidebarOpen,
         enter = if (moves) {
-            expandHorizontally(V5Motion.sheet.spec()) + fadeIn(V5Motion.effects.spec())
+            expandHorizontally(
+                animationSpec = V5Motion.sheet.spec(),
+                expandFrom = Alignment.Start,
+            ) + fadeIn(V5Motion.effects.spec())
         } else {
             fadeIn(V5Motion.reducedFade())
         },
         exit = if (moves) {
-            shrinkHorizontally(V5Motion.sheet.spec()) + fadeOut(V5Motion.effects.spec())
+            shrinkHorizontally(
+                animationSpec = V5Motion.sheet.spec(),
+                shrinkTowards = Alignment.Start,
+            ) + fadeOut(V5Motion.effects.spec())
         } else {
             fadeOut(V5Motion.reducedFade())
         },

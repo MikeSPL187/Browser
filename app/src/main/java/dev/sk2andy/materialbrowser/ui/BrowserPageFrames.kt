@@ -95,15 +95,16 @@ internal fun rememberBrowserPageFrames(
         WindowInsets.systemBars.union(WindowInsets.displayCutout)
     }
     val topChromeCoversStatusBar = tabletChromeVisible || compactBarAtTop
-    val topBarExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
+    val barExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
         V5Sizes.barLargeFont
     } else {
         V5Sizes.bar
     }
+    // Keep a stable top reserve when the compact bar is docked at the top so scroll transitions
+    // never trigger a 1-frame viewport reflow jump.
     val compactTopReservePx = if (compactBarAtTop) {
-        val barDp = if (addressBarCompactShown) V5Sizes.barCollapsed else topBarExpandedDp
         frameSafeInsets.getTop(density) +
-            with(density) { (barDp + V5Spacing.hairline + V5Sizes.barProgress).roundToPx() }
+            with(density) { (barExpandedDp + V5Spacing.hairline + V5Sizes.barProgress).roundToPx() }
     } else {
         0
     }
@@ -145,11 +146,6 @@ internal fun rememberBrowserPageFrames(
         supportsDynamicContentFrame = controller.supportsDynamicContentFrame,
         bottomBarPresent = !topChromeCoversStatusBar,
     )
-    val barExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
-        V5Sizes.barLargeFont
-    } else {
-        V5Sizes.bar
-    }
     val navBottomPx = if (controller.isFullImmersiveModeEnabled) {
         0
     } else {

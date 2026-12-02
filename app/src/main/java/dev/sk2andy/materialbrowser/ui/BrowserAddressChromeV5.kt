@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.TextFieldValue
 import dev.sk2andy.materialbrowser.browser.AddressResolver
@@ -33,7 +34,10 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTintSetting
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
@@ -185,6 +189,13 @@ internal fun BrowserV5Bar(
             val distractions = controller.hiddenDistractions
             val picking = distractions.pickingTabId == tab.id
             BackHandler(enabled = picking) { distractions.stopPicking() }
+            val topBarClearance = (
+                if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) {
+                    V5Sizes.barLargeFont
+                } else {
+                    V5Sizes.bar
+                }
+            ) + V5Sizes.barProgress + V5Spacing.hairline
             V5DistractionsPanel(
                 visible = picking,
                 site = v5BarDomain(tab.url) ?: tab.url,
@@ -196,8 +207,8 @@ internal fun BrowserV5Bar(
                 onShowHidden = { distractions.showAll(tab) },
                 onDone = distractions::stopPicking,
                 modifier = Modifier
-                    .align(if (dockAtTop) Alignment.BottomCenter else Alignment.TopCenter)
-                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
+                    .align(Alignment.TopCenter)
+                    .then(if (dockAtTop) Modifier.padding(top = topBarClearance) else Modifier),
             )
             // A tap outlined a block: the card above the bar hides it, takes a larger one or lets go.
             V5DistractionChoice(
@@ -206,17 +217,13 @@ internal fun BrowserV5Bar(
                 onHide = { distractions.act(DistractionAction.Hide) },
                 onLarger = { distractions.act(DistractionAction.Larger) },
                 onCancel = { distractions.act(DistractionAction.Cancel) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
             // Vola's offer to translate the page, above the bar (canvas «Translate»).
             BrowserTranslateOfferV5(
                 controller = controller,
                 tab = tab,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }

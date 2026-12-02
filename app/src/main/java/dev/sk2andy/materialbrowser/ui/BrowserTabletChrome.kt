@@ -6,7 +6,6 @@ package dev.sk2andy.materialbrowser.ui
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -21,14 +20,16 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -104,6 +106,16 @@ internal class BrowserTabletChromeState(
     var menuExpanded by mutableStateOf(false)
     var profileSheetVisible by mutableStateOf(false)
     var groupSheetTarget by mutableStateOf<TabGroupSheetTarget?>(null)
+    var contentHeightPx by mutableFloatStateOf(0f)
+
+    fun viewportHeightPx(chromeLayout: BrowserChromeLayoutState, fallbackPx: Float): Float =
+        if (chromeLayout.tabletChromeVisible && contentHeightPx > 0f) contentHeightPx else fallbackPx
+
+    fun dismissOverlays() {
+        menuExpanded = false
+        profileSheetVisible = false
+        groupSheetTarget = null
+    }
 }
 
 @Composable
@@ -269,11 +281,12 @@ private fun rememberTabletTintAndBarState(
 }
 
 @Composable
-internal fun BrowserTabletTopBarHost(
+private fun BrowserTabletTopBarHost(
     controller: BrowserController,
     selectedTab: BrowserTab,
     tabletState: BrowserTabletChromeState,
-    showsTabStrip: Boolean,
+    uiState: V5TabletBarState,
+    tint: V5SiteTint,
     commandFeedback: AddressCommandFeedback?,
     onAddress: () -> Unit,
     onTabs: () -> Unit,
@@ -283,12 +296,6 @@ internal fun BrowserTabletTopBarHost(
     onReaderStudio: () -> Unit,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
-    val (uiState, tint) = rememberTabletTintAndBarState(
-        controller = controller,
-        selectedTab = selectedTab,
-        tabletState = tabletState,
-        showsTabStrip = showsTabStrip,
-    )
     val downloadRing = rememberDownloadRing(controller)
     val view = LocalView.current
     VolaV5Theme(dark = darkShell, accent = controller.v5Accent, privateBrowsing = selectedTab.isIncognito) {
@@ -304,6 +311,7 @@ internal fun BrowserTabletTopBarHost(
             onReloadOrStop = { if (selectedTab.isLoading) controller.stopLoading() else controller.reload() },
             onRead = onReaderStudio,
             onHidden = {
+                controller.closeFindInPage()
                 if (!controller.hiddenDistractions.startPicking(selectedTab, accentArgb)) {
                     view.performV5Haptic(V5Haptic.Reject)
                 }
@@ -312,13 +320,19 @@ internal fun BrowserTabletTopBarHost(
             onTabs = onTabs,
             onSelectTab = controller::selectTab,
             onCloseTab = controller::closeTabFromUser,
-            onTabLongPress = { tabId -> tabletState.groupSheetTarget = TabGroupSheetTarget.Move(tabId) },
+            onTabLongPress = { tabId ->
+                controller.closeFindInPage()
+                tabletState.groupSheetTarget = TabGroupSheetTarget.Move(tabId)
+            },
             onTopChromeBounds = { controller.setPreviewContentBottomInWindowPx(0) },
             menuButton = {
                 DownloadsMenuButton(
                     downloads = downloadRing,
                     ink = if (!tint.neutral) tint.onTint else V5Theme.colors.accent,
-                    onClick = { tabletState.menuExpanded = true },
+                    onClick = {
+                        controller.closeFindInPage()
+                        tabletState.menuExpanded = true
+                    },
                 )
             },
             accessory = {
@@ -345,22 +359,16 @@ internal fun BrowserTabletTopBarHost(
 }
 
 @Composable
-internal fun BrowserTabletSidebarHost(
+private fun BrowserTabletSidebarHost(
     controller: BrowserController,
     selectedTab: BrowserTab,
     tabletState: BrowserTabletChromeState,
-    showsTabStrip: Boolean,
+    uiState: V5TabletBarState,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
-    val (uiState, _) = rememberTabletTintAndBarState(
-        controller = controller,
-        selectedTab = selectedTab,
-        tabletState = tabletState,
-        showsTabStrip = showsTabStrip,
-    )
     VolaV5Theme(dark = darkShell, accent = controller.v5Accent, privateBrowsing = selectedTab.isIncognito) {
         V5TabletSidebar(
             state = uiState,
@@ -370,14 +378,19 @@ internal fun BrowserTabletSidebarHost(
                     controller.requestProfileSelection(profileId) {}
                 }
             },
-            onManageProfiles = { tabletState.profileSheetVisible = true },
+            onManageProfiles = {
+                controller.closeFindInPage()
+                tabletState.profileSheetVisible = true
+            },
             onToggleGroup = controller.tabStackController::toggleCollapsed,
             onGroupLongPress = { groupId ->
+                controller.closeFindInPage()
                 tabletState.groupSheetTarget = TabGroupSheetTarget.Edit(groupId)
             },
             onSelectTab = controller::selectTab,
             onCloseTab = controller::closeTabFromUser,
             onTabLongPress = { tabId ->
+                controller.closeFindInPage()
                 tabletState.groupSheetTarget = TabGroupSheetTarget.Move(tabId)
             },
             onNewTab = onNewTab,
@@ -402,16 +415,33 @@ internal fun BrowserTabletWorkspace(
     onPrivacyXRay: () -> Unit,
     onReaderStudio: () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable BoxScope.() -> Unit,
 ) {
     val showsTabStrip = chromeLayout.windowSizeClass.showsTabletTabStrip
+    LaunchedEffect(tabletState, chromeLayout.tabletChromeVisible, controller.findInPageState != null) {
+        if (!chromeLayout.tabletChromeVisible || controller.findInPageState != null) {
+            tabletState.dismissOverlays()
+        }
+    }
+    val tabletChromeModel = if (chromeLayout.tabletChromeVisible) {
+        rememberTabletTintAndBarState(
+            controller = controller,
+            selectedTab = selectedTab,
+            tabletState = tabletState,
+            showsTabStrip = showsTabStrip,
+        )
+    } else {
+        null
+    }
     Column(modifier) {
-        if (chromeLayout.tabletChromeVisible) {
+        if (tabletChromeModel != null) {
+            val (uiState, tint) = tabletChromeModel
             BrowserTabletTopBarHost(
                 controller = controller,
                 selectedTab = selectedTab,
                 tabletState = tabletState,
-                showsTabStrip = showsTabStrip,
+                uiState = uiState,
+                tint = tint,
                 commandFeedback = commandFeedback,
                 onAddress = onAddress,
                 onTabs = onTabs,
@@ -423,17 +453,22 @@ internal fun BrowserTabletWorkspace(
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize()) {
-                if (chromeLayout.tabletChromeVisible && chromeLayout.dockSidebarBesideContent) {
+                if (tabletChromeModel != null && chromeLayout.dockSidebarBesideContent) {
                     BrowserTabletSidebarHost(
                         controller = controller,
                         selectedTab = selectedTab,
                         tabletState = tabletState,
-                        showsTabStrip = showsTabStrip,
+                        uiState = tabletChromeModel.first,
                         onNewTab = onNewTab,
                         onNewPrivateTab = onNewPrivateTab,
                     )
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .onSizeChanged { tabletState.contentHeightPx = it.height.toFloat() },
+                ) {
                     content()
                 }
             }
@@ -459,13 +494,13 @@ internal fun BrowserTabletWorkspace(
                     )
                 }
             }
-            if (chromeLayout.tabletChromeVisible && !chromeLayout.dockSidebarBesideContent) {
+            if (tabletChromeModel != null && !chromeLayout.dockSidebarBesideContent) {
                 BackHandler(enabled = tabletState.sidebarOpen) { tabletState.sidebarOpen = false }
                 BrowserTabletSidebarHost(
                     controller = controller,
                     selectedTab = selectedTab,
                     tabletState = tabletState,
-                    showsTabStrip = showsTabStrip,
+                    uiState = tabletChromeModel.first,
                     onNewTab = onNewTab,
                     onNewPrivateTab = onNewPrivateTab,
                     modifier = Modifier.align(Alignment.TopStart),
@@ -480,10 +515,16 @@ internal fun BoxScope.BrowserTabletOverlayHost(
     controller: BrowserController,
     selectedTab: BrowserTab,
     tabletState: BrowserTabletChromeState,
+    showsTabStrip: Boolean,
     actions: V5MenuActions,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val downloadRing = rememberDownloadRing(controller)
+    val topBarClearance = if (showsTabStrip) {
+        V5Sizes.tabletBar + maxOf(V5Sizes.tabletTabStrip, V5Sizes.touchTarget) + V5Sizes.barProgress + V5Spacing.hairline
+    } else {
+        V5Sizes.tabletBar + V5Sizes.barProgress + V5Spacing.hairline
+    }
     VolaV5Theme(dark = darkShell, accent = controller.v5Accent, privateBrowsing = selectedTab.isIncognito) {
         BrowserPageMenuV5(
             controller = controller,
@@ -517,8 +558,8 @@ internal fun BoxScope.BrowserTabletOverlayHost(
             onShowHidden = { distractions.showAll(selectedTab) },
             onDone = distractions::stopPicking,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
+                .align(Alignment.TopCenter)
+                .padding(top = topBarClearance),
         )
         V5DistractionChoice(
             visible = picking && distractions.pickingStep == DistractionPickingStep.Selected,
@@ -526,16 +567,12 @@ internal fun BoxScope.BrowserTabletOverlayHost(
             onHide = { distractions.act(DistractionAction.Hide) },
             onLarger = { distractions.act(DistractionAction.Larger) },
             onCancel = { distractions.act(DistractionAction.Cancel) },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
+            modifier = Modifier.align(Alignment.BottomCenter),
         )
         BrowserTranslateOfferV5(
             controller = controller,
             tab = selectedTab,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
+            modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
 }

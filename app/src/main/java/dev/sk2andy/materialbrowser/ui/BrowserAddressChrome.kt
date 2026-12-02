@@ -107,6 +107,11 @@ internal fun BoxScope.BrowserAddressChrome(
     val dockAtTop = chromeLayout?.compactBarAtTop == true
     val tabletChromeVisible = chromeLayout?.tabletChromeVisible == true && tabletState != null
     LaunchedEffect(dockAtTop, tabletChromeVisible) { if (dockAtTop || tabletChromeVisible) bottomBarTopPx.floatValue = Float.NaN }
+    LaunchedEffect(tabletState, addressEditorVisible, tabOverviewVisible, tabOverviewOpening, settingsVisible) {
+        if (addressEditorVisible || tabOverviewVisible || tabOverviewOpening || settingsVisible) {
+            tabletState?.dismissOverlays()
+        }
+    }
     val context = LocalContext.current
     val density = LocalDensity.current
     val rootView = LocalView.current
@@ -257,7 +262,8 @@ internal fun BoxScope.BrowserAddressChrome(
     LaunchedEffect(controller.addressBar.compactMode) {
         if (controller.addressBar.compactMode) controller.addressBar.updateCompactMode(false)
     }
-    val compactBar = controller.isBottomBarCompact &&
+    val compactBar = !dockAtTop &&
+        controller.isBottomBarCompact &&
         // A new tab is where an address is typed: its bar stays open even in Compact Mode.
         selectedTab.url != BLANK_URL &&
         !linkPeekAddressBarExpanded
@@ -341,6 +347,7 @@ internal fun BoxScope.BrowserAddressChrome(
             controller = controller,
             selectedTab = selectedTab,
             tabletState = tabletState,
+            showsTabStrip = chromeLayout?.windowSizeClass?.showsTabletTabStrip == true,
             actions = menuActions,
         )
     }
