@@ -8,17 +8,21 @@ import type {
   TabDeltaOutbox, TabMutation, TabMutationDraft, VaultSecrets,
 } from "../core/models.js";
 import {
-  classifyDeltaRevision, classifyRealtimeCursor, monotonicCursor, mutationCandyId, nextOutboxAction,
-  PullCursorGuard, reconciliationDrafts, reduceTabMutation, shouldApplyMutationToBrowser,
+  classifyDeltaRevision, classifyRealtimeCursor, emptyTabMutationState, monotonicCursor, mutationCandyId,
+  nextOutboxAction, PullCursorGuard, reconciliationDrafts, reduceTabMutation, shouldApplyMutationToBrowser,
 } from "../core/tab-mutation-rules.js";
-import { decryptTabMutation, decryptTabSnapshot, encryptTabMutation, encryptTabSnapshot } from "../crypto/crypto.js";
+import {
+  decryptTabCheckpoint, decryptTabMutation, decryptTabSnapshot,
+  encryptTabCheckpoint, encryptTabMutation, encryptTabSnapshot,
+} from "../crypto/crypto.js";
 import { base64UrlToBytes } from "../crypto/encoding.js";
 import { extensionApi } from "../platform/webextension.js";
 import { ApiError, CandySyncApiClient, type DiscoveryResponse } from "../protocol/api-client.js";
 import { CandySyncRealtimeClient, type RealtimeChangeFrame } from "../realtime/realtime-client.js";
 import {
-  clearSessionSecrets, loadSessionSecrets, loadSettings, loadTabDeltaOutbox, loadTabMutationState,
-  saveSettings, saveSettingsAndTabDeltaOutbox, saveStatus, saveTabDeltaOutbox, saveTabMutationState,
+  clearAllSyncData, clearSessionSecrets, loadSessionSecrets, loadSettings, loadSyncedTabCandyIds,
+  loadTabDeltaOutbox, loadTabMutationState, saveSettings, saveSettingsAndTabDeltaOutbox,
+  saveStatus, saveSyncedTabCandyIds, saveTabDeltaOutbox, saveTabMutationState,
 } from "../storage/stores.js";
 
 const PERIODIC_ALARM = "candy-sync-periodic";
@@ -50,6 +54,23 @@ function revision(value: string): bigint {
 
 function supportsV2(discovery: DiscoveryResponse): boolean {
   return discovery.versions.includes(2) && discovery.features.includes("tab-mutations-v2") && discovery.features.includes("realtime");
+}
+
+function supportsCheckpoints(discovery: DiscoveryResponse): boolean {
+  return discovery.features.includes("v2-checkpoints");
+}
+
+async function applyMutationsToSyncedTabIds(mutations: readonly TabMutation[]): Promise<void> {
+  if (mutations.length === 0) return;
+  let ids = new Set(await loadSyncedTabCandyIds());
+  for (const mutation of mutations) {
+    if (mutation.type === "open") ids.add(mutation.tab.candyId);
+    else if (mutation.type === "close") ids.delete(mutation.candyId);
+    else if (mutation.type === "reorder" && mutation.orderedCandyIds.length > 0) {
+      ids = new Set(mutation.orderedCandyIds);
+    }
+  }
+  await saveSyncedTabCandyIds([...ids]);
 }
 
 function deltaMetadata(settings: StoredSettings, baseRevision: string, mutationId: string) {
@@ -125,7 +146,50 @@ async function applyCommittedDelta(
     try { await applyTabMutation(mutation); } finally { applyingRemoteChange = false; }
   }
   await saveTabMutationState(reduced.state);
+  await applyMutationsToSyncedTabIds([mutation]);
   return { settings: { ...settings, v2Cursor: cursor, v2TabRevision: change.revision }, gap: false, applied: applyToBrowser };
+}
+
+async function hydrateCheckpointIfNeeded(
+  api: CandySyncApiClient,
+  settings: StoredSettings,
+  secrets: VaultSecrets,
+  workspaceKey: Uint8Array,
+  discovery: DiscoveryResponse,
+): Promise<StoredSettings> {
+  if (!supportsCheckpoints(discovery) || (settings.v2Cursor ?? "") !== "" || (settings.v2TabRevision ?? "0") !== "0") {
+    return settings;
+  }
+  const checkpoint = await api.getCheckpoint(secrets.deviceToken, settings.deviceId);
+  if (!checkpoint) return settings;
+  if (checkpoint.workspaceId !== settings.workspaceId || checkpoint.targetDeviceId !== settings.deviceId) {
+    throw new Error("Server returned a checkpoint for another workspace or device.");
+  }
+  if (revision(checkpoint.revision) <= revision(settings.v2TabRevision ?? "0")) return settings;
+  const payload = await decryptTabCheckpoint(workspaceKey, checkpoint);
+  const checkpointCandyIds = payload.tabs.map((tab) => tab.candyId);
+  await saveSyncedTabCandyIds(checkpointCandyIds);
+  if (!settings.v2ReconciliationPending && typeof extensionApi().tabs.query === "function") {
+    applyingRemoteChange = true;
+    try {
+      await applyTabSnapshot({
+        schemaVersion: 1,
+        capturedAt: checkpoint.updatedAt ?? new Date().toISOString(),
+        tabs: payload.tabs,
+      });
+    } finally {
+      applyingRemoteChange = false;
+    }
+  }
+  const next: StoredSettings = {
+    ...settings,
+    v2TabRevision: checkpoint.revision,
+    v2Initialized: true,
+    lastCheckpointRevision: checkpoint.revision,
+    ...(settings.v2ReconciliationPending ? { v2DisabledTabIds: checkpointCandyIds } : {}),
+  };
+  await saveSettings(next);
+  return next;
 }
 
 async function pullV2(
@@ -167,9 +231,11 @@ async function pullV2(
 async function reconcileV2AfterOptIn(settings: StoredSettings, workspaceKey: Uint8Array): Promise<StoredSettings> {
   if (!settings.v2Initialized || !settings.v2ReconciliationPending) return settings;
   const snapshot = await collectTabSnapshot();
-  for (const draft of reconciliationDrafts(settings.v2DisabledTabIds ?? [], snapshot.tabs)) {
+  const previousIds = settings.v2DisabledTabIds ?? await loadSyncedTabCandyIds();
+  for (const draft of reconciliationDrafts(previousIds, snapshot.tabs)) {
     await queueTabMutation(settings, workspaceKey, draft);
   }
+  await saveSyncedTabCandyIds(snapshot.tabs.map((tab) => tab.candyId));
   const latest = await loadSettings();
   if (!latest || latest.deviceId !== settings.deviceId) throw new Error("Sync configuration changed during tab reconciliation.");
   const { v2DisabledTabIds: _baseline, v2ReconciliationPending: _pending, ...reconciled } = latest;
@@ -189,6 +255,7 @@ async function bootstrapV2Outbox(settings: StoredSettings, workspaceKey: Uint8Ar
       type: "open", tab,
       });
     }
+    await saveSyncedTabCandyIds(snapshot.tabs.map((tab) => tab.candyId));
   }
   const latest = await loadSettings();
   if (!latest || latest.deviceId !== settings.deviceId) throw new Error("Sync configuration changed during v2 initialization.");
@@ -201,12 +268,14 @@ async function synchronizeV2(
   settings: StoredSettings,
   secrets: VaultSecrets,
   workspaceKey: Uint8Array,
+  discovery: DiscoveryResponse,
 ): Promise<void> {
   settings = {
     ...settings,
     protocolVersion: 2,
     v2TabRevision: settings.v2TabRevision ?? settings.tabRevision ?? "0",
   };
+  settings = await hydrateCheckpointIfNeeded(api, settings, secrets, workspaceKey, discovery);
   settings = await reconcileV2AfterOptIn(settings, workspaceKey);
   const pulled = await pullV2(api, settings, secrets, workspaceKey);
   settings = { ...pulled.settings, protocolVersion: 2 };
@@ -219,6 +288,7 @@ async function synchronizeV2(
   settings = (await loadSettings()) ?? settings;
   outbox = await loadTabDeltaOutbox();
   let pushed = 0;
+  const pushedMutations: TabMutation[] = [];
   while (outbox.items.length > 0) {
     const item = outbox.items[0]!;
     if (item.envelope.workspaceId !== settings.workspaceId || item.envelope.deviceId !== settings.deviceId ||
@@ -233,7 +303,34 @@ async function synchronizeV2(
     settings = { ...settings, v2Cursor: monotonicCursor(settings.v2Cursor ?? "", response.cursor), v2TabRevision: confirmedRevision };
     outbox = { schemaVersion: 2, items: outbox.items.slice(1) };
     await saveSettingsAndTabDeltaOutbox(settings, outbox);
+    pushedMutations.push(verifiedMutation);
     pushed += 1;
+  }
+  await applyMutationsToSyncedTabIds(pushedMutations);
+  if (
+    supportsCheckpoints(discovery) &&
+    (pushed > 0 || pulled.applied > 0) &&
+    (settings.v2TabRevision ?? "0") !== "0" &&
+    settings.v2TabRevision !== settings.lastCheckpointRevision &&
+    typeof extensionApi().tabs?.query === "function"
+  ) {
+    try {
+      const snapshot = await collectTabSnapshot();
+      const checkpoint = await encryptTabCheckpoint(workspaceKey, {
+        workspaceId: settings.workspaceId,
+        targetDeviceId: settings.deviceId,
+        revision: settings.v2TabRevision!,
+        schemaVersion: 2,
+        cryptoVersion: 1,
+        keyVersion: 1,
+      }, snapshot.tabs);
+      await api.putCheckpoint(secrets.deviceToken, checkpoint);
+      settings = { ...settings, lastCheckpointRevision: settings.v2TabRevision! };
+      await saveSettings(settings);
+      await saveSyncedTabCandyIds(snapshot.tabs.map((tab) => tab.candyId));
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 410)) throw error;
+    }
   }
   await saveStatus(status("current", pushed > 0
     ? `${pushed} encrypted tab changes synchronized.`
@@ -362,7 +459,7 @@ async function handleRealtimeChange(frame: RealtimeChangeFrame): Promise<void> {
 
 export async function synchronizeTabsOnce(): Promise<void> {
   let settings = await loadSettings();
-  if (!settings) { stopRealtime(); await saveStatus(status("unconfigured", "Candy Sync is not configured yet.")); return; }
+  if (!settings) { stopRealtime(); await saveStatus(status("unconfigured", "Vola Sync is not configured yet.")); return; }
   const secrets = await loadSessionSecrets();
   if (!secrets) { stopRealtime(); await saveStatus(status("locked", "Passphrase required to unlock sync.")); return; }
   if (!settings.selection.tabs) {
@@ -380,7 +477,7 @@ export async function synchronizeTabsOnce(): Promise<void> {
     const api = new CandySyncApiClient(settings.endpoint);
     const discovery = await api.discover();
     settings = (await loadSettings()) ?? settings;
-    if (supportsV2(discovery)) await synchronizeV2(api, settings, secrets, workspaceKey);
+    if (supportsV2(discovery)) await synchronizeV2(api, settings, secrets, workspaceKey, discovery);
     else await synchronizeV1(api, settings, secrets, workspaceKey);
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
@@ -390,14 +487,29 @@ export async function synchronizeTabsOnce(): Promise<void> {
       return;
     }
     if (error instanceof ApiError && error.status === 410) {
+      await saveTabMutationState(emptyTabMutationState());
       const latest = await loadSettings();
       if (latest && latest.deviceId === settings.deviceId) {
-        await saveSettings({
-          ...latest,
+        const {
+          lastCheckpointRevision: _lastCp,
+          v2DisabledTabIds: _disabledIds,
+          pendingTabChange: _pendingV1,
+          ...base
+        } = latest;
+        const reset: StoredSettings = {
+          ...base,
           cursor: "",
           v2Cursor: "",
+          tabRevision: "0",
+          v2TabRevision: "0",
+          v2Initialized: false,
           ...(latest.protocolVersion === 2 ? { v2ReconciliationPending: true } : {}),
-        });
+        };
+        const outbox = await loadTabDeltaOutbox();
+        const rebased = outbox.items.length > 0
+          ? await rebaseOutbox(reset, workspaceKey, outbox)
+          : outbox;
+        await saveSettingsAndTabDeltaOutbox(reset, rebased);
       }
       syncRequested = true;
     } else if (error instanceof ApiError && error.status === 409) {
@@ -455,7 +567,7 @@ async function handleLocalMutations(mutations: readonly TabMutationDraft[]): Pro
 async function updateSelection(nextSelection: SyncSelection): Promise<void> {
   await enqueueOperation(async () => {
     const latest = await loadSettings();
-    if (!latest) throw new Error("Candy Sync is not configured yet.");
+    if (!latest) throw new Error("Vola Sync is not configured yet.");
     let next: StoredSettings = { ...latest, selection: nextSelection };
     if (latest.selection.tabs && !nextSelection.tabs && latest.protocolVersion === 2) {
       const snapshot = await collectTabSnapshot();
@@ -520,6 +632,26 @@ export function startBackground(): void {
       void clearSessionSecrets()
         .then(() => saveStatus(status("locked", "Local keys were removed from session storage.")))
         .then(() => sendResponse({ ok: true }), (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Lock failed" }));
+      return true;
+    }
+    if (typed?.type === "UNLOCK") {
+      void enqueueOperation(async () => {
+        const latest = await loadSettings();
+        if (latest && latest.protocolVersion === 2 && latest.v2Initialized && !latest.v2ReconciliationPending) {
+          await saveSettings({ ...latest, v2ReconciliationPending: true });
+        }
+      })
+        .then(() => synchronizeTabs())
+        .then(() => sendResponse({ ok: true }), (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Unlock failed" }));
+      return true;
+    }
+    if (typed?.type === "DISCONNECT") {
+      stopRealtime();
+      syncRequested = false;
+      localTabsDirty = true;
+      void enqueueOperation(async () => {
+        await clearAllSyncData();
+      }).then(() => sendResponse({ ok: true }), (error: unknown) => sendResponse({ ok: false, error: error instanceof Error ? error.message : "Disconnect failed" }));
       return true;
     }
     if (typed?.type === "SYNC_NOW") {

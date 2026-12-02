@@ -23,7 +23,6 @@ private val PreviewTitles = mapOf(
     SettingsDestination.Appearance to ("Внешний вид" to "Как в системе"),
     SettingsDestination.Browser to ("Браузер" to "По умолчанию"),
     SettingsDestination.ProtectionAndData to ("Защита и данные" to "Трекеры блокируются · только HTTPS"),
-    SettingsDestination.SiteCapsules to ("Капсулы сайтов" to "4 капсулы"),
     SettingsDestination.Passwords to ("Пароли" to null),
     SettingsDestination.Userscripts to ("Пользовательские скрипты" to "2 скрипта"),
     SettingsDestination.Downloads to ("Загрузки" to "Vola"),

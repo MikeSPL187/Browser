@@ -849,6 +849,173 @@ class CandyPrivacyHostContractTest {
         assertEquals("x".repeat(64), clamped?.source)
     }
 
+    @Test
+    fun `composed sub-policies, compat constructor, and copy produce byte-identical toMessage wire output`() {
+        val rules = listOf(
+            rule(
+                id = "allow-pair",
+                action = CandyRuleAction.Allow,
+                kind = CandyRuleKind.HostPair,
+                requestHost = "cdn.tracker.example",
+                firstPartyHost = "news.example",
+            ),
+            rule(
+                id = "block-host",
+                action = CandyRuleAction.Block,
+                kind = CandyRuleKind.RequestHost,
+                requestHost = "ads.example",
+            ),
+            rule(
+                id = "cosmetic-1",
+                action = CandyRuleAction.Cosmetic,
+                kind = CandyRuleKind.CosmeticCss,
+                firstPartyHost = "news.example",
+            ),
+        )
+        val compatHosts = setOf("accounts.google.com", "challenges.cloudflare.com")
+        val paused = setOf("b.example", "a.example")
+        val hidden = listOf("#banner", ".newsletter-modal")
+
+        val composed = GeckoPrivacyPolicy(
+            blocking = PrivacyBlockingPolicy(
+                pageHost = "news.example",
+                blockAdsAndTrackers = true,
+                hideCookieConsent = true,
+                cookieBannerRemovalDisabled = false,
+                pausedHosts = paused,
+                candyRules = rules,
+                doNotTrackEnabled = false,
+                globalPrivacyControlEnabled = true,
+                privacySignalRevision = 12L,
+                blockThirdPartyCookies = false,
+                allowThirdPartyCookiesForSite = true,
+                trimCrossSiteReferrer = true,
+                strictBlocking = true,
+                engineTrackingProtection = false,
+                globalBlockAdsAndTrackers = false,
+                compatibilityRequestHosts = compatHosts,
+            ),
+            chrome = PageChromePolicy(
+                animationsEnabled = false,
+                animationPolicyRevision = 9L,
+                topInsetPx = 88,
+                navigationGeneration = 5,
+                scrollMetricsEnabled = true,
+                safeAreaLayoutQuietPeriodMillis = 320,
+                safeAreaRequiredFailureCount = 4,
+                hiddenDistractions = hidden,
+            ),
+            inlineMediaEnabled = true,
+            inlineMediaMode = InlineMediaPlayerMode.Automatic.stableId,
+            inlineMediaStrings = InlineMediaStrings(
+                actionLabel = "Open",
+                playLabel = "PlayVideo",
+                pauseLabel = "PauseVideo",
+                seekLabel = "SeekVideo",
+                enterFullscreenLabel = "EnterFS",
+                exitFullscreenLabel = "ExitFS",
+                closeLabel = "ClosePlayer",
+                showControlsLabel = "ShowUI",
+                hideControlsLabel = "HideUI",
+            ),
+        )
+
+        val viaSecondary = GeckoPrivacyPolicy(
+            pageHost = "news.example",
+            blockAdsAndTrackers = true,
+            hideCookieConsent = true,
+            cookieBannerRemovalDisabled = false,
+            pausedHosts = paused,
+            candyRules = rules,
+            doNotTrackEnabled = false,
+            globalPrivacyControlEnabled = true,
+            privacySignalRevision = 12L,
+            animationsEnabled = false,
+            animationPolicyRevision = 9L,
+            blockThirdPartyCookies = false,
+            allowThirdPartyCookiesForSite = true,
+            trimCrossSiteReferrer = true,
+            strictBlocking = true,
+            engineTrackingProtection = false,
+            globalBlockAdsAndTrackers = false,
+            compatibilityRequestHosts = compatHosts,
+            topInsetPx = 88,
+            navigationGeneration = 5,
+            scrollMetricsEnabled = true,
+            inlineMediaPlayerEnabled = true,
+            inlineMediaPlayerMode = InlineMediaPlayerMode.Automatic.stableId,
+            inlineMediaPlayerActionLabel = "Open",
+            inlineMediaPlayerPlayLabel = "PlayVideo",
+            inlineMediaPlayerPauseLabel = "PauseVideo",
+            inlineMediaPlayerSeekLabel = "SeekVideo",
+            inlineMediaPlayerEnterFullscreenLabel = "EnterFS",
+            inlineMediaPlayerExitFullscreenLabel = "ExitFS",
+            inlineMediaPlayerCloseLabel = "ClosePlayer",
+            inlineMediaPlayerShowControlsLabel = "ShowUI",
+            inlineMediaPlayerHideControlsLabel = "HideUI",
+            safeAreaLayoutQuietPeriodMillis = 320,
+            safeAreaRequiredFailureCount = 4,
+            hiddenDistractions = hidden,
+        )
+
+        val viaCompatCopy = GeckoPrivacyPolicy.Disabled.copy(
+            pageHost = "news.example",
+            blockAdsAndTrackers = true,
+            hideCookieConsent = true,
+            cookieBannerRemovalDisabled = false,
+            pausedHosts = paused,
+            candyRules = rules,
+            doNotTrackEnabled = false,
+            globalPrivacyControlEnabled = true,
+            privacySignalRevision = 12L,
+            animationsEnabled = false,
+            animationPolicyRevision = 9L,
+            blockThirdPartyCookies = false,
+            allowThirdPartyCookiesForSite = true,
+            trimCrossSiteReferrer = true,
+            strictBlocking = true,
+            engineTrackingProtection = false,
+            globalBlockAdsAndTrackers = false,
+            compatibilityRequestHosts = compatHosts,
+            topInsetPx = 88,
+            navigationGeneration = 5,
+            scrollMetricsEnabled = true,
+            inlineMediaPlayerEnabled = true,
+            inlineMediaPlayerMode = InlineMediaPlayerMode.Automatic.stableId,
+            inlineMediaPlayerActionLabel = "Open",
+            inlineMediaPlayerPlayLabel = "PlayVideo",
+            inlineMediaPlayerPauseLabel = "PauseVideo",
+            inlineMediaPlayerSeekLabel = "SeekVideo",
+            inlineMediaPlayerEnterFullscreenLabel = "EnterFS",
+            inlineMediaPlayerExitFullscreenLabel = "ExitFS",
+            inlineMediaPlayerCloseLabel = "ClosePlayer",
+            inlineMediaPlayerShowControlsLabel = "ShowUI",
+            inlineMediaPlayerHideControlsLabel = "HideUI",
+            safeAreaLayoutQuietPeriodMillis = 320,
+            safeAreaRequiredFailureCount = 4,
+            hiddenDistractions = hidden,
+        )
+
+        val viaWith = GeckoPrivacyPolicy.Disabled.with(
+            blocking = composed.blocking,
+            chrome = composed.chrome,
+            inlineMediaEnabled = true,
+            inlineMediaMode = InlineMediaPlayerMode.Automatic.stableId,
+            inlineMediaStrings = composed.inlineMediaStrings,
+        )
+
+        assertEquals(composed, viaSecondary)
+        assertEquals(composed, viaCompatCopy)
+        assertEquals(composed, viaWith)
+        assertEquals(composed.hashCode(), viaSecondary.hashCode())
+        assertEquals(composed.hashCode(), viaCompatCopy.hashCode())
+
+        val expectedWire = composed.toMessage(token = "session-token", revision = 99L).toString()
+        assertEquals(expectedWire, viaSecondary.toMessage(token = "session-token", revision = 99L).toString())
+        assertEquals(expectedWire, viaCompatCopy.toMessage(token = "session-token", revision = 99L).toString())
+        assertEquals(expectedWire, viaWith.toMessage(token = "session-token", revision = 99L).toString())
+    }
+
     private fun rule(
         id: String,
         action: CandyRuleAction,

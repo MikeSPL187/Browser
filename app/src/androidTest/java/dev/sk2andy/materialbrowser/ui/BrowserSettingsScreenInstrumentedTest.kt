@@ -40,6 +40,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     browserEngineKind = engine,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
@@ -80,6 +81,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = true,
@@ -111,6 +113,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = true,
@@ -153,6 +156,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = enabled,
@@ -182,6 +186,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = true,
@@ -217,6 +222,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = true,
@@ -249,6 +255,7 @@ class BrowserSettingsScreenInstrumentedTest {
         composeRule.setContent {
             MaterialBrowserTheme {
                 BrowserSettingsPage(
+                    layer = SettingsLayer.More,
                     pageTranslationProvider = PageTranslationProvider.Google,
                     isFullImmersiveModeEnabled = false,
                     isStartupAnimationEnabled = true,

@@ -67,7 +67,7 @@ internal object GeckoWebPushCoordinator : EngineWebPush {
                         AppDataTransferContract.restoreRecoveryMarker(appContext),
                     )
             },
-            loadEngineKind = { BrowserSessionStore(appContext).loadAndroidBrowserEngineKind() },
+            loadEngineKind = { BrowserSessionStore.getInstance(appContext).loadAndroidBrowserEngineKind() },
             runReconnect = { transport(appContext).reconnectOnce() },
         )
     }

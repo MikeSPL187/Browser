@@ -30,6 +30,7 @@ class RecallSettingsInstrumentedTest {
             MaterialTheme {
                 ProtectionAndDataSettingsPage(
                     blockerSettings = BlockerSettings(),
+                    layer = SettingsLayer.More,
                     blockedCount = 0,
                     isRecallEnabled = false,
                     trustsUserCertificates = false,

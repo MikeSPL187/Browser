@@ -30,7 +30,6 @@ import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
 import dev.sk2andy.materialbrowser.browser.engine.BrowserWebContentColorScheme
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionActionKey
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionActionKind
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionActionState
@@ -458,7 +457,6 @@ class ExtensionHostCoordinatorTest {
             contentKind: BrowserEngineContentKind,
             privacyPolicy: GeckoPrivacyPolicy,
             privacyEventSink: GeckoPrivacyEventSink,
-            trailHistoryEventSink: GeckoCandyTrailHistoryEventSink,
             eventSink: BrowserEngineEventSink,
         ): AndroidBrowserEngineSessionPort = FakeSessionPort(tabId)
     }

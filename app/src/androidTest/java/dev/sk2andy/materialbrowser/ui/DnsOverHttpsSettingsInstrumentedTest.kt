@@ -128,6 +128,7 @@ class DnsOverHttpsSettingsInstrumentedTest {
             MaterialBrowserTheme {
                 ProtectionAndDataSettingsPage(
                     blockerSettings = BlockerSettings(),
+                    layer = SettingsLayer.More,
                     blockedCount = 0,
                     browserEngineKind = browserEngineKind,
                     dnsOverHttpsSettings = dnsOverHttpsSettings,

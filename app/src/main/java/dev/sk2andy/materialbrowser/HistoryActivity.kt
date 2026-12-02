@@ -21,11 +21,9 @@ import dev.sk2andy.materialbrowser.browser.ProfileProtectionSession
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository
-import dev.sk2andy.materialbrowser.data.CandyTrailRepository
 import dev.sk2andy.materialbrowser.data.HistoryClearRequest
 import dev.sk2andy.materialbrowser.data.HistoryEntry
 import dev.sk2andy.materialbrowser.data.RecallRepository
-import dev.sk2andy.materialbrowser.data.SnoozedTabStore
 import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
 import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
 import dev.sk2andy.materialbrowser.ui.HistoryLibraryV5
@@ -42,7 +40,6 @@ import kotlinx.coroutines.withContext
 
 class HistoryActivity : ComponentActivity() {
     private val historyRepository by lazy { BrowsingHistoryRepository.get(this) }
-    private val candyTrailRepository by lazy { CandyTrailRepository.get(this) }
     private val recallRepository by lazy { RecallRepository.get(this) }
     private var history by mutableStateOf<List<HistoryEntry>>(emptyList())
     private var recallMatches by mutableStateOf<List<RecallMatch>>(emptyList())
@@ -70,7 +67,7 @@ class HistoryActivity : ComponentActivity() {
         }
         BrowsingHistoryLifecycle.install(application)
         enableEdgeToEdge()
-        val store = BrowserSessionStore(this)
+        val store = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val (storedProfiles, storedActiveProfileId) = store.loadProfiles()
@@ -153,7 +150,7 @@ class HistoryActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val currentAccessibleProfileIds = BrowserSessionStore(this).let { store ->
+        val currentAccessibleProfileIds = BrowserSessionStore.getInstance(this).let { store ->
             val (storedProfiles) = store.loadProfiles()
             val configuredProfiles = if (store.loadProfilesEnabled()) {
                 storedProfiles
@@ -197,12 +194,8 @@ class HistoryActivity : ComponentActivity() {
 
     private suspend fun clearHistory(request: HistoryClearRequest) {
         val previous = history
-        val trailTabIds = persistentTrailTabs().asSequence()
-            .filterNot { tab -> tab.isIncognito }
-            .filter { tab -> tab.profileId in request.profileIds }
-            .mapTo(linkedSetOf()) { tab -> tab.id }
         val mutation = withContext(Dispatchers.IO) {
-            historyRepository.clearRange(request, trailTabIds)
+            historyRepository.clearRange(request)
         }
         history = mutation.history.filterAccessibleProfiles()
         if (!mutation.committed) {
@@ -212,7 +205,6 @@ class HistoryActivity : ComponentActivity() {
         if (history != previous) {
             hasHistoryMutations = true
             clearRequests += request
-            candyTrailRepository.processPendingRedactions()
             setResult(
                 Activity.RESULT_OK,
                 HistoryActivityContract.resultIntent(clearRequests = clearRequests),
@@ -295,11 +287,6 @@ class HistoryActivity : ComponentActivity() {
         afterMutations = null
         if (!isDestroyed) action()
     }
-
-    private fun persistentTrailTabs() = buildList {
-        addAll(BrowserSessionStore(this@HistoryActivity).loadTabs().first)
-        addAll(SnoozedTabStore(this@HistoryActivity).load().map { snoozed -> snoozed.tab })
-    }.distinctBy { tab -> tab.id }
 
     private fun accessibleHistory(): List<HistoryEntry> =
         historyRepository.snapshot().filterAccessibleProfiles()

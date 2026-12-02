@@ -21,10 +21,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const currentMigrationVersion = 3
+const currentMigrationVersion = 4
 
 type Store struct {
-	db *sql.DB
+	writer *sql.DB
+	reader *sql.DB
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -33,52 +34,91 @@ func Open(ctx context.Context, path string) (*Store, error) {
 			return nil, fmt.Errorf("create database directory: %w", err)
 		}
 	}
-	dsn := path
+	writerDSN := path
 	if path != ":memory:" {
-		dsn = "file:" + filepath.ToSlash(path)
+		writerDSN = "file:" + filepath.ToSlash(path)
 	}
-	db, err := sql.Open("sqlite", dsn)
+	writer, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, fmt.Errorf("open sqlite writer: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
 
-	result := &Store{db: db}
+	result := &Store{writer: writer, reader: writer}
 	if err := result.configure(ctx); err != nil {
-		_ = db.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	if err := result.migrate(ctx); err != nil {
-		_ = db.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	if err := result.initialize(ctx); err != nil {
-		_ = db.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	if path != ":memory:" {
 		_ = os.Chmod(path, 0o600)
+		readerDSN := "file:" + filepath.ToSlash(path) + "?mode=ro&_txlock=deferred&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=query_only(1)"
+		reader, err := sql.Open("sqlite", readerDSN)
+		if err != nil {
+			_ = writer.Close()
+			return nil, fmt.Errorf("open sqlite reader: %w", err)
+		}
+		reader.SetMaxOpenConns(4)
+		reader.SetMaxIdleConns(4)
+		if err := reader.PingContext(ctx); err != nil {
+			_ = reader.Close()
+			_ = writer.Close()
+			return nil, fmt.Errorf("ping sqlite reader: %w", err)
+		}
+		result.reader = reader
 	}
 	return result, nil
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	var readerErr error
+	if s.reader != nil && s.reader != s.writer {
+		readerErr = s.reader.Close()
+	}
+	var writerErr error
+	if s.writer != nil {
+		writerErr = s.writer.Close()
+	}
+	return errors.Join(readerErr, writerErr)
 }
 
 func (s *Store) Ready(ctx context.Context) error {
-	if err := s.db.PingContext(ctx); err != nil {
+	if err := s.writer.PingContext(ctx); err != nil {
+		return err
+	}
+	if err := s.reader.PingContext(ctx); err != nil {
 		return err
 	}
 	var version int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+	if err := s.reader.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
 		return err
 	}
 	if version != currentMigrationVersion {
 		return fmt.Errorf("database migration version %d, want %d", version, currentMigrationVersion)
 	}
 	return nil
+}
+
+func (s *Store) TokenPepper(ctx context.Context) ([]byte, error) {
+	var pepper []byte
+	err := s.reader.QueryRowContext(ctx, `SELECT token_pepper FROM server_state WHERE singleton = 1`).Scan(&pepper)
+	if err != nil {
+		return nil, err
+	}
+	if len(pepper) == 0 {
+		return nil, errors.New("server_state token_pepper is empty")
+	}
+	copyPepper := make([]byte, len(pepper))
+	copy(copyPepper, pepper)
+	return copyPepper, nil
 }
 
 func (s *Store) configure(ctx context.Context) error {
@@ -89,7 +129,7 @@ func (s *Store) configure(ctx context.Context) error {
 		`PRAGMA journal_mode = WAL`,
 		`PRAGMA wal_autocheckpoint = 1000`,
 	} {
-		if _, err := s.db.ExecContext(ctx, statement); err != nil {
+		if _, err := s.writer.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("configure sqlite: %w", err)
 		}
 	}
@@ -97,7 +137,7 @@ func (s *Store) configure(ctx context.Context) error {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := s.writer.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version INTEGER PRIMARY KEY,
 			name TEXT NOT NULL,
@@ -112,7 +152,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	sort.Strings(names)
 	var newestApplied int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&newestApplied); err != nil {
+	if err := s.writer.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&newestApplied); err != nil {
 		return err
 	}
 	if newestApplied > len(names) {
@@ -127,7 +167,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		checksum := hex.EncodeToString(digest[:])
 		migrationVersion := version + 1
 		var existing string
-		err = s.db.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, migrationVersion).Scan(&existing)
+		err = s.writer.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version = ?`, migrationVersion).Scan(&existing)
 		if err == nil {
 			if existing != checksum {
 				return fmt.Errorf("migration %d checksum changed", migrationVersion)
@@ -137,7 +177,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.writer.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -158,7 +198,7 @@ func (s *Store) migrate(ctx context.Context) error {
 }
 
 func (s *Store) initialize(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -180,8 +220,12 @@ func (s *Store) initialize(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		pepper := make([]byte, 32)
+		if _, err := rand.Read(pepper); err != nil {
+			return err
+		}
 		now := time.Now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO server_state(singleton, server_epoch, created_at) VALUES(1, ?, ?)`, epoch, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO server_state(singleton, server_epoch, created_at, token_pepper) VALUES(1, ?, ?, ?)`, epoch, now, pepper); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -198,6 +242,20 @@ func (s *Store) initialize(ctx context.Context) error {
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO v2_workspace_state(workspace_id, head_sequence) VALUES(?, 0)`, workspaceID); err != nil {
 			return err
+		}
+	} else {
+		var existingPepper []byte
+		if err := tx.QueryRowContext(ctx, `SELECT token_pepper FROM server_state WHERE singleton = 1`).Scan(&existingPepper); err != nil {
+			return err
+		}
+		if len(existingPepper) == 0 {
+			pepper := make([]byte, 32)
+			if _, err := rand.Read(pepper); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE server_state SET token_pepper = ? WHERE singleton = 1 AND (token_pepper IS NULL OR length(token_pepper) = 0)`, pepper); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

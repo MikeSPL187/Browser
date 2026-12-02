@@ -16,7 +16,7 @@ import (
 const maxResponseOpaqueBytes = 768 << 10
 
 func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Change) ([]store.PushResult, string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -247,7 +247,7 @@ func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string,
 	}
 	var rows *sql.Rows
 	if workspaceID == "" {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.reader.QueryContext(ctx, `
 			SELECT sequence, change_id, device_id, entity, entity_id, operation,
 			       base_revision, revision, schema_version, crypto_version,
 			       key_version, nonce, ciphertext
@@ -256,7 +256,7 @@ func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string,
 			ORDER BY sequence
 			LIMIT ?`, after, limit+1)
 	} else {
-		rows, err = s.db.QueryContext(ctx, `
+		rows, err = s.reader.QueryContext(ctx, `
 			SELECT c.sequence, c.change_id, c.device_id, c.entity, c.entity_id, c.operation,
 			       c.base_revision, c.revision, c.schema_version, c.crypto_version,
 			       c.key_version, c.nonce, c.ciphertext
@@ -307,7 +307,7 @@ func (s *Store) Ack(ctx context.Context, deviceID, epoch string, sequence int64)
 	if epoch != currentEpoch || sequence < 0 || sequence > head {
 		return store.ErrCursorReset
 	}
-	_, err = s.db.ExecContext(ctx, `
+	_, err = s.writer.ExecContext(ctx, `
 		INSERT INTO device_cursors(device_id, server_epoch, sequence, acknowledged_at)
 		VALUES(?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
@@ -323,7 +323,7 @@ func (s *Store) Snapshot(ctx context.Context) (store.Snapshot, error) {
 }
 
 func (s *Store) SnapshotForWorkspace(ctx context.Context, workspaceID string) (store.Snapshot, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return store.Snapshot{}, err
 	}
@@ -457,10 +457,10 @@ func (s *Store) PutTabSnapshot(ctx context.Context, writerDeviceID, targetDevice
 		Ciphertext:    tab.Ciphertext,
 	}
 	var existing int
-	existingErr := s.db.QueryRowContext(ctx, `SELECT 1 FROM changes WHERE device_id = ? AND change_id = ?`, writerDeviceID, tab.ChangeID).Scan(&existing)
+	existingErr := s.reader.QueryRowContext(ctx, `SELECT 1 FROM changes WHERE device_id = ? AND change_id = ?`, writerDeviceID, tab.ChangeID).Scan(&existing)
 	if errors.Is(existingErr, sql.ErrNoRows) {
 		var revokedAt sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT revoked_at FROM devices WHERE id = ?`, targetDeviceID).Scan(&revokedAt); errors.Is(err, sql.ErrNoRows) {
+		if err := s.reader.QueryRowContext(ctx, `SELECT revoked_at FROM devices WHERE id = ?`, targetDeviceID).Scan(&revokedAt); errors.Is(err, sql.ErrNoRows) {
 			return store.TabSnapshot{}, "", store.ErrDeviceNotFound
 		} else if err != nil {
 			return store.TabSnapshot{}, "", err
@@ -484,7 +484,7 @@ func (s *Store) PutTabSnapshot(ctx context.Context, writerDeviceID, targetDevice
 func (s *Store) epochAndHead(ctx context.Context) (string, int64, error) {
 	var epoch string
 	var head int64
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader.QueryRowContext(ctx, `
 		SELECT ss.server_epoch, COALESCE(MAX(c.sequence), 0)
 		FROM server_state ss LEFT JOIN changes c
 		WHERE ss.singleton = 1`).Scan(&epoch, &head)

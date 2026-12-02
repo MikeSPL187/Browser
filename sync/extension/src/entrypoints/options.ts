@@ -5,18 +5,22 @@ import { endpointPermissionOrigin, endpointTransportWarning, normalizeEndpoint }
 import {
   createRecoveryEnvelope,
   createVault,
+  decryptDeviceIcon,
+  decryptDeviceName,
   deriveDeviceIconDescriptor,
   encryptDeviceIcon,
   encryptDeviceName,
+  fingerprintDeviceKey,
   generateDeviceIdentity,
   randomBytes,
   unlockRecoveryEnvelope,
   unlockVault,
 } from "../crypto/crypto.js";
-import { bytesToBase64Url, utf8 } from "../crypto/encoding.js";
+import { base64UrlToBytes, bytesToBase64Url, utf8 } from "../crypto/encoding.js";
 import { extensionApi } from "../platform/webextension.js";
 import { CandySyncApiClient } from "../protocol/api-client.js";
 import {
+  clearAllSyncData,
   clearSessionSecrets,
   loadSessionSecrets,
   loadSettings,
@@ -51,13 +55,31 @@ const unlockButton = element<HTMLButtonElement>("unlock");
 const saveSelectionButton = element<HTMLButtonElement>("save-selection");
 const syncNowButton = element<HTMLButtonElement>("sync-now");
 const lockButton = element<HTMLButtonElement>("lock");
+const disconnectButton = element<HTMLButtonElement>("disconnect");
+const disconnectConfirm = element<HTMLElement>("disconnect-confirm");
+const confirmDisconnectButton = element<HTMLButtonElement>("confirm-disconnect");
+const cancelDisconnectButton = element<HTMLButtonElement>("cancel-disconnect");
+const authRecoveryBanner = element<HTMLElement>("auth-recovery-banner");
 const feedback = element<HTMLElement>("feedback");
 const statusCard = element<HTMLElement>("status-card");
 const statusCode = element<HTMLElement>("status-code");
 const statusMessage = element<HTMLElement>("status-message");
 const transportWarning = element<HTMLElement>("transport-warning");
+const devicesSection = element<HTMLElement>("devices");
+const refreshDevicesButton = element<HTMLButtonElement>("refresh-devices");
+const devicesLockedHint = element<HTMLElement>("devices-locked-hint");
+const devicesList = element<HTMLUListElement>("devices-list");
+const revokeBox = element<HTMLElement>("revoke-box");
+const revokeTargetLabel = element<HTMLElement>("revoke-target-label");
+const revokePasswordInput = element<HTMLInputElement>("revoke-password");
+const confirmRevokeButton = element<HTMLButtonElement>("confirm-revoke");
+const cancelRevokeButton = element<HTMLButtonElement>("cancel-revoke");
+const devicesFeedback = element<HTMLElement>("devices-feedback");
 
 let settings: StoredSettings | null = null;
+let pendingRevokeDeviceId: string | null = null;
+
+const ICON_BY_ID = new Map(DEVICE_ICON_CATALOG.map((icon) => [icon.id, icon]));
 
 const permissionOrigin = (endpoint: string): string => endpointPermissionOrigin(endpoint);
 
@@ -66,12 +88,29 @@ function selection(): SyncSelection {
 }
 
 function setBusy(busy: boolean): void {
-  for (const button of [connectButton, unlockButton, saveSelectionButton, syncNowButton, lockButton]) button.disabled = busy;
+  for (const button of [
+    connectButton,
+    unlockButton,
+    saveSelectionButton,
+    syncNowButton,
+    lockButton,
+    disconnectButton,
+    confirmDisconnectButton,
+    refreshDevicesButton,
+    confirmRevokeButton,
+  ]) {
+    button.disabled = busy;
+  }
 }
 
 function showFeedback(message: string, kind: "error" | "success" | "neutral" = "neutral"): void {
   feedback.textContent = message;
   feedback.className = kind === "neutral" ? "feedback" : `feedback ${kind}`;
+}
+
+function showDevicesFeedback(message: string, kind: "error" | "success" | "neutral" = "neutral"): void {
+  devicesFeedback.textContent = message;
+  devicesFeedback.className = kind === "neutral" ? "feedback" : `feedback ${kind}`;
 }
 
 function renderTransportWarning(): void {
@@ -83,16 +122,16 @@ function renderTransportWarning(): void {
 
 function statusLabel(code: SyncStatus["code"]): string {
   return ({
-    unconfigured: "Nicht eingerichtet",
-    locked: "Gesperrt",
-    ready: "Bereit",
-    syncing: "Synchronisiert …",
-    current: "Aktuell",
+    unconfigured: "Not configured",
+    locked: "Locked",
+    ready: "Ready",
+    syncing: "Synchronizing …",
+    current: "Current",
     offline: "Offline",
-    "auth-error": "Anmeldung fehlgeschlagen",
+    "auth-error": "Authentication failed",
     "crypto-error": "Decryption failed",
     "permission-required": "Permission required",
-    incompatible: "Server inkompatibel",
+    incompatible: "Server incompatible",
   })[code];
 }
 
@@ -101,6 +140,11 @@ async function renderStatus(): Promise<void> {
   statusCard.dataset.state = current.code;
   statusCode.textContent = statusLabel(current.code);
   statusMessage.textContent = `${current.message} · ${new Date(current.updatedAt).toLocaleString()}`;
+  authRecoveryBanner.hidden = current.code !== "auth-error";
+}
+
+function defaultDeviceName(): string {
+  return `${navigator.userAgent.includes("Firefox") ? "Firefox" : "Chromium"} on this device`;
 }
 
 function renderConfigured(config: StoredSettings): void {
@@ -122,7 +166,158 @@ function renderConfigured(config: StoredSettings): void {
   connectButton.hidden = true;
   unlockButton.hidden = false;
   saveSelectionButton.hidden = false;
+  disconnectButton.hidden = false;
+  disconnectConfirm.hidden = true;
+  devicesSection.hidden = false;
   passphraseInput.autocomplete = "off";
+}
+
+function renderUnconfigured(): void {
+  endpointInput.value = "";
+  usernameInput.value = "";
+  passwordInput.value = "";
+  deviceNameInput.value = defaultDeviceName();
+  deviceIconInput.value = defaultDeviceIconId(navigator.userAgent, navigator.maxTouchPoints);
+  passphraseInput.value = "";
+  confirmationInput.value = "";
+  acknowledgeInput.checked = false;
+  tabsInput.checked = true;
+  bookmarksInput.checked = false;
+  groupsInput.checked = true;
+  for (const input of [endpointInput, usernameInput, deviceNameInput, deviceIconInput, passwordInput]) input.disabled = false;
+  passwordInput.required = true;
+  confirmationInput.required = true;
+  acknowledgeInput.required = true;
+  confirmationField.hidden = false;
+  acknowledgeRow.hidden = false;
+  connectButton.hidden = false;
+  unlockButton.hidden = true;
+  unlockButton.textContent = "Unlock this session";
+  saveSelectionButton.hidden = true;
+  disconnectButton.hidden = true;
+  disconnectConfirm.hidden = true;
+  authRecoveryBanner.hidden = true;
+  devicesSection.hidden = true;
+  devicesList.replaceChildren();
+  revokeBox.hidden = true;
+  pendingRevokeDeviceId = null;
+  revokePasswordInput.value = "";
+  showDevicesFeedback("");
+  passphraseInput.autocomplete = "new-password";
+  renderTransportWarning();
+}
+
+async function renderDevices(): Promise<void> {
+  const currentSettings = settings;
+  if (!currentSettings) {
+    devicesSection.hidden = true;
+    return;
+  }
+  devicesSection.hidden = false;
+  const secrets = await loadSessionSecrets();
+  if (!secrets) {
+    devicesLockedHint.hidden = false;
+    devicesList.replaceChildren();
+    revokeBox.hidden = true;
+    pendingRevokeDeviceId = null;
+    return;
+  }
+  devicesLockedHint.hidden = true;
+  const workspaceKey = base64UrlToBytes(secrets.workspaceKey);
+  try {
+    const api = new CandySyncApiClient(currentSettings.endpoint);
+    await api.discover();
+    const records = await api.listDevices(secrets.deviceToken);
+    const items: HTMLLIElement[] = [];
+    for (const record of records) {
+      let name = record.deviceId;
+      let iconEmoji = "💻";
+      let iconLabel = "Device";
+      try {
+        const fingerprint = await fingerprintDeviceKey(base64UrlToBytes(record.publicKey));
+        name = await decryptDeviceName(workspaceKey, currentSettings.workspaceId, fingerprint, record.encryptedName);
+        if (record.encryptedIcon) {
+          const descriptor = await decryptDeviceIcon(workspaceKey, currentSettings.workspaceId, fingerprint, record.encryptedIcon);
+          const catalogEntry = ICON_BY_ID.get(descriptor.catalogId);
+          if (catalogEntry) {
+            iconEmoji = catalogEntry.emoji;
+            iconLabel = catalogEntry.label;
+          }
+        }
+      } catch {
+        // Fall back to safe opaque identifier if decryption fails for a legacy/corrupted record.
+      }
+      const li = document.createElement("li");
+      li.className = "device-item";
+
+      const meta = document.createElement("div");
+      meta.className = "device-meta";
+
+      const iconEl = document.createElement("span");
+      iconEl.className = "device-icon";
+      iconEl.textContent = iconEmoji;
+      iconEl.title = iconLabel;
+      iconEl.setAttribute("aria-hidden", "true");
+
+      const info = document.createElement("div");
+      info.className = "device-info";
+      const title = document.createElement("strong");
+      title.textContent = record.deviceId === currentSettings.deviceId ? `${name} (This device)` : name;
+      const seen = document.createElement("small");
+      seen.textContent = `Last seen: ${new Date(record.lastSeenAt).toLocaleString()}`;
+      info.append(title, seen);
+      meta.append(iconEl, info);
+
+      const actions = document.createElement("div");
+      actions.className = "device-actions";
+      const badge = document.createElement("span");
+      badge.className = "device-status";
+      badge.dataset.status = record.status;
+      badge.textContent = record.status;
+      actions.append(badge);
+
+      if (record.status === "active") {
+        const revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "danger";
+        revokeBtn.textContent = "Revoke";
+        revokeBtn.addEventListener("click", () => {
+          pendingRevokeDeviceId = record.deviceId;
+          revokeTargetLabel.textContent = `Revoke access for "${name}"?`;
+          revokePasswordInput.value = "";
+          revokeBox.hidden = false;
+          showDevicesFeedback("");
+          revokePasswordInput.focus();
+        });
+        actions.append(revokeBtn);
+      }
+
+      li.append(meta, actions);
+      items.push(li);
+    }
+    devicesList.replaceChildren(...items);
+  } catch (error) {
+    showDevicesFeedback(error instanceof Error ? error.message : "Failed to load devices.", "error");
+  } finally {
+    workspaceKey.fill(0);
+  }
+}
+
+async function performLocalDisconnect(statusFeedback?: string): Promise<void> {
+  const endpoint = settings?.endpoint;
+  try {
+    const result = await extensionApi().runtime.sendMessage({ type: "DISCONNECT" }) as { ok?: boolean } | undefined;
+    if (!result?.ok) await clearAllSyncData();
+  } catch {
+    await clearAllSyncData();
+  }
+  if (endpoint) {
+    await removeEndpointPermission(permissionOrigin(endpoint)).catch(() => undefined);
+  }
+  settings = null;
+  renderUnconfigured();
+  await renderStatus();
+  if (statusFeedback) showFeedback(statusFeedback, "success");
 }
 
 async function initialize(): Promise<void> {
@@ -136,12 +331,13 @@ async function initialize(): Promise<void> {
   settings = await loadSettings();
   if (settings) {
     renderConfigured(settings);
-    if (await loadSessionSecrets()) unlockButton.textContent = "Session ist entsperrt";
+    if (await loadSessionSecrets()) unlockButton.textContent = "Session is unlocked";
   } else {
-    deviceNameInput.value = `${navigator.userAgent.includes("Firefox") ? "Firefox" : "Chromium"} on this device`;
+    deviceNameInput.value = defaultDeviceName();
   }
   renderTransportWarning();
   await renderStatus();
+  await renderDevices();
 }
 
 endpointInput.addEventListener("input", renderTransportWarning);
@@ -255,8 +451,10 @@ setupForm.addEventListener("submit", async (event) => {
     await saveStatus({ code: "ready", message: "Device enrolled; the first encrypted sync is starting.", updatedAt: new Date().toISOString() });
     settings = nextSettings;
     renderConfigured(nextSettings);
+    unlockButton.textContent = "Session is unlocked";
     showFeedback("Device enrolled securely. Password and passphrase were not stored.", "success");
     await extensionApi().runtime.sendMessage({ type: "SYNC_NOW" });
+    await renderDevices();
   } catch (error) {
     if (committed) {
       settings = await loadSettings();
@@ -265,7 +463,7 @@ setupForm.addEventListener("submit", async (event) => {
     } else {
       await removeEndpointPermission(permissionOrigin(endpoint));
     }
-    showFeedback(error instanceof Error ? error.message : "Einrichtung fehlgeschlagen.", "error");
+    showFeedback(error instanceof Error ? error.message : "Setup failed.", "error");
   } finally {
     password = "";
     devicePrivateKey?.fill(0);
@@ -279,7 +477,7 @@ setupForm.addEventListener("submit", async (event) => {
 unlockButton.addEventListener("click", async () => {
   if (!settings) return;
   if (!passphraseInput.value) {
-    showFeedback("Passphrase zum Entsperren eingeben.", "error");
+    showFeedback("Enter passphrase to unlock.", "error");
     return;
   }
   setBusy(true);
@@ -289,8 +487,10 @@ unlockButton.addEventListener("click", async () => {
     const secrets = await unlockVault(passphrase, settings.vault);
     await saveSessionSecrets(secrets);
     await saveStatus({ code: "ready", message: "Keys unlocked for this browser session.", updatedAt: new Date().toISOString() });
+    unlockButton.textContent = "Session is unlocked";
     showFeedback("Session unlocked. The passphrase was discarded.", "success");
-    await extensionApi().runtime.sendMessage({ type: "SYNC_NOW" });
+    await extensionApi().runtime.sendMessage({ type: "UNLOCK" });
+    await renderDevices();
   } catch {
     await saveStatus({ code: "crypto-error", message: "Passphrase is incorrect or the vault is damaged.", updatedAt: new Date().toISOString() });
     showFeedback("Passphrase is incorrect or the local vault is damaged.", "error");
@@ -324,6 +524,7 @@ syncNowButton.addEventListener("click", async () => {
   setBusy(true);
   try {
     await extensionApi().runtime.sendMessage({ type: "SYNC_NOW" });
+    await renderDevices();
   } finally {
     setBusy(false);
     await renderStatus();
@@ -338,9 +539,70 @@ lockButton.addEventListener("click", async () => {
   } catch {
     // Background worker may already be inactive.
   }
+  unlockButton.textContent = "Unlock this session";
   await saveStatus({ code: "locked", message: "Local keys were removed from session storage.", updatedAt: new Date().toISOString() });
   showFeedback("Session locked.", "success");
   await renderStatus();
+  await renderDevices();
+});
+
+disconnectButton.addEventListener("click", () => {
+  disconnectConfirm.hidden = false;
+});
+
+cancelDisconnectButton.addEventListener("click", () => {
+  disconnectConfirm.hidden = true;
+});
+
+confirmDisconnectButton.addEventListener("click", async () => {
+  if (!settings) return;
+  setBusy(true);
+  try {
+    await performLocalDisconnect("Local sync configuration cleared.");
+  } finally {
+    setBusy(false);
+  }
+});
+
+refreshDevicesButton.addEventListener("click", async () => {
+  showDevicesFeedback("");
+  await renderDevices();
+});
+
+cancelRevokeButton.addEventListener("click", () => {
+  revokeBox.hidden = true;
+  pendingRevokeDeviceId = null;
+  revokePasswordInput.value = "";
+});
+
+confirmRevokeButton.addEventListener("click", async () => {
+  if (!settings || !pendingRevokeDeviceId) return;
+  let password = revokePasswordInput.value;
+  revokePasswordInput.value = "";
+  if (!password) {
+    showDevicesFeedback("Enter the server password to revoke a device.", "error");
+    return;
+  }
+  const targetDeviceId = pendingRevokeDeviceId;
+  setBusy(true);
+  try {
+    const api = new CandySyncApiClient(settings.endpoint);
+    await api.discover();
+    await api.revokeDevice(settings.username, password, targetDeviceId);
+    revokeBox.hidden = true;
+    pendingRevokeDeviceId = null;
+    if (targetDeviceId === settings.deviceId) {
+      await performLocalDisconnect("This device was revoked and local sync data was cleared.");
+    } else {
+      showDevicesFeedback("Device revoked.", "success");
+      await renderDevices();
+    }
+  } catch (error) {
+    showDevicesFeedback(error instanceof Error ? error.message : "Failed to revoke device.", "error");
+  } finally {
+    password = "";
+    setBusy(false);
+  }
 });
 
 extensionApi().storage.onChanged.addListener((_changes, area) => {

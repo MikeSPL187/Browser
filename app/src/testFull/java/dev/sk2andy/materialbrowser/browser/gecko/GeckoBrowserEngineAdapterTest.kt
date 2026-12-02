@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionStateListener
@@ -29,8 +30,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionState
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEvent
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
 
 class GeckoBrowserEngineAdapterTest {
     @Test
@@ -181,6 +180,42 @@ class GeckoBrowserEngineAdapterTest {
         adapter.execute(BrowserEngineCommands.close())
         assertNull(adapter.sessionStateSnapshot())
         assertFalse(adapter.restoreSessionState("{stale}"))
+    }
+
+    @Test
+    fun `engine-neutral EngineSessionState capture and restore stay behind Gecko adapter`() {
+        val session = FakeGeckoBrowserSession().apply { serializedState = "{encoded-gecko}" }
+        val adapter = GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { },
+        )
+
+        assertEquals(
+            EngineSessionState.Encoded("{encoded-gecko}"),
+            adapter.captureSessionState(transient = false),
+        )
+        assertEquals(
+            EngineSessionState.Encoded("{encoded-gecko}"),
+            adapter.captureSessionState(transient = true),
+        )
+        assertTrue(adapter.restoreEngineSessionState(EngineSessionState.Encoded("{restored-gecko}")))
+        assertEquals("{restored-gecko}", session.restoredState)
+
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val theUnsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        val platformBundle = allocateInstance.invoke(theUnsafe, android.os.Bundle::class.java) as android.os.Bundle
+        assertFalse(
+            adapter.restoreEngineSessionState(
+                EngineSessionState.PlatformBundle(platformBundle, expectedUrl = "https://example.com/"),
+            ),
+        )
+        assertEquals("{restored-gecko}", session.restoredState)
+
+        adapter.execute(BrowserEngineCommands.close())
+        assertNull(adapter.captureSessionState(transient = false))
+        assertFalse(adapter.restoreEngineSessionState(EngineSessionState.Encoded("{closed}")))
     }
 
     @Test
@@ -430,48 +465,6 @@ class GeckoBrowserEngineAdapterTest {
         assertEquals(listOf(BrowserEngineEventType.StateChanged), events.map(BrowserEngineEvent::type))
         assertEquals("https://example.com/#details", events.single().address)
         assertEquals("Details", events.single().title)
-    }
-
-    @Test
-    fun `Gecko history snapshots preserve traversal identity and mark reloads`() {
-        val session = FakeGeckoBrowserSession()
-        val historyEvents = mutableListOf<GeckoCandyTrailHistoryEvent>()
-        val adapter = GeckoBrowserEngineSessionAdapter(
-            tabId = "tab-1",
-            session = session,
-            eventSink = BrowserEngineEventSink { },
-            trailHistoryEventSink = GeckoCandyTrailHistoryEventSink { _, event ->
-                historyEvents += event
-            },
-        )
-
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example", "https://b.example"),
-                currentIndex = 1,
-                currentTitle = "B",
-            ),
-        )
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example", "https://b.example"),
-                currentIndex = 1,
-                currentTitle = "B reloaded",
-            ),
-        )
-        adapter.execute(BrowserEngineCommands.close())
-        session.emitHistory(
-            GeckoBrowserHistoryState(
-                urls = listOf("https://a.example"),
-                currentIndex = 0,
-                currentTitle = "A",
-            ),
-        )
-
-        assertEquals(2, historyEvents.size)
-        assertFalse(historyEvents.first().snapshot.isReload)
-        assertTrue(historyEvents.last().snapshot.isReload)
-        assertEquals("B reloaded", historyEvents.last().title)
     }
 
     @Test

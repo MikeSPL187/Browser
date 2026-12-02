@@ -35,7 +35,6 @@ import dev.sk2andy.materialbrowser.browser.userscript.ToppingCatalogRules
 import dev.sk2andy.materialbrowser.browser.userscript.ToppingVerifier
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParser
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptRunAt
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRefreshResult
 import kotlin.math.roundToInt
 
@@ -48,12 +47,9 @@ internal fun BrowserSettingsOverlay(
     predictiveBackProgress: Float,
     predictiveBackEdgeSign: Int,
     selectedTab: BrowserTab,
-    visibleProfileIds: Set<String>,
     onDestinationChanged: (SettingsDestination) -> Unit,
     onOpenPrivacyXRay: () -> Unit,
     onOpenPermissionRadar: () -> Unit,
-    onEditCapsule: (SiteCapsule) -> Unit,
-    onDeleteCapsule: (SiteCapsule) -> Unit,
     onImportUserScript: () -> Unit,
     onImportFavoriteBookmarks: () -> Unit,
     onOpenFilterStudio: () -> Unit,
@@ -181,28 +177,19 @@ internal fun BrowserSettingsOverlay(
                 residentTabLimit = controller.residentTabLimit,
                 searchEngine = controller.searchEngine,
                 pageTranslationProvider = controller.pageTranslationProvider,
-                addressBarLongPressAction = controller.addressBar.longPressAction,
                 linkLongPressAction = controller.linkLongPressAction,
-                linkPeekActionLayout = controller.linkPeekActionLayout,
                 searxngSettings = controller.searxngSettings,
                 isAiModeToggleVisible = controller.isAiModeToggleVisible,
                 searchSuggestionProvider = controller.searchSuggestionProvider,
                 isHistorySuggestionsEnabled = controller.isHistorySuggestionsEnabled,
                 isRecallEnabled = controller.isRecallEnabled,
                 historyRecordingMode = controller.historyRecordingMode,
-                tabOverviewMode = controller.tabOverviewMode,
-                tabStackFolderMode = controller.tabStackFolderMode,
-                tabListStartsAtBottom = controller.tabListStartsAtBottom,
                 automaticTabSortingEnabled = controller.automaticTabSortingEnabled,
                 isClosedTabUndoEnabled = controller.isClosedTabUndoEnabled,
-                dismissResistancePercent = controller.dismissResistancePercent,
                 profilesEnabled = controller.profilesEnabled,
                 profiles = controller.profiles,
                 activeProfileId = controller.activeProfileId,
                 tabCount = controller.activeTabs.size,
-                addressBarActionLayout = controller.addressBar.actionLayout,
-                browserMenuLayout = controller.browserMenuLayout,
-                isAddressBarDockingEnabled = controller.addressBar.isDockingEnabled,
                 isExternalLinkPreviewEnabled = controller.isExternalLinkPreviewEnabled,
                 externalAppLinkHandling = controller.externalAppLinkHandling,
                 isFullImmersiveModeEnabled = controller.isFullImmersiveModeEnabled,
@@ -225,10 +212,6 @@ internal fun BrowserSettingsOverlay(
                 blockedCount = selectedTab.blockedCount,
                 isDefaultBrowser = controller.isDefaultBrowser,
                 isUserScriptSupported = controller.isUserScriptSupported,
-                siteCapsules = controller.siteCapsules.filter {
-                    it.profileId in visibleProfileIds &&
-                        it.profileId !in controller.lockedProfileIds
-                },
                 userScripts = controller.userScripts.map { script ->
                     UserscriptUiItem(
                         id = script.id,
@@ -245,8 +228,6 @@ internal fun BrowserSettingsOverlay(
                     )
                 },
                 toppingCatalogState = toppingCatalogState,
-                syncState = controller.syncState,
-                syncIconCatalog = controller.syncIconCatalog,
                 onDestinationChanged = onDestinationChanged,
                 onBrowserEngineKindChanged = controller::updateBrowserEngineKind,
                 onAppearanceSettingsChanged = controller::updateAppearanceSettings,
@@ -264,10 +245,7 @@ internal fun BrowserSettingsOverlay(
                 onResidentTabLimitChanged = controller::updateResidentTabLimit,
                 onSearchEngineChanged = controller::updateSearchEngine,
                 onPageTranslationProviderChanged = controller::updatePageTranslationProvider,
-                onAddressBarLongPressActionChanged =
-                    controller.addressBar::updateLongPressAction,
                 onLinkLongPressActionChanged = controller::updateLinkLongPressAction,
-                onLinkPeekActionLayoutChanged = controller::updateLinkPeekActionLayout,
                 onSearxngSettingsChanged = controller::updateSearxngSettings,
                 onAiModeToggleVisibleChanged = controller::updateAiModeToggleVisible,
                 onSearchSuggestionProviderChanged = controller::updateSearchSuggestionProvider,
@@ -275,18 +253,10 @@ internal fun BrowserSettingsOverlay(
                     controller::updateHistorySuggestionsEnabled,
                 onRecallEnabledChanged = controller::updateRecallEnabled,
                 onHistoryRecordingModeChanged = controller::updateHistoryRecordingMode,
-                onTabOverviewModeChanged = controller::updateTabOverviewMode,
-                onTabStackFolderModeChanged = controller::updateTabStackFolderMode,
-                onTabListStartsAtBottomChanged = controller::updateTabListStartsAtBottom,
                 onAutomaticTabSortingEnabledChanged =
                     controller::updateAutomaticTabSortingEnabled,
                 onClosedTabUndoEnabledChanged = controller::updateClosedTabUndoEnabled,
-                onDismissResistancePercentChanged = controller::updateDismissResistancePercent,
                 onProfilesEnabledChanged = controller::updateProfilesEnabled,
-                onAddressBarActionLayoutChanged = controller.addressBar::updateActionLayout,
-                onBrowserMenuLocationChanged = controller::updateBrowserMenuLocation,
-                onAddressBarDockingEnabledChanged =
-                    controller.addressBar::updateDockingEnabled,
                 onExternalLinkPreviewEnabledChanged =
                     controller::updateExternalLinkPreviewEnabled,
                 onExternalAppLinkHandlingChanged = controller::updateExternalAppLinkHandling,
@@ -321,8 +291,6 @@ internal fun BrowserSettingsOverlay(
                 onOpenDefaultBrowserSettings = controller::openDefaultBrowserSettings,
                 onPrivacyXRay = onOpenPrivacyXRay,
                 onPermissionRadar = onOpenPermissionRadar,
-                onEditCapsule = onEditCapsule,
-                onDeleteCapsule = onDeleteCapsule,
                 onToggleUserScript = { id, enabled, onResult ->
                     controller.setUserScriptEnabled(id, enabled) { saved ->
                         onResult(
@@ -386,9 +354,6 @@ internal fun BrowserSettingsOverlay(
                     }
                 },
                 onRefreshToppingCatalog = controller::refreshToppingCatalog,
-                onConfigureSync = controller::configureSync,
-                onEnrollSync = controller::enrollSync,
-                onRefreshSync = controller::refreshSync,
                 onFilterStudio = onOpenFilterStudio,
                 onExportAppData = onExportAppData,
                 onImportAppData = onImportAppData,

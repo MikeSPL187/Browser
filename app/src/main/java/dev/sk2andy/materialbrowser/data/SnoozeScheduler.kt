@@ -124,7 +124,7 @@ internal object SnoozeRestoreCoordinator {
         val snoozedStore = SnoozedTabStore(context)
         val snoozed = snoozedStore.load()
         if (snoozed.none { it.wakeAtMillis <= nowMillis }) return
-        val sessionStore = BrowserSessionStore(context)
+        val sessionStore = BrowserSessionStore.getInstance(context)
         val (profiles, activeProfileId) = sessionStore.loadProfiles()
         val (tabs, selectedTabId) = sessionStore.loadTabs(nowMillis)
         val result = SnoozeRestoreRules.restoreDue(

@@ -383,6 +383,182 @@ class WebDavRemoteSyncTest {
         assertEquals(putsAfterDetach, server.requests.count { it.method == "PUT" })
     }
 
+    @Test
+    fun applyRunsStrictlyOnBackgroundQueueWhileLocalRunsOnMain() {
+        val peer = Phone("Peer")
+        peer.library.bookmarks += LocalTransferBookmark("https://peer.example/", "Peer")
+        peer.connect()
+
+        var inBackground = false
+        var inMain = false
+        val threadCheckingRunner = object : WebDavSyncRunner {
+            val backgroundQueue = ArrayDeque<() -> Unit>()
+            val mainQueue = ArrayDeque<() -> Unit>()
+
+            override fun background(block: () -> Unit) {
+                backgroundQueue += {
+                    inBackground = true
+                    try {
+                        block()
+                    } finally {
+                        inBackground = false
+                    }
+                }
+            }
+
+            override fun main(block: () -> Unit) {
+                mainQueue += {
+                    inMain = true
+                    try {
+                        block()
+                    } finally {
+                        inMain = false
+                    }
+                }
+            }
+
+            fun drain() {
+                while (backgroundQueue.isNotEmpty() || mainQueue.isNotEmpty()) {
+                    mainQueue.removeFirstOrNull()?.invoke()
+                    backgroundQueue.removeFirstOrNull()?.invoke()
+                }
+            }
+        }
+
+        val observedApplyInBackground = ArrayList<Boolean>()
+        val observedApplyInMain = ArrayList<Boolean>()
+        val store = MemoryStore()
+        val sync = WebDavRemoteSync(WebDavSyncEngine(server, crypto), store, threadCheckingRunner, { "y".repeat(22) }, { now })
+        sync.attach(
+            object : WebDavSyncLibrary {
+                private val items = ArrayList<LocalTransferBookmark>()
+                override fun currentScope() = "profile-1"
+                override fun local(scope: String): WebDavLocalState {
+                    assertFalse(inBackground, "local() should not run on background worker")
+                    return WebDavLocalState("Local", emptyList(), items.toList())
+                }
+                override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
+                    observedApplyInBackground += inBackground
+                    observedApplyInMain += inMain
+                    items += changes.add
+                    return items.toList()
+                }
+            },
+        )
+        threadCheckingRunner.drain()
+
+        var result: RemoteSyncConnectResult? = null
+        sync.connect(ADDRESS, LOGIN, PASSWORD, PHRASE) { result = it }
+        threadCheckingRunner.drain()
+
+        assertEquals(RemoteSyncConnectResult.Connected, result)
+        assertEquals(listOf(true), observedApplyInBackground)
+        assertEquals(listOf(false), observedApplyInMain)
+    }
+
+    @Test
+    fun remoteDataDeletedOn404SurfacesErrorAndAllowsStartOver() {
+        val phone = Phone("Pixel 8").apply { library.bookmarks += LocalTransferBookmark("https://example.org/", "Example") }
+        phone.connect()
+        server.files.clear()
+
+        phone.sync()
+
+        assertEquals(RemoteSyncFailure.RemoteDataDeleted, phone.port.state.lastError)
+        assertTrue(server.files.isEmpty(), "must not recreate deleted server space automatically")
+
+        var result: RemoteSyncConnectResult? = null
+        phone.port.startOver("brand new secure phrase") { result = it }
+        runner.drain()
+
+        assertEquals(RemoteSyncConnectResult.Connected, result)
+        assertNull(phone.port.state.lastError)
+        assertTrue(server.files.containsKey("${server.root}Vola/vola.json"))
+    }
+
+    @Test
+    fun storeReadErrorsDistinguishKeyStoreErrorCorruptedAndMissing() {
+        fun portWithResults(
+            accountResult: WebDavStoreReadResult<WebDavStoredAccount>,
+            memoryResult: WebDavStoreReadResult<WebDavSyncMemory>,
+        ): WebDavRemoteSync {
+            val failingStore = object : WebDavSyncStore {
+                override fun loadAccount(): WebDavStoredAccount? = (accountResult as? WebDavStoreReadResult.Found)?.value
+                override fun loadAccountResult() = accountResult
+                override fun saveAccount(stored: WebDavStoredAccount) = true
+                override fun loadMemory(): WebDavSyncMemory? = (memoryResult as? WebDavStoreReadResult.Found)?.value
+                override fun loadMemoryResult() = memoryResult
+                override fun saveMemory(memory: WebDavSyncMemory) = true
+                override fun clear() = Unit
+            }
+            return WebDavRemoteSync(WebDavSyncEngine(server, crypto), failingStore, runner, { "k".repeat(22) }, { now })
+                .also { runner.drain() }
+        }
+
+        val missingPort = portWithResults(WebDavStoreReadResult.Missing, WebDavStoreReadResult.Missing)
+        assertNull(missingPort.state.lastError)
+        assertFalse(missingPort.state.connected)
+
+        val keyStoreErrorPort = portWithResults(WebDavStoreReadResult.KeyStoreError, WebDavStoreReadResult.Missing)
+        assertEquals(RemoteSyncFailure.LocalStorageError, keyStoreErrorPort.state.lastError)
+        assertFalse(keyStoreErrorPort.state.connected)
+
+        val corruptedPort = portWithResults(WebDavStoreReadResult.Corrupted, WebDavStoreReadResult.Missing)
+        assertEquals(RemoteSyncFailure.LocalStorageCorrupted, corruptedPort.state.lastError)
+        assertFalse(corruptedPort.state.connected)
+
+        val (header, key) = WebDavSyncFormat.newHeader(PHRASE.encodeToByteArray(), crypto)
+        val stored = WebDavStoredAccount(WebDavAccount("https://cloud.example.com/", "cloud.example.com", LOGIN, PASSWORD, key, header, "k".repeat(22)), "default")
+        val memoryKeyStorePort = portWithResults(WebDavStoreReadResult.Found(stored), WebDavStoreReadResult.KeyStoreError)
+        assertEquals(RemoteSyncFailure.LocalStorageError, memoryKeyStorePort.state.lastError)
+        assertTrue(key.all { it == 0.toByte() }, "in-memory key must be zeroed on memory KeyStoreError")
+    }
+
+    @Test
+    fun watermarkCodecRoundTripsHlcAndPeerSequencesStrictly() {
+        val watermark = WebDavWatermark(
+            remembered = mapOf(
+                WebDavBookmarkEntry("https://example.org/", "E", "Work", 30L, deleted = false, modifiedLogical = 2, modifiedByDeviceId = "a".repeat(22))
+                    .let { it.key to it },
+            ),
+            sequence = 9L,
+            ownEtag = "\"w1\"",
+            peerSequences = mapOf("b".repeat(22) to 14L),
+        )
+        val encoded = WebDavSyncStateCodec.encodeWatermark(watermark)
+        assertEquals(watermark, WebDavSyncStateCodec.decodeWatermark(encoded))
+        assertNull(WebDavSyncStateCodec.decodeWatermark("{}"))
+        assertNull(WebDavSyncStateCodec.decodeWatermark(encoded.replace(":14", ":-1")))
+    }
+
+    @Test
+    fun awaitCurrentOrTriggerSyncCompletesAfterInitAndInvokesSettledCallback() {
+        val store = MemoryStore()
+        Phone("Pixel 8", store).connect()
+        val settled = ArrayList<RemoteSyncFailure?>()
+        val reopened = WebDavRemoteSync(
+            engine = WebDavSyncEngine(server, crypto),
+            store = store,
+            runner = runner,
+            newDeviceId = { "m".repeat(22) },
+            nowMillis = { now },
+            onSyncSettled = { settled += it },
+        )
+        reopened.attach(Library("Pixel 8"))
+
+        var callbackCalled = false
+        var callbackFailure: RemoteSyncFailure? = RemoteSyncFailure.Unreachable
+        reopened.awaitCurrentOrTriggerSync { failure ->
+            callbackCalled = true
+            callbackFailure = failure
+        }
+        runner.drain()
+
+        assertTrue(callbackCalled)
+        assertNull(callbackFailure)
+        assertEquals(listOf<RemoteSyncFailure?>(null), settled)
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

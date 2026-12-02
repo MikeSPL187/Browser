@@ -73,7 +73,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun userOpenedWebPopupAllowsGeckoNewSession() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -130,7 +130,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun autoDeAmpPostsOnlyCurrentEnabledPublisherReplacement() {
         lateinit var session: ReentrantAttachSession
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -255,7 +255,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun autoDeAmpRewritesControllerOwnedSystemWebViewLoad() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.SystemWebView))
@@ -287,7 +287,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun newerAddressSubmissionRejectsStalePolicyCallback() {
         lateinit var session: ReentrantAttachSession
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
                 assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -324,7 +324,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun stopLoadingInvalidatesPendingAddressSubmission() {
         lateinit var session: ReentrantAttachSession
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
                 assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -553,7 +553,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun engineLifecycleMatchesRendererVisibilityContract() {
         lateinit var session: ReentrantAttachSession
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
                 assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -630,7 +630,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
             try {
                 controller?.destroy()
             } finally {
-                val store = BrowserSessionStore(composeRule.activity)
+                val store = BrowserSessionStore.getInstance(composeRule.activity)
                 originalEngineKind?.let { kind ->
                     assertTrue(store.saveAndroidBrowserEngineKind(kind))
                 }
@@ -649,7 +649,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun committedGeckoNavigationRecordsHistoryWhenSavingIsEnabled() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalHistory = store.loadHistory()
             originalHistoryRecordingMode = store.loadHistoryRecordingMode()
             assertTrue(store.commitHistory(emptyList()))
@@ -683,7 +683,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun cloudflareChallengeOfferTemporarilyAllowsCookiesThenReloads() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -758,7 +758,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun externalPreviewChallengeMovesToTabForConsentFlow() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -1437,7 +1437,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun safeAreaFallbackUpdatesPolicyWithoutReloadingCurrentNavigation() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -1558,7 +1558,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun topHeaderFallbackKeepsThemeColorUntilNextNavigation() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -1620,7 +1620,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun sameDocumentRouteChangeReevaluatesSafeAreaAndRejectsOldReports() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -1724,7 +1724,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun statusBarBackdropDoesNotChangeTopInsetAndClearsOnNavigation() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -1831,7 +1831,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun staleFallbackRestorationCannotClearNewerNavigationFallback() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)
@@ -2015,7 +2015,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var session: ReentrantAttachSession
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2103,7 +2103,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var recordingContext: RecordingContext
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             recordingContext = RecordingContext(activity)
@@ -2236,7 +2236,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var recordingContext: RecordingContext
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2299,7 +2299,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var tabId: String
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             recordingContext = RecordingContext(activity)
@@ -2363,7 +2363,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var recordingContext: RecordingContext
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2419,7 +2419,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun askEveryTimeAllowsWebLinkWhenNoExternalAppCanHandleIt() {
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2469,7 +2469,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun askEveryTimeDefersSpecialSchemeSubmittedFromAddressBar() {
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2502,7 +2502,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     fun newNavigationInvalidatesPendingExternalAppPrompt() {
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2569,7 +2569,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
         lateinit var recordingContext: RecordingContext
         composeRule.runOnIdle {
             val activity = composeRule.activity
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             originalExternalAppLinkHandling = store.loadExternalAppLinkHandling()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2716,7 +2716,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     @Test
     fun inlinePresentationAcknowledgementKeepsMatchingPresentedVideo() {
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
                 assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
@@ -2808,7 +2808,7 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     }
 
     private fun prepareFullscreenInlineSession(): ReentrantAttachSession {
-        val store = BrowserSessionStore(composeRule.activity)
+        val store = BrowserSessionStore.getInstance(composeRule.activity)
         originalEngineKind = store.loadAndroidBrowserEngineKind()
         assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
         val browserController = BrowserController(composeRule.activity)

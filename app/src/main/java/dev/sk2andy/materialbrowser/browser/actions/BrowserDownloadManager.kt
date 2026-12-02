@@ -13,7 +13,7 @@ import dev.sk2andy.materialbrowser.data.SystemDownloadRetries
 
 class BrowserDownloadManager(context: Context) {
     private val applicationContext = context.applicationContext
-    private val settingsStore = BrowserSessionStore(applicationContext)
+    private val settingsStore = BrowserSessionStore.getInstance(applicationContext)
 
     fun enqueue(request: BrowserDownloadRequest): DownloadActionResult {
         val safeRequest = BrowserDownloadRequestFactory.create(

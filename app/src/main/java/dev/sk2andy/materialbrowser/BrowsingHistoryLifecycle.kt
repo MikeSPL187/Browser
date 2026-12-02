@@ -12,7 +12,6 @@ import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
-import dev.sk2andy.materialbrowser.data.CandyTrailRepository
 import dev.sk2andy.materialbrowser.data.RecallRepository
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -128,7 +127,7 @@ internal object BrowsingHistoryLifecycle {
     fun install(application: Application) {
         if (installed) return
         installed = true
-        if (!BrowserSessionStore(application).loadRecallEnabled()) {
+        if (!BrowserSessionStore.getInstance(application).loadRecallEnabled()) {
             RecallRepository.get(application).clearAsync()
         }
         cleanupExecutor.execute {
@@ -155,15 +154,11 @@ internal object BrowsingHistoryLifecycle {
                             exitGate.isGenerationCurrent(stoppedGeneration) &&
                                 !AppDataTransferLock.isActive(application)
                         }
-                        if (
-                            isCurrent() &&
+                        if (isCurrent()) {
                             BrowsingHistoryRepository.get(application).clearOnExit(
                                 isSessionCurrent = isCurrent,
                                 untilExclusiveMillis = stoppedAtMillis,
                             )
-                        ) {
-                            CandyTrailRepository.get(application)
-                                .processPendingRedactions(acknowledge = false)
                         }
                     }
                 }

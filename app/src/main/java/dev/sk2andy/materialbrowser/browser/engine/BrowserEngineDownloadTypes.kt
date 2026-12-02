@@ -157,7 +157,7 @@ internal interface ResumableGeckoDownloadStreamEntry : GeckoDownloadStreamEntry 
 /** Scoped-storage writer. Incomplete and cancelled transfers never become visible downloads. */
 internal class MediaStoreDownloadStreamSink(context: Context) : GeckoDownloadStreamSink {
     private val resolver = context.applicationContext.contentResolver
-    private val settingsStore = BrowserSessionStore(context.applicationContext)
+    private val settingsStore = BrowserSessionStore.getInstance(context.applicationContext)
 
     override fun open(fileName: String, mimeType: String): GeckoDownloadStreamEntry {
         val values = ContentValues().apply {

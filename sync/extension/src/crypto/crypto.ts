@@ -5,11 +5,15 @@ import type {
   EncryptedChange,
   EncryptedTabDelta,
   RecoveryEnvelope,
+  TabCheckpointPayload,
   TabMutation,
+  TabSnapshotEntry,
   VaultEnvelope,
   VaultSecrets,
+  V2CheckpointEnvelope,
 } from "../core/models.js";
 import { defaultDeviceIconId, DEVICE_ICON_IDS } from "../core/device-icon-catalog.js";
+import { parseDeviceTabSnapshot } from "../core/snapshot-rules.js";
 import { parseTabMutation } from "../core/tab-mutation-rules.js";
 import { base64UrlToBytes, bytesToBase64Url, utf8 } from "./encoding.js";
 
@@ -97,7 +101,7 @@ export async function createRecoveryEnvelope(
   workspaceId: string,
   kdf: RecoveryKdf,
 ): Promise<RecoveryEnvelope> {
-  if (workspaceKey.length !== 32) throw new Error("Workspace-Key muss 32 Bytes lang sein");
+  if (workspaceKey.length !== 32) throw new Error("Workspace key must be 32 bytes");
   const nonce = randomBytes(12);
   const key = await deriveKek(passphrase, validateRecoveryKdf(kdf), kdf);
   const ciphertext = await crypto.subtle.encrypt(
@@ -516,6 +520,118 @@ export async function decryptTabMutation(
       throw new Error("Tab mutation identity does not match authenticated metadata");
     }
     return mutation;
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+type CheckpointAadFields = Omit<V2CheckpointEnvelope, "nonce" | "ciphertext" | "updatedAt">;
+
+const MAX_CHECKPOINT_CIPHERTEXT_BYTES = 524_288;
+
+async function deriveCheckpointKey(workspaceKey: Uint8Array, workspaceId: string, targetDeviceId: string): Promise<CryptoKey> {
+  if (workspaceKey.length !== 32) throw new Error("Workspace key must be 32 bytes");
+  const baseKey = await crypto.subtle.importKey("raw", buffer(workspaceKey), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: buffer(utf8(JSON.stringify([workspaceId, targetDeviceId]))),
+      info: buffer(utf8("candy-sync/v2/payload/tab-checkpoint")),
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+export function tabCheckpointAad(checkpoint: CheckpointAadFields): Uint8Array {
+  return utf8(JSON.stringify([
+    "candy-sync-checkpoint",
+    checkpoint.cryptoVersion,
+    checkpoint.keyVersion,
+    checkpoint.schemaVersion,
+    checkpoint.workspaceId,
+    checkpoint.targetDeviceId,
+    checkpoint.revision,
+  ]));
+}
+
+export async function encryptTabCheckpoint(
+  workspaceKey: Uint8Array,
+  metadata: CheckpointAadFields,
+  tabs: readonly TabSnapshotEntry[],
+  nonceBytes: Uint8Array = randomBytes(12),
+): Promise<Omit<V2CheckpointEnvelope, "updatedAt">> {
+  if (nonceBytes.length !== 12) throw new Error("Checkpoint nonce must be 12 bytes");
+  if (metadata.schemaVersion !== 2 || metadata.cryptoVersion !== 1 || metadata.keyVersion !== 1) {
+    throw new Error("Invalid checkpoint metadata");
+  }
+  const validatedSnapshot = parseDeviceTabSnapshot({
+    schemaVersion: 1,
+    capturedAt: new Date(0).toISOString(),
+    tabs,
+  });
+  const payload: TabCheckpointPayload = {
+    schemaVersion: 2,
+    targetDeviceId: metadata.targetDeviceId,
+    revision: metadata.revision,
+    tabs: validatedSnapshot.tabs,
+  };
+  const plaintext = utf8(JSON.stringify(payload));
+  try {
+    const key = await deriveCheckpointKey(workspaceKey, metadata.workspaceId, metadata.targetDeviceId);
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: buffer(nonceBytes), additionalData: buffer(tabCheckpointAad(metadata)) },
+      key,
+      buffer(plaintext),
+    );
+    return {
+      ...metadata,
+      nonce: bytesToBase64Url(nonceBytes),
+      ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
+    };
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+export async function decryptTabCheckpoint(
+  workspaceKey: Uint8Array,
+  envelope: V2CheckpointEnvelope,
+): Promise<TabCheckpointPayload> {
+  const { nonce, ciphertext, updatedAt: _updatedAt, ...aadFields } = envelope;
+  const nonceBytes = base64UrlToBytes(nonce);
+  const ciphertextBytes = base64UrlToBytes(ciphertext);
+  if (nonceBytes.length !== 12 || ciphertextBytes.length < 17 || ciphertextBytes.length > MAX_CHECKPOINT_CIPHERTEXT_BYTES) {
+    throw new Error("Invalid encrypted tab checkpoint");
+  }
+  const key = await deriveCheckpointKey(workspaceKey, envelope.workspaceId, envelope.targetDeviceId);
+  const plaintext = new Uint8Array(await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: buffer(nonceBytes), additionalData: buffer(tabCheckpointAad(aadFields)) },
+    key,
+    buffer(ciphertextBytes),
+  ));
+  try {
+    const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext)) as Partial<TabCheckpointPayload>;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.schemaVersion !== 2) {
+      throw new Error("Invalid tab checkpoint payload");
+    }
+    if (raw.targetDeviceId !== envelope.targetDeviceId || raw.revision !== envelope.revision) {
+      throw new Error("Tab checkpoint identity does not match authenticated metadata");
+    }
+    const validated = parseDeviceTabSnapshot({
+      schemaVersion: 1,
+      capturedAt: new Date(0).toISOString(),
+      tabs: raw.tabs,
+    });
+    return {
+      schemaVersion: 2,
+      targetDeviceId: raw.targetDeviceId,
+      revision: raw.revision,
+      tabs: validated.tabs,
+    };
   } finally {
     plaintext.fill(0);
   }

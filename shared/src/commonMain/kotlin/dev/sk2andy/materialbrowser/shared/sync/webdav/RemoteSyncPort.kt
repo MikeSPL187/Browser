@@ -48,12 +48,13 @@ interface RemoteSyncPort {
     /**
      * Deletes Vola's data on the server for every device and starts again from this phone's tabs
      * and bookmarks. Right after a [RemoteSyncFailure.PhraseMismatch] answer to [connect], it uses
-     * that connection's server and phrase; when connected, it keeps this phone's phrase. The
-     * other devices then hear [RemoteSyncFailure.PhraseMismatch] until they connect again.
+     * that connection's server and phrase (or [phrase] if provided); when already connected, [phrase]
+     * must be provided so a fresh space, salt, and vault key are created. The other devices then
+     * hear [RemoteSyncFailure.PhraseMismatch] until they connect again.
      */
-    fun startOver(onResult: (RemoteSyncConnectResult) -> Unit)
+    fun startOver(phrase: String? = null, onResult: (RemoteSyncConnectResult) -> Unit)
 
-    /** A build without the sync (System WebView flavor): not connected, and every call fails at once. */
+    /** A build without the sync: not connected, and every call fails at once. */
     object Unavailable : RemoteSyncPort {
         override val state = RemoteSyncState()
 
@@ -73,7 +74,7 @@ interface RemoteSyncPort {
 
         override fun disconnect(deleteServerData: Boolean, onDone: (Boolean) -> Unit) = onDone(true)
 
-        override fun startOver(onResult: (RemoteSyncConnectResult) -> Unit) =
+        override fun startOver(phrase: String?, onResult: (RemoteSyncConnectResult) -> Unit) =
             onResult(RemoteSyncConnectResult.Failed(RemoteSyncFailure.Unreachable))
     }
 }
@@ -153,4 +154,13 @@ enum class RemoteSyncFailure {
 
     /** The server failed on its side (another 5xx). */
     ServerError,
+
+    /** Vola's header on the server (`vola.json`) was deleted (`404`) while this device was connected. */
+    RemoteDataDeleted,
+
+    /** The Android KeyStore key could not decrypt local sync secrets. */
+    LocalStorageError,
+
+    /** Local sync storage on disk is corrupted and could not be decoded. */
+    LocalStorageCorrupted,
 }

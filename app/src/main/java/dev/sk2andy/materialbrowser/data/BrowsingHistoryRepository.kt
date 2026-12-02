@@ -3,8 +3,6 @@ package dev.sk2andy.materialbrowser.data
 import android.content.Context
 import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
-import dev.sk2andy.materialbrowser.browser.BrowserTab
-import java.util.UUID
 import java.util.concurrent.Executor
 
 internal enum class HistoryRecordingMode(val storedId: String) {
@@ -39,7 +37,7 @@ internal class BrowsingHistoryRepository private constructor(
     private val background: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()),
 ) {
     private val appContext = context.applicationContext
-    private val store = BrowserSessionStore(appContext)
+    private val store = BrowserSessionStore.getInstance(appContext)
     private val recallRepository = RecallRepository.get(appContext)
 
     /** Fast lock for in-memory cache and scheduling flags only; never held across disk or SQLite I/O. */
@@ -182,29 +180,23 @@ internal class BrowsingHistoryRepository private constructor(
 
     fun clearProfiles(
         profileIds: Set<String>,
-        trailTabIds: Set<String> = emptySet(),
         recallAlreadyDeleted: Boolean = false,
     ): HistoryMutationResult = synchronized(ioLock) {
         if (!recallAlreadyDeleted && !recallRepository.deleteProfiles(profileIds)) {
             return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        mutateWithTrailRedactionLocked(trailTabIds) { current ->
+        mutateResultLocked { current ->
             BrowsingHistoryRules.removeProfiles(current, profileIds)
         }
     }
 
     fun clearRange(
         request: HistoryClearRequest,
-        trailTabIds: Set<String> = emptySet(),
     ): HistoryMutationResult = synchronized(ioLock) {
         if (!recallRepository.deleteRange(request)) {
             return@synchronized HistoryMutationResult(history = snapshot(), committed = false)
         }
-        mutateWithTrailRedactionLocked(
-            trailTabIds = trailTabIds,
-            sinceInclusiveMillis = request.sinceInclusiveMillis,
-            untilExclusiveMillis = request.untilExclusiveMillis,
-        ) { current ->
+        mutateResultLocked { current ->
             BrowsingHistoryRules.removeRange(current, request)
         }
     }
@@ -230,7 +222,7 @@ internal class BrowsingHistoryRepository private constructor(
             val clearsOnExit = recordingMode() == HistoryRecordingMode.ClearOnExit
             if (clearsOnExit && store.loadHistorySessionActive()) {
                 val versionBefore = synchronized(stateLock) { cacheVersion }
-                saveClearedHistoryWithTrailRedactionLocked(
+                saveClearedHistoryLocked(
                     sessionActive = true,
                     versionBefore = versionBefore,
                 )
@@ -281,7 +273,7 @@ internal class BrowsingHistoryRepository private constructor(
                     entry.lastVisitedAt >= untilExclusiveMillis
                 }
             }
-            saveClearedHistoryWithTrailRedactionLocked(
+            saveClearedHistoryLocked(
                 sessionActive = !sessionStillCurrent &&
                     recordingMode() == HistoryRecordingMode.ClearOnExit,
                 clearRecall = false,
@@ -321,52 +313,7 @@ internal class BrowsingHistoryRepository private constructor(
         )
     }
 
-    private fun mutateWithTrailRedactionLocked(
-        trailTabIds: Set<String>,
-        sinceInclusiveMillis: Long = Long.MIN_VALUE,
-        untilExclusiveMillis: Long = Long.MAX_VALUE,
-        transform: (List<HistoryEntry>) -> List<HistoryEntry>,
-    ): HistoryMutationResult {
-        val (current, versionBefore) = synchronized(stateLock) {
-            backgroundWriting = true
-            currentLocked() to cacheVersion
-        }
-        val updated = transform(current)
-        val redaction = trailRedaction(
-            tabIds = trailTabIds,
-            sinceInclusiveMillis = sinceInclusiveMillis,
-            untilExclusiveMillis = untilExclusiveMillis,
-        )
-        if (updated == current && redaction == null) {
-            synchronized(stateLock) { backgroundWriting = false }
-            return HistoryMutationResult(history = updated, committed = true)
-        }
-        var saved = false
-        try {
-            saved = if (redaction == null) {
-                store.commitHistory(updated)
-            } else {
-                store.saveHistoryAndTrailRedaction(updated, redaction)
-            }
-        } finally {
-            synchronized(stateLock) {
-                backgroundWriting = false
-                if (saved) {
-                    applyCommittedMutationLocked(
-                        updated = updated,
-                        versionBefore = versionBefore,
-                        transform = transform,
-                    )
-                }
-            }
-        }
-        return HistoryMutationResult(
-            history = if (saved) updated else current,
-            committed = saved,
-        )
-    }
-
-    private fun saveClearedHistoryWithTrailRedactionLocked(
+    private fun saveClearedHistoryLocked(
         sessionActive: Boolean,
         clearRecall: Boolean = true,
         retainedHistory: List<HistoryEntry> = emptyList(),
@@ -374,23 +321,10 @@ internal class BrowsingHistoryRepository private constructor(
         versionBefore: Long,
     ): Boolean {
         if (clearRecall && !recallRepository.clear()) return false
-        val redaction = trailRedaction(
-            tabIds = persistentRegularTabIds(),
-            sinceInclusiveMillis = Long.MIN_VALUE,
-            untilExclusiveMillis = untilExclusiveMillis,
-        )
         synchronized(stateLock) { backgroundWriting = true }
         var saved = false
         try {
-            saved = if (redaction == null) {
-                store.saveHistoryAndSessionState(retainedHistory, sessionActive)
-            } else {
-                store.saveHistoryAndTrailRedaction(
-                    history = retainedHistory,
-                    redaction = redaction,
-                    sessionActive = sessionActive,
-                )
-            }
+            saved = store.saveHistoryAndSessionState(retainedHistory, sessionActive)
         } finally {
             synchronized(stateLock) {
                 backgroundWriting = false
@@ -429,15 +363,6 @@ internal class BrowsingHistoryRepository private constructor(
         }
     }
 
-    private fun persistentRegularTabIds(): Set<String> = buildSet {
-        store.loadTabs().first.asSequence()
-            .filterNot { tab -> tab.isIncognito }
-            .mapTo(this, BrowserTab::id)
-        SnoozedTabStore(appContext).load().asSequence()
-            .map { snoozed -> snoozed.tab.id }
-            .forEach(::add)
-    }
-
     private fun regularProfileIds(): Set<String> = buildSet {
         store.loadProfiles().first.mapTo(this, BrowserProfile::id)
         snapshot().mapTo(this, HistoryEntry::profileId)
@@ -445,20 +370,6 @@ internal class BrowsingHistoryRepository private constructor(
 
     private fun documentKey(entry: HistoryEntry): String? =
         CanonicalWebUrl.key(entry.url)?.let { canonical -> "${entry.profileId}\u0000$canonical" }
-
-    private fun trailRedaction(
-        tabIds: Set<String>,
-        sinceInclusiveMillis: Long,
-        untilExclusiveMillis: Long,
-    ): PendingCandyTrailRedaction? {
-        if (tabIds.isEmpty() || sinceInclusiveMillis >= untilExclusiveMillis) return null
-        return PendingCandyTrailRedaction(
-            id = UUID.randomUUID().toString(),
-            tabIds = tabIds,
-            sinceInclusiveMillis = sinceInclusiveMillis,
-            untilExclusiveMillis = untilExclusiveMillis,
-        )
-    }
 
     companion object {
         @Volatile

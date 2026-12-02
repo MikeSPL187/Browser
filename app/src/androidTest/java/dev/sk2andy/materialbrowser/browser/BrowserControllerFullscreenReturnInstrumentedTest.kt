@@ -53,7 +53,7 @@ class BrowserControllerFullscreenReturnInstrumentedTest {
                 controller?.destroy()
             } finally {
                 originalEngineKind?.let { kind ->
-                    assertTrue(BrowserSessionStore(composeRule.activity).saveAndroidBrowserEngineKind(kind))
+                    assertTrue(BrowserSessionStore.getInstance(composeRule.activity).saveAndroidBrowserEngineKind(kind))
                 }
             }
         }
@@ -63,7 +63,7 @@ class BrowserControllerFullscreenReturnInstrumentedTest {
     fun directFullscreenReturnRetriesWhenInsetPolicySupersedesDispatchedRestore() {
         lateinit var session: RestoringSession
         composeRule.runOnIdle {
-            val store = BrowserSessionStore(composeRule.activity)
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
             originalEngineKind = store.loadAndroidBrowserEngineKind()
             assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             val browserController = BrowserController(composeRule.activity)

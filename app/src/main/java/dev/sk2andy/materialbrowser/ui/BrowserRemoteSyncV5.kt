@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.sync.webdav.VolaRemoteSync
 import dev.sk2andy.materialbrowser.shared.sync.webdav.RemoteSyncConnectResult
@@ -31,20 +30,24 @@ import dev.sk2andy.materialbrowser.ui.v5.V5WebDavTab
 import dev.sk2andy.materialbrowser.ui.v5.v5BarDomain
 
 /*
- * The own server's screens (V27, canvas «х») bound to the engine's sync port. GeckoView builds
- * only, as the adapter is; a System WebView build shows no own server at all. The phrase and the
- * app password live in this screen's memory while typed, never in saved state.
+ * The own server's screens (canvas «х») bound to the engine-neutral WebDAV sync port on both
+ * GeckoView and System WebView builds. The phrase and the app password live in this screen's
+ * memory while typed, never in saved state.
  */
 
 /** The sync port and its state as Compose state, for Settings → Sync. */
 @Stable
-internal class BrowserRemoteSync(val port: RemoteSyncPort, val available: Boolean) {
+internal class BrowserRemoteSync(val port: RemoteSyncPort, val available: Boolean = true) {
     var state by mutableStateOf(port.state)
         internal set
 
     val server: V5SyncServer
         get() = when {
             !available -> V5SyncServer.Unavailable
+            state.lastError == RemoteSyncFailure.LocalStorageError ||
+                state.lastError == RemoteSyncFailure.LocalStorageCorrupted ||
+                (!state.connected && state.lastError == RemoteSyncFailure.RemoteDataDeleted) ->
+                V5SyncServer.Recovery(BrowserRemoteSyncRules.error(requireNotNull(state.lastError)))
             !state.connected -> V5SyncServer.NotConnected
             else -> V5SyncServer.Connected(BrowserRemoteSyncRules.status(state, ::relativeTime))
         }
@@ -58,8 +61,7 @@ internal class BrowserRemoteSync(val port: RemoteSyncPort, val available: Boolea
 internal fun rememberBrowserRemoteSync(controller: BrowserController): BrowserRemoteSync {
     val context = LocalContext.current
     val sync = remember(controller) {
-        val gecko = controller.browserEngineKind == AndroidBrowserEngineKind.GeckoView
-        BrowserRemoteSync(if (gecko) VolaRemoteSync.port(context) else RemoteSyncPort.Unavailable, available = gecko)
+        BrowserRemoteSync(VolaRemoteSync.port(context), available = true)
     }
     DisposableEffect(sync) {
         sync.state = sync.port.state
@@ -191,6 +193,9 @@ internal object BrowserRemoteSyncRules {
         RemoteSyncFailure.ServerFull -> V5WebDavError.ServerFull
         RemoteSyncFailure.ServerBusy -> V5WebDavError.ServerBusy
         RemoteSyncFailure.ServerError -> V5WebDavError.ServerError
+        RemoteSyncFailure.RemoteDataDeleted -> V5WebDavError.RemoteDataDeleted
+        RemoteSyncFailure.LocalStorageError -> V5WebDavError.LocalStorageError
+        RemoteSyncFailure.LocalStorageCorrupted -> V5WebDavError.LocalStorageCorrupted
     }
 
     /** The server's host for «The phrase does not fit»: the typed address without scheme and path. */

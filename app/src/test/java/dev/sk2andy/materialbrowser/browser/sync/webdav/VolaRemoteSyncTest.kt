@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.shared.sync.webdav.WebDavBookmarkChanges
 import dev.sk2andy.materialbrowser.shared.sync.webdav.WebDavSyncLibrary
+import java.lang.ref.WeakReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -96,13 +97,11 @@ class VolaRemoteSyncTest {
             return field.get(null)
         }
 
-        fun newControllerLibrary(controller: BrowserController, context: Context): WebDavSyncLibrary {
-            val innerClass = VolaRemoteSync::class.java.declaredClasses.first {
-                it.simpleName == "ControllerLibrary"
-            }
-            val ctor = innerClass.getDeclaredConstructor(BrowserController::class.java, Context::class.java)
-            ctor.isAccessible = true
-            return ctor.newInstance(controller, context) as WebDavSyncLibrary
-        }
+        fun newControllerLibrary(controller: BrowserController, context: Context): WebDavSyncLibrary =
+            VolaRemoteSync.ControllerLibrary(
+                host = VolaRemoteSync.BrowserControllerHost(WeakReference(controller)),
+                context = context,
+                postMain = { it() },
+            )
     }
 }

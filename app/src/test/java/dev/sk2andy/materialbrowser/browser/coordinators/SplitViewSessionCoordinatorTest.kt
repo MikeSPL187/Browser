@@ -18,6 +18,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoFindResult
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaCommand
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
@@ -190,7 +191,7 @@ class SplitViewSessionCoordinatorTest {
             canApplyAsync = { true },
             onComplete = { wvRestored = it },
         )
-        // recreateSystemWebViewSessionsForAppearance clears transientPlatformViewStates in finally block after reload.
+        // recreateSystemWebViewSessionsForAppearance clears transientEngineSessionStates in finally block after reload.
         assertEquals(false, wvRestored)
     }
 
@@ -321,13 +322,20 @@ class SplitViewSessionCoordinatorTest {
         override fun setActive(active: Boolean) {
             activeChanges += active
         }
-        override fun sessionStateSnapshot(): String? = encodedSnapshot
-        override fun restoreSessionState(encodedState: String): Boolean {
-            restoredEncodedStates += encodedState
-            return true
+        override fun captureSessionState(transient: Boolean): EngineSessionState? = when {
+            transient && transientBundle != null ->
+                EngineSessionState.PlatformBundle(bundle = transientBundle, transient = true)
+            encodedSnapshot != null -> EngineSessionState.Encoded(encodedSnapshot)
+            else -> null
         }
-        override fun transientPlatformViewStateSnapshot(): Bundle? = transientBundle
-        override fun restoreTransientPlatformViewState(state: Bundle, expectedUrl: String): Boolean = true
+
+        override fun restoreEngineSessionState(state: EngineSessionState): Boolean = when (state) {
+            is EngineSessionState.Encoded -> {
+                restoredEncodedStates += state.payload
+                true
+            }
+            is EngineSessionState.PlatformBundle -> true
+        }
         override fun setMediaStateListener(listener: GeckoMediaSessionStateListener?) = Unit
         override fun setScrollListener(listener: BrowserEngineScrollListener?) = Unit
         override fun setContentTargetListener(listener: BrowserContentTargetListener?) = Unit

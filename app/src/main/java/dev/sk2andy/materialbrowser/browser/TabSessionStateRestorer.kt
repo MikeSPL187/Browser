@@ -1,7 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
-import android.os.Bundle
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateRestoreDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshotRules
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
@@ -23,7 +23,7 @@ internal class TabSessionStateRestorer(
         isIncognito: Boolean,
         canRestorePersisted: Boolean,
         replacesInitialAmpUrl: Boolean,
-        transientPlatformState: Bundle?,
+        transientState: EngineSessionState?,
         session: AndroidBrowserEngineSessionPort,
         canApplyAsync: () -> Boolean,
         onComplete: (restored: Boolean) -> Unit,
@@ -44,15 +44,20 @@ internal class TabSessionStateRestorer(
                 )
                 val restored = (decision as? GeckoSessionStateRestoreDecision.Restore)
                     ?.snapshot
-                    ?.let { session.restoreSessionState(it.encodedState) }
+                    ?.let { session.restoreEngineSessionState(EngineSessionState.Encoded(it.encodedState)) }
                     ?: false
                 if (!restored && url != BLANK_URL) geckoStateRepository.delete(tabId)
                 onComplete(restored)
             }
             return
         }
+        val normalizedTransientState = if (transientState is EngineSessionState.PlatformBundle) {
+            transientState.copy(expectedUrl = url)
+        } else {
+            transientState
+        }
         val restoredTransient = !replacesInitialAmpUrl &&
-            transientPlatformState?.let { session.restoreTransientPlatformViewState(it, url) } == true
+            normalizedTransientState?.let(session::restoreEngineSessionState) == true
         if (restoredTransient || !canRestorePersisted) {
             if (!restoredTransient && url != BLANK_URL) webViewStateRepository.delete(tabId)
             onComplete(restoredTransient)
@@ -60,7 +65,11 @@ internal class TabSessionStateRestorer(
         }
         webViewStateRepository.loadAsync(tabId) { state ->
             if (!canApplyAsync()) return@loadAsync
-            val restored = state?.let { session.restorePlatformViewState(it, url) } ?: false
+            val restored = state?.let {
+                session.restoreEngineSessionState(
+                    EngineSessionState.PlatformBundle(bundle = it, expectedUrl = url),
+                )
+            } ?: false
             if (!restored && url != BLANK_URL) webViewStateRepository.delete(tabId)
             onComplete(restored)
         }

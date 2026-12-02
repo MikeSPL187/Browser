@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -138,6 +140,17 @@ func (h *realtimeHub) disconnectDevice(deviceID string) {
 }
 
 func (s *Server) createRealtimeTicket(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
+	peer := s.rateLimitPeer(r)
+	if allowed, retry := s.realtimeLimiter.Allow("rt-ticket-ip:" + peer); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime ticket requests")
+		return
+	}
+	if allowed, retry := s.realtimeLimiter.Allow("rt-ticket-dev:" + authenticated.DeviceID); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime ticket requests")
+		return
+	}
 	ticket, expiresAt, err := s.tickets.create(authenticated)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -151,14 +164,34 @@ func (s *Server) createRealtimeTicket(w http.ResponseWriter, r *http.Request, au
 }
 
 func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
+	peer := s.rateLimitPeer(r)
+	failKey := "rt-ws-fail:" + peer
+	if allowed, retry := s.limiter.Allow(failKey); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime connection attempts")
+		return
+	}
+	if allowed, retry := s.realtimeLimiter.Allow("rt-ws-ip:" + peer); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime connections")
+		return
+	}
 	ticket := r.URL.Query().Get("ticket")
 	if validateIdentifier(ticket, 128) != nil || len(r.URL.Query()) != 1 || len(r.URL.Query()["ticket"]) != 1 {
+		s.limiter.Failure(failKey)
 		writeProblem(w, r, http.StatusUnauthorized, "invalid_realtime_ticket", "valid single-use realtime ticket required")
 		return
 	}
 	authenticated, ok := s.tickets.consume(ticket)
 	if !ok {
+		s.limiter.Failure(failKey)
 		writeProblem(w, r, http.StatusUnauthorized, "invalid_realtime_ticket", "valid single-use realtime ticket required")
+		return
+	}
+	s.limiter.Success(failKey)
+	if allowed, retry := s.realtimeLimiter.Allow("rt-ws-dev:" + authenticated.DeviceID); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime connections")
 		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{

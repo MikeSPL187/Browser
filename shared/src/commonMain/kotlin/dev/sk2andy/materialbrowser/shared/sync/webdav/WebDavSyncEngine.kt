@@ -27,8 +27,8 @@ fun interface WebDavTransport {
 
 /**
  * A connection, as the adapter keeps it (in the keystore): the WebDAV root found for the address,
- * the login and app password, the vault key derived from the phrase, the header it belongs to and
- * this device's id. The phrase itself is not kept.
+ * the login and app password, the vault key, the header it belongs to and this device's id. The
+ * phrase itself is not kept.
  */
 class WebDavAccount(
     val root: String,
@@ -39,6 +39,11 @@ class WebDavAccount(
     val header: WebDavSyncHeader,
     val deviceId: String,
 ) {
+    /** Zeroes the in-memory vault key when disconnecting or replacing the account. */
+    fun clear() {
+        key.fill(0)
+    }
+
     override fun toString(): String = "WebDavAccount(host=$host, device=$deviceId)"
 }
 
@@ -53,15 +58,17 @@ data class WebDavLocalState(
 data class WebDavCachedDevice(val etag: String?, val record: WebDavDeviceRecord)
 
 /**
- * What the adapter keeps between syncs (app storage, not a secret): the bookmarks after the last
- * sync ([WebDavBookmarkRules.remember]; null before the first one), this device's last sequence
- * and file `ETag`, and the other devices' records.
+ * What the adapter keeps between syncs: the bookmarks after the last sync
+ * ([WebDavBookmarkRules.remember]; null before the first one), this device's last sequence and
+ * file `ETag`, the other devices' records, and per-peer highest seen sequences for rollback
+ * protection across cache eviction.
  */
 data class WebDavSyncMemory(
     val remembered: Map<String, WebDavBookmarkEntry>? = null,
     val sequence: Long = 0,
     val ownEtag: String? = null,
     val devices: Map<String, WebDavCachedDevice> = emptyMap(),
+    val peerSequences: Map<String, Long> = emptyMap(),
 )
 
 sealed interface WebDavConnectOutcome {
@@ -82,6 +89,7 @@ class WebDavSyncPlan internal constructor(
     internal val ownEtag: String?,
     internal val sequence: Long,
     internal val ownExists: Boolean = ownEtag != null,
+    internal val peerSequences: Map<String, Long> = emptyMap(),
 )
 
 sealed interface WebDavPullOutcome {
@@ -97,10 +105,10 @@ sealed interface WebDavPullOutcome {
 data class WebDavPushOutcome(val memory: WebDavSyncMemory, val failure: RemoteSyncFailure?, val again: Boolean = false)
 
 /**
- * The WebDAV sync (V27) over a [WebDavTransport]. Blocking: the adapter calls it off the main
- * thread, one call at a time. A sync is [pull], then the adapter applies [WebDavSyncPlan.changes]
- * to the phone's bookmarks, then [push] with what the phone holds afterwards, so a bookmark that
- * did not fit or failed to write is never taken for a deletion.
+ * The WebDAV sync over a [WebDavTransport]. Blocking: the adapter calls it off the main thread,
+ * one call at a time. A sync is [pull], then the adapter applies [WebDavSyncPlan.changes] to the
+ * phone's bookmarks, then [push] with what the phone holds afterwards, so a bookmark that did not
+ * fit or failed to write is never taken for a deletion.
  */
 class WebDavSyncEngine(
     private val transport: WebDavTransport,
@@ -108,8 +116,9 @@ class WebDavSyncEngine(
 ) {
     /**
      * Finds the WebDAV root for [address] and [login] (Nextcloud's files root first), then opens
-     * Vola's data there with [phrase], or creates it when there is none. A server whose data the
-     * phrase does not open answers [RemoteSyncFailure.PhraseMismatch] and is left as it is.
+     * Vola's data there with [phrase], or creates a new v2 space when there is none. A server
+     * whose data the phrase does not open answers [RemoteSyncFailure.PhraseMismatch] and is left
+     * untouched.
      */
     fun connect(address: String, login: String, appPassword: String, phrase: ByteArray, deviceId: String): WebDavConnectOutcome =
         attempt {
@@ -117,8 +126,8 @@ class WebDavSyncEngine(
             val auth = authorization(login, appPassword)
             val (header, created) = openOrCreate(root, auth, phrase)
             val key = created ?: WebDavSyncFormat.deriveKey(phrase, header, crypto)
-            if (!WebDavSyncFormat.opens(header, key, crypto)) {
-                key.fill(0)
+            if (key == null || !WebDavSyncFormat.opens(header, key, crypto)) {
+                key?.fill(0)
                 throw Stop(RemoteSyncFailure.PhraseMismatch)
             }
             WebDavConnectOutcome.Connected(WebDavAccount(root, host, login, appPassword, key, header, deviceId))
@@ -133,17 +142,21 @@ class WebDavSyncEngine(
         }
 
     /**
-     * Deletes Vola's data on the server and starts it again from this device with the same
-     * phrase: a new space, so the other devices hear [RemoteSyncFailure.PhraseMismatch] until
-     * they connect again. Start the next sync with a fresh [WebDavSyncMemory].
+     * Deletes Vola's data on the server and starts it again from this device with [phrase]: a new
+     * space, fresh salt, and fresh random 256-bit vault key, so the other devices hear
+     * [RemoteSyncFailure.PhraseMismatch] until they connect again. Start the next sync with a
+     * fresh [WebDavSyncMemory].
      */
-    fun startOver(account: WebDavAccount): WebDavConnectOutcome = attempt {
+    fun startOver(account: WebDavAccount, phrase: ByteArray): WebDavConnectOutcome = attempt {
         val auth = authorization(account.login, account.appPassword)
         deleteFolder(account.root, auth)
-        val header = WebDavSyncFormat.restartedHeader(account.header.salt, account.key, crypto)
-        createHeader(account.root, auth, header)
+        val (header, key) = WebDavSyncFormat.restartedHeader(phrase, crypto)
+        if (!createHeader(account.root, auth, header)) {
+            key.fill(0)
+            throw Stop(RemoteSyncFailure.PhraseMismatch)
+        }
         WebDavConnectOutcome.Connected(
-            WebDavAccount(account.root, account.host, account.login, account.appPassword, account.key.copyOf(), header, account.deviceId),
+            WebDavAccount(account.root, account.host, account.login, account.appPassword, key, header, account.deviceId),
         )
     }
 
@@ -175,23 +188,41 @@ class WebDavSyncEngine(
             }
         }
         val cache = LinkedHashMap<String, WebDavCachedDevice>()
+        val peerSequences = LinkedHashMap(memory.peerSequences)
         var budget = MAX_FETCH_BYTES
         listed.filterKeys { it != account.deviceId }.entries.take(MAX_DEVICES).forEach { (id, resource) ->
             val cached = memory.devices[id]
-            cache[id] = if (cached != null && resource.etag != null && cached.etag == resource.etag) {
+            val minAllowedSequence = maxOf(cached?.record?.sequence ?: 0L, peerSequences[id] ?: 0L)
+            val resolved = if (cached != null && resource.etag != null && cached.etag == resource.etag) {
                 cached
             } else if (budget <= 0) {
-                cached ?: return@forEach
+                cached
             } else {
                 val fetched = fetch(account, auth, id) { budget -= it }
                 when {
-                    fetched == null -> cached ?: return@forEach
-                    cached != null && fetched.second.sequence < cached.record.sequence -> cached
+                    fetched == null -> cached
+                    fetched.second.sequence < minAllowedSequence -> cached
                     else -> WebDavCachedDevice(fetched.first ?: resource.etag, fetched.second)
                 }
             }
+            if (resolved != null) {
+                cache[id] = resolved
+                peerSequences[id] = maxOf(peerSequences[id] ?: 0L, resolved.record.sequence)
+            }
         }
-        val journal = WebDavBookmarkRules.journal(memory.remembered, local.bookmarks, nowMillis)
+        val remoteEntries = LinkedHashMap<String, WebDavBookmarkEntry>()
+        cache.values.forEach { cached ->
+            cached.record.bookmarks.forEach { (key, entry) ->
+                remoteEntries[key] = remoteEntries[key]?.let { WebDavBookmarkRules.newer(it, entry) } ?: entry
+            }
+        }
+        val journal = WebDavBookmarkRules.journal(
+            remembered = memory.remembered,
+            current = local.bookmarks,
+            nowMillis = nowMillis,
+            ownDeviceId = account.deviceId,
+            remoteEntries = remoteEntries,
+        )
         val merged = WebDavBookmarkRules.merge(listOf(journal) + cache.values.map { it.record.bookmarks }, nowMillis)
         WebDavPullOutcome.Pulled(
             WebDavSyncPlan(
@@ -203,6 +234,7 @@ class WebDavSyncEngine(
                 ownEtag = ownEtag,
                 sequence = sequence,
                 ownExists = ownExists,
+                peerSequences = peerSequences,
             ),
         )
     }
@@ -215,7 +247,7 @@ class WebDavSyncEngine(
     fun push(account: WebDavAccount, plan: WebDavSyncPlan, applied: List<LocalTransferBookmark>, nowMillis: Long): WebDavPushOutcome {
         val sequence = plan.sequence + 1
         val remembered = WebDavBookmarkRules.remember(plan.merged, applied)
-        val kept = WebDavSyncMemory(remembered, plan.sequence, plan.ownEtag, plan.cache)
+        val kept = WebDavSyncMemory(remembered, plan.sequence, plan.ownEtag, plan.cache, plan.peerSequences)
         val record = WebDavDeviceRecord(
             deviceId = account.deviceId,
             name = plan.local.deviceName,
@@ -292,7 +324,13 @@ class WebDavSyncEngine(
     private fun openOrCreate(root: String, auth: String, phrase: ByteArray): Pair<WebDavSyncHeader, ByteArray?> {
         readHeader(root, auth)?.let { return it to null }
         val (header, key) = WebDavSyncFormat.newHeader(phrase, crypto)
-        if (createHeader(root, auth, header)) return header to key
+        val created = try {
+            createHeader(root, auth, header)
+        } catch (t: Throwable) {
+            key.fill(0)
+            throw t
+        }
+        if (created) return header to key
         key.fill(0)
         return (readHeader(root, auth) ?: throw Stop(RemoteSyncFailure.Unreachable)) to null
     }
@@ -334,14 +372,15 @@ class WebDavSyncEngine(
     }
 
     /**
-     * The server still holds [account]'s space. A missing header (all data deleted from another
-     * device) is written again, as this device is still connected; another space or a header
-     * this key does not open is [RemoteSyncFailure.PhraseMismatch].
+     * Verifies the server still holds [account]'s space. A missing header (`404`) transitions to
+     * [RemoteSyncFailure.RemoteDataDeleted] rather than silently recreating it; another space or
+     * a header this key does not open is [RemoteSyncFailure.PhraseMismatch].
      */
     private fun checkHeader(account: WebDavAccount, auth: String) {
-        val header = readHeader(account.root, auth)
-            ?: if (createHeader(account.root, auth, account.header)) account.header else readHeader(account.root, auth)
-        if (header != account.header || !WebDavSyncFormat.opens(header, account.key, crypto)) throw Stop(RemoteSyncFailure.PhraseMismatch)
+        val header = readHeader(account.root, auth) ?: throw Stop(RemoteSyncFailure.RemoteDataDeleted)
+        if (header != account.header || !WebDavSyncFormat.opens(header, account.key, crypto)) {
+            throw Stop(RemoteSyncFailure.PhraseMismatch)
+        }
     }
 
     private fun fetch(

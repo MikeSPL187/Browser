@@ -146,6 +146,37 @@ class LocalTransferTest {
     }
 
     @Test
+    fun zeroesDerivedAuthAndEncryptionKeysAfterUse() {
+        val base = FakeCrypto()
+        val hmacOutputs = ArrayList<ByteArray>()
+        val spyCrypto = object : LocalTransferCrypto {
+            override fun randomBytes(size: Int) = base.randomBytes(size)
+            override fun hmacSha256(key: ByteArray, data: ByteArray) =
+                base.hmacSha256(key, data).also { hmacOutputs += it }
+            override fun aesGcmSeal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray) =
+                base.aesGcmSeal(key, nonce, plaintext, aad)
+            override fun aesGcmOpen(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray) =
+                base.aesGcmOpen(key, nonce, ciphertext, aad)
+        }
+
+        val req = LocalTransferProtocol.request(pairing, spyCrypto)
+        // proof() returns its final HMAC (1st is authKey which is zeroed, 2nd is proof returned to caller)
+        assertTrue(hmacOutputs[0].all { it == 0.toByte() }, "authKey must be zeroed")
+        hmacOutputs.clear()
+
+        val nonce = assertNotNull(LocalTransferProtocol.checkRequest(pairing, req.body, spyCrypto))
+        assertTrue(hmacOutputs[0].all { it == 0.toByte() }, "authKey must be zeroed in checkRequest")
+        hmacOutputs.clear()
+
+        val sealed = LocalTransferProtocol.seal(pairing, nonce, payload, spyCrypto)
+        assertTrue(hmacOutputs.all { bytes -> bytes.all { it == 0.toByte() } }, "encKey must be zeroed in seal")
+        hmacOutputs.clear()
+
+        assertEquals(payload, LocalTransferProtocol.open(pairing, req.nonce, sealed, spyCrypto))
+        assertTrue(hmacOutputs.all { bytes -> bytes.all { it == 0.toByte() } }, "encKey must be zeroed in open")
+    }
+
+    @Test
     fun mergingAddsOnlyMissingBookmarksAndAllTabsUnderTheDevice() {
         val incoming = payload.copy(
             deviceName = "  Pixel 8 ",

@@ -42,8 +42,8 @@ class WebDavSyncFormatTest {
 
         assertNull(WebDavSyncFormat.decodeHeader(json.replace("\"m\":65536", "\"m\":8")), "a weaker Argon2 cost")
         assertNull(WebDavSyncFormat.decodeHeader(json.replace("argon2id", "argon2i")))
-        assertNull(WebDavSyncFormat.decodeHeader(json.replace("\"v\":1", "\"v\":2")))
-        assertNull(WebDavSyncFormat.decodeHeader(json.replace("{\"v\":1", "{\"x\":0,\"v\":1")))
+        assertNull(WebDavSyncFormat.decodeHeader(json.replace("\"v\":2", "\"v\":3")))
+        assertNull(WebDavSyncFormat.decodeHeader(json.replace("{\"v\":2", "{\"x\":0,\"v\":2")))
         assertNull(WebDavSyncFormat.decodeHeader("[]"))
     }
 
@@ -180,8 +180,10 @@ class WebDavSyncFormatTest {
         assertEquals(5, journal.getValue("https://c.example").modifiedAtMillis)
         val gone = journal.getValue("https://b.example")
         assertTrue(gone.deleted)
-        assertEquals(11, gone.modifiedAtMillis, "a clock behind still moves forward")
-        assertTrue(WebDavBookmarkRules.journal(null, current, nowMillis = 5).values.all { it.modifiedAtMillis == 0L })
+        assertTrue(gone.hlc > remembered.getValue("https://b.example").hlc, "a clock behind advances via HLC")
+        assertEquals(10L, gone.modifiedAtMillis)
+        assertEquals(1, gone.modifiedLogical)
+        assertTrue(WebDavBookmarkRules.journal(null, current, nowMillis = 5).values.all { it.modifiedAtMillis == 5L })
     }
 
     @Test
@@ -204,6 +206,155 @@ class WebDavSyncFormatTest {
         assertEquals(listOf("HTTPS://GONE.example"), changes.remove)
         assertEquals(listOf(LocalTransferBookmark("https://moved.example/", "Moved", "Work")), changes.update)
         assertTrue(WebDavBookmarkRules.changes(current.take(1), mapOf(entry("https://keep.example/", "Keep", 1))).isEmpty)
+    }
+
+    @Test
+    fun v1HeaderAndRecordRemainReadableAndOpenable() {
+        val (v1Header, v1Key) = WebDavSyncFormat.newV1HeaderForTesting(phrase, crypto)
+        assertEquals(WebDavSyncFormat.VERSION_V1, v1Header.version)
+        assertNull(v1Header.wrappedKeyNonce)
+        assertNull(v1Header.wrappedKeyCiphertext)
+
+        val decodedHeader = assertNotNull(WebDavSyncFormat.decodeHeader(WebDavSyncFormat.encodeHeader(v1Header)))
+        assertEquals(v1Header, decodedHeader)
+        assertTrue(WebDavSyncFormat.opens(decodedHeader, WebDavSyncFormat.deriveKey(phrase, decodedHeader, crypto), crypto))
+        assertFalse(WebDavSyncFormat.opens(decodedHeader, WebDavSyncFormat.deriveKey("wrong phrase".encodeToByteArray(), decodedHeader, crypto), crypto))
+
+        val v1Record = WebDavDeviceRecord(
+            deviceId = deviceId,
+            name = "Legacy",
+            sequence = 3,
+            updatedAtMillis = 1_700_000_000_000,
+            tabs = listOf(LocalTransferTab("https://example.com/", "Legacy Tab")),
+            bookmarks = mapOf(
+                WebDavBookmarkEntry("https://example.org/", "Legacy", "Work", 42).let { it.key to it },
+            ),
+        )
+        val sealedV1 = WebDavSyncFormat.sealRecord(v1Record, decodedHeader, v1Key, crypto)
+        assertEquals(v1Record, WebDavSyncFormat.openRecord(sealedV1, deviceId, decodedHeader, v1Key, crypto))
+
+        val legacyJsonWithoutHlc = """{"v":1,"device":"$deviceId","name":"Legacy","seq":3,"updated":1700000000000,"tabs":[],"bookmarks":[{"u":"https://example.org/","t":"Legacy","f":"Work","m":42,"d":false}]}"""
+        val parsedLegacy = assertNotNull(WebDavSyncFormat.decodeRecord(legacyJsonWithoutHlc))
+        val parsedEntry = parsedLegacy.bookmarks.getValue("https://example.org")
+        assertEquals(0, parsedEntry.modifiedLogical)
+        assertEquals("", parsedEntry.modifiedByDeviceId)
+    }
+
+    @Test
+    fun v2HeaderWrapsVaultKeyAndBindsAadToSpaceAndEpoch() {
+        val (header, vaultKey) = WebDavSyncFormat.newHeader(phrase, crypto)
+        assertEquals(WebDavSyncFormat.VERSION, header.version)
+        assertEquals(WebDavSyncFormat.DEFAULT_KEY_EPOCH, header.keyEpoch)
+        assertNotNull(header.wrappedKeyNonce)
+        assertNotNull(header.wrappedKeyCiphertext)
+
+        val unwrapped = assertNotNull(WebDavSyncFormat.deriveKey(phrase, header, crypto))
+        assertTrue(unwrapped.contentEquals(vaultKey))
+        assertNull(WebDavSyncFormat.deriveKey("wrong phrase".encodeToByteArray(), header, crypto))
+
+        val headerJson = WebDavSyncFormat.encodeHeader(header)
+        val tamperedEpoch = assertNotNull(WebDavSyncFormat.decodeHeader(headerJson.replace("\"epoch\":1", "\"epoch\":2")))
+        assertNull(WebDavSyncFormat.deriveKey(phrase, tamperedEpoch, crypto), "wrap AAD must bind keyEpoch")
+
+        val otherSpaceHeader = header.copy(spaceId = ByteArray(WebDavSyncFormat.SPACE_BYTES) { 0x5A })
+        assertNull(WebDavSyncFormat.deriveKey(phrase, otherSpaceHeader, crypto), "wrap AAD must bind spaceId")
+    }
+
+    @Test
+    fun v2PerDeviceKeysAreBoundToSpaceDeviceAndEpoch() {
+        val (headerEpoch1, vaultKey) = WebDavSyncFormat.newHeader(phrase, crypto)
+        val headerEpoch2 = headerEpoch1.copy(keyEpoch = 2)
+        val sealedEpoch1 = WebDavSyncFormat.sealRecord(record, headerEpoch1, vaultKey, crypto)
+
+        assertNotNull(WebDavSyncFormat.openRecord(sealedEpoch1, deviceId, headerEpoch1, vaultKey, crypto))
+        assertNull(WebDavSyncFormat.openRecord(sealedEpoch1, deviceId, headerEpoch2, vaultKey, crypto), "epoch change must isolate record key")
+        assertNull(WebDavSyncFormat.openRecord(sealedEpoch1, "B".repeat(22), headerEpoch1, vaultKey, crypto), "device change must isolate record key")
+    }
+
+    @Test
+    fun restartedHeaderProducesFreshSpaceIdSaltAndVaultKey() {
+        val (firstHeader, firstKey) = WebDavSyncFormat.newHeader(phrase, crypto)
+        val (restartedHeader, restartedKey) = WebDavSyncFormat.restartedHeader(phrase, crypto)
+
+        assertFalse(firstHeader.spaceId.contentEquals(restartedHeader.spaceId))
+        assertFalse(firstHeader.salt.contentEquals(restartedHeader.salt))
+        assertFalse(firstKey.contentEquals(restartedKey))
+        assertTrue(WebDavSyncFormat.opens(restartedHeader, restartedKey, crypto))
+        assertFalse(WebDavSyncFormat.opens(restartedHeader, firstKey, crypto))
+    }
+
+    @Test
+    fun zeroingClearsIntermediateKeysAndAccountKey() {
+        val argonOutputs = ArrayList<ByteArray>()
+        val hkdfOutputs = ArrayList<ByteArray>()
+        val spyCrypto = object : WebDavSyncCrypto {
+            override fun randomBytes(size: Int) = crypto.randomBytes(size)
+            override fun hmacSha256(key: ByteArray, data: ByteArray) = crypto.hmacSha256(key, data)
+            override fun aesGcmSeal(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, aad: ByteArray) =
+                crypto.aesGcmSeal(key, nonce, plaintext, aad)
+            override fun aesGcmOpen(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray) =
+                crypto.aesGcmOpen(key, nonce, ciphertext, aad)
+            override fun argon2id(phrase: ByteArray, salt: ByteArray) =
+                crypto.argon2id(phrase, salt).also { argonOutputs += it }
+            override fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray) =
+                crypto.hkdfSha256(ikm, salt, info).also { hkdfOutputs += it }
+        }
+
+        val (header, vaultKey) = WebDavSyncFormat.newHeader(phrase, spyCrypto)
+        val unwrapped = assertNotNull(WebDavSyncFormat.deriveKey(phrase, header, spyCrypto))
+        assertTrue(WebDavSyncFormat.opens(header, unwrapped, spyCrypto))
+        val sealed = WebDavSyncFormat.sealRecord(record, header, unwrapped, spyCrypto)
+        assertNotNull(WebDavSyncFormat.openRecord(sealed, deviceId, header, unwrapped, spyCrypto))
+
+        assertTrue(argonOutputs.isNotEmpty())
+        assertTrue(hkdfOutputs.isNotEmpty())
+        assertTrue(argonOutputs.all { bytes -> bytes.all { it == 0.toByte() } }, "KEK outputs must be zeroed")
+        assertTrue(hkdfOutputs.all { bytes -> bytes.all { it == 0.toByte() } }, "HKDF subkeys must be zeroed")
+
+        val account = WebDavAccount("https://c.example/", "c.example", "anna", "pw", vaultKey, header, deviceId)
+        assertFalse(vaultKey.all { it == 0.toByte() })
+        account.clear()
+        assertTrue(account.key.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun hlcTieBreakingAndFirstSyncTimestampsAreDeterministic() {
+        val liveHigherLogical = WebDavBookmarkEntry("https://a.example/", "Live", "", 100L, deleted = false, modifiedLogical = 2, modifiedByDeviceId = "devA")
+        val deletedLowerLogical = WebDavBookmarkEntry("https://a.example/", "", "", 100L, deleted = true, modifiedLogical = 1, modifiedByDeviceId = "devZ")
+        assertEquals(liveHigherLogical, WebDavBookmarkRules.newer(liveHigherLogical, deletedLowerLogical))
+        assertEquals(liveHigherLogical, WebDavBookmarkRules.newer(deletedLowerLogical, liveHigherLogical))
+
+        val devA = WebDavBookmarkEntry("https://b.example/", "FromA", "", 100L, deleted = false, modifiedLogical = 1, modifiedByDeviceId = "devA")
+        val devB = WebDavBookmarkEntry("https://b.example/", "FromB", "", 100L, deleted = false, modifiedLogical = 1, modifiedByDeviceId = "devB")
+        val mergedAB = WebDavBookmarkRules.merge(listOf(mapOf(devA.key to devA), mapOf(devB.key to devB)), 1_000L)
+        val mergedBA = WebDavBookmarkRules.merge(listOf(mapOf(devB.key to devB), mapOf(devA.key to devA)), 1_000L)
+        assertEquals(mergedAB, mergedBA)
+        assertEquals("FromB", mergedAB.getValue(devB.key).title)
+
+        val ahead = WebDavBookmarkRules.advanceHlc(HlcTimestamp(100L, 4, "devA"), nowMillis = 200L, ownDeviceId = "devB")
+        assertEquals(HlcTimestamp(200L, 0, "devB"), ahead)
+        val behind = WebDavBookmarkRules.advanceHlc(HlcTimestamp(100L, 4, "devA"), nowMillis = 50L, ownDeviceId = "devB")
+        assertEquals(HlcTimestamp(100L, 5, "devB"), behind)
+
+        val firstSync = WebDavBookmarkRules.journal(
+            remembered = null,
+            current = listOf(LocalTransferBookmark("https://first.example/", "First")),
+            nowMillis = 0L,
+            ownDeviceId = deviceId,
+        )
+        val firstEntry = firstSync.getValue("https://first.example")
+        assertTrue(firstEntry.modifiedAtMillis >= 1L, "first sync must never emit modifiedAtMillis == 0")
+        assertEquals(deviceId, firstEntry.modifiedByDeviceId)
+
+        val hlcRecord = record.copy(
+            bookmarks = mapOf(
+                WebDavBookmarkEntry("https://hlc.example/", "HLC", "Work", 500L, deleted = false, modifiedLogical = 3, modifiedByDeviceId = deviceId)
+                    .let { it.key to it },
+            ),
+        )
+        val encoded = WebDavSyncFormat.encodeRecord(hlcRecord)
+        assertEquals(hlcRecord, WebDavSyncFormat.decodeRecord(encoded))
+        assertNull(WebDavSyncFormat.decodeRecord(encoded.replace("\"ml\":3", "\"ml\":-1")))
     }
 
     private fun entry(url: String, title: String, at: Long, deleted: Boolean = false, folder: String = "") =

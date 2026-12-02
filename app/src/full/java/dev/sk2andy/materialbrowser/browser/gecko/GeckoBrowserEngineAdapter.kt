@@ -44,6 +44,7 @@ import org.mozilla.geckoview.GeckoView
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContentPermissionRequestListener
@@ -67,8 +68,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoPictureInPicturePreparati
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryEventSink
-import dev.sk2andy.materialbrowser.browser.engine.GeckoCandyTrailHistoryTracker
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionActionKey
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionSessionIdentity
@@ -276,7 +275,6 @@ internal class GeckoBrowserEngineSessionFactory(
         contentKind: BrowserEngineContentKind,
         privacyPolicy: GeckoPrivacyPolicy,
         privacyEventSink: GeckoPrivacyEventSink,
-        trailHistoryEventSink: GeckoCandyTrailHistoryEventSink,
         eventSink: BrowserEngineEventSink,
     ): AndroidBrowserEngineSessionPort {
         require(tabId.isNotBlank()) { "A Gecko engine session needs a tab ID" }
@@ -318,7 +316,6 @@ internal class GeckoBrowserEngineSessionFactory(
             eventSink = eventSink,
             contentKind = contentKind,
             adopted = adoptedSession != null,
-            trailHistoryEventSink = trailHistoryEventSink,
             onActiveChanged = { active ->
                 runtime.toppings.setActiveTab(tabId.takeIf { active })
             },
@@ -348,8 +345,6 @@ internal class GeckoBrowserEngineSessionAdapter(
     private val contentKind: BrowserEngineContentKind = BrowserEngineContentKind.RegularTab,
     /** The session is a link preview's live page that this tab took over ([announceAdoptedPage]). */
     private val adopted: Boolean = false,
-    trailHistoryEventSink: GeckoCandyTrailHistoryEventSink =
-        GeckoCandyTrailHistoryEventSink { _, _ -> },
     private val onActiveChanged: (Boolean) -> Unit = {},
     private val onClosed: () -> Unit = {},
 ) : AndroidBrowserEngineSessionPort {
@@ -357,14 +352,10 @@ internal class GeckoBrowserEngineSessionAdapter(
     private var closed = false
     private var inPictureInPicture = false
     private var stopRequested = false
-    private val trailHistoryTracker = GeckoCandyTrailHistoryTracker(tabId) { event ->
-        trailHistoryEventSink.onHistoryEvent(this, event)
-    }
 
     init {
         require(tabId.isNotBlank()) { "A Gecko engine session needs a tab ID" }
         session.setStateListener(::onStateChanged)
-        session.setHistoryStateListener(trailHistoryTracker::onHistoryStateChanged)
     }
 
     @UiThread
@@ -729,6 +720,15 @@ internal class GeckoBrowserEngineSessionAdapter(
         if (!closed) session.setDesktopMode(enabled)
     }
 
+    override fun captureSessionState(transient: Boolean): EngineSessionState? =
+        sessionStateSnapshot()?.let(EngineSessionState::Encoded)
+
+    override fun restoreEngineSessionState(state: EngineSessionState): Boolean =
+        when (state) {
+            is EngineSessionState.Encoded -> restoreSessionState(state.payload)
+            is EngineSessionState.PlatformBundle -> false
+        }
+
     override fun sessionStateSnapshot(): String? = if (closed) null else session.sessionStateSnapshot()
 
     override fun restoreSessionState(encodedState: String): Boolean =
@@ -789,9 +789,6 @@ internal class GeckoBrowserEngineSessionAdapter(
         eventSink.onEngineEvent(
             current.copy(isLoading = true).toEngineEvent(tabId, BrowserEngineEventType.NavigationStarted),
         )
-        // The history the preview built (its redirects) becomes the tab's, saved for restore.
-        trailHistoryTracker.forget()
-        session.setHistoryStateListener(trailHistoryTracker::onHistoryStateChanged)
         if (current.isLoading) return
         val type = when (current.lastNavigationSucceeded) {
             true -> BrowserEngineEventType.NavigationCommitted

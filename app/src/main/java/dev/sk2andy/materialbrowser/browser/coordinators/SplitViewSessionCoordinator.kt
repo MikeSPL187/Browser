@@ -5,7 +5,6 @@
 package dev.sk2andy.materialbrowser.browser.coordinators
 
 import android.content.Context
-import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
@@ -16,6 +15,7 @@ import dev.sk2andy.materialbrowser.browser.SplitViewController
 import dev.sk2andy.materialbrowser.browser.SplitViewRules
 import dev.sk2andy.materialbrowser.browser.TabSessionStateRestorer
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoSessionStateSnapshotRules
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
 import dev.sk2andy.materialbrowser.data.TabWebViewStateRepository
@@ -77,7 +77,7 @@ internal class SplitViewSessionCoordinator(
     var splitCompanionContainer: FrameLayout? = null
         private set
 
-    private val transientPlatformViewStates = mutableMapOf<String, Bundle>()
+    private val transientEngineSessionStates = mutableMapOf<String, EngineSessionState>()
     private var residentSessionTrimScheduled = false
 
     val residentSessionAccess = BrowserSessionIdleUnload(
@@ -192,19 +192,19 @@ internal class SplitViewSessionCoordinator(
             webViewStateRepository.delete(tabId)
             return
         }
-        if (!host.usesGeckoEngine) {
-            session.platformViewStateSnapshot()?.let { state ->
-                webViewStateRepository.save(tabId, state)
+        when (val captured = session.captureSessionState(transient = false)) {
+            is EngineSessionState.PlatformBundle -> webViewStateRepository.save(tabId, captured.bundle)
+            is EngineSessionState.Encoded -> {
+                val snapshot = GeckoSessionStateSnapshotRules.forPersistence(
+                    tabId = tab.id,
+                    profileId = tab.profileId,
+                    isPrivate = false,
+                    encodedState = captured.payload,
+                ) ?: return
+                geckoSessionStateStore.save(snapshot)
             }
-            return
+            null -> Unit
         }
-        val snapshot = GeckoSessionStateSnapshotRules.forPersistence(
-            tabId = tab.id,
-            profileId = tab.profileId,
-            isPrivate = false,
-            encodedState = session.sessionStateSnapshot(),
-        ) ?: return
-        geckoSessionStateStore.save(snapshot)
     }
 
     fun restoreOrLoadSessionState(
@@ -226,7 +226,7 @@ internal class SplitViewSessionCoordinator(
             isIncognito = tab.isIncognito,
             canRestorePersisted = canRestorePersisted,
             replacesInitialAmpUrl = replacesInitialAmpUrl,
-            transientPlatformState = transientPlatformViewStates.remove(tab.id),
+            transientState = transientEngineSessionStates.remove(tab.id),
             session = session,
             canApplyAsync = canApplyAsync,
             onComplete = onComplete,
@@ -252,14 +252,14 @@ internal class SplitViewSessionCoordinator(
         val tabIds = host.activeEngineSessionIds.toSet()
         if (tabIds.isEmpty()) return
         tabIds.forEach { tabId ->
-            host.engineSession(tabId)?.transientPlatformViewStateSnapshot()?.let { state ->
-                transientPlatformViewStates[tabId] = state
+            host.engineSession(tabId)?.captureSessionState(transient = true)?.let { state ->
+                transientEngineSessionStates[tabId] = state
             }
         }
         try {
             recreateEngineSessions(tabIds, reloadImmediately = true)
         } finally {
-            transientPlatformViewStates.keys.removeAll(tabIds)
+            transientEngineSessionStates.keys.removeAll(tabIds)
         }
     }
 
@@ -295,7 +295,7 @@ internal class SplitViewSessionCoordinator(
 
     fun onDestroy() {
         residentSessionAccess.close()
-        transientPlatformViewStates.clear()
+        transientEngineSessionStates.clear()
         splitCompanionContainer = null
     }
 }

@@ -143,7 +143,6 @@ internal fun settingsHomeIcon(icon: SettingsHomeIcon): ImageVector = when (icon)
     SettingsHomeIcon.Userscripts,
     SettingsHomeIcon.FirefoxExtensions,
     -> ImageVector.vectorResource(R.drawable.ic_symbol_extension)
-    SettingsHomeIcon.SiteCapsules -> VolaIcons.Favorite
     SettingsHomeIcon.ProtectionAndData -> VolaIcons.Verified
     SettingsHomeIcon.DeveloperOptions -> VolaIcons.Build
     SettingsHomeIcon.AboutLegal -> VolaIcons.Info

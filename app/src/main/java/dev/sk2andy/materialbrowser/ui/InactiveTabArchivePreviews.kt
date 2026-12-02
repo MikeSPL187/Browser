@@ -7,7 +7,6 @@ import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.data.BrowserAppearanceMode
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
 import dev.sk2andy.materialbrowser.data.SnoozedTab
-import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
 
@@ -60,23 +59,12 @@ private fun TabSettingsArchivePreview() {
         TabsAndGesturesSettingsPage(
             inactiveTabLifetime = InactiveTabLifetime.SevenDays,
             residentTabLimit = 10,
-            tabOverviewMode = TabOverviewMode.Grid,
-            tabStackFolderMode = TabOverviewMode.Grid,
-            tabListStartsAtBottom = false,
             automaticTabSortingEnabled = false,
-            dismissResistancePercent = 40,
             profilesEnabled = true,
-            isAddressBarDockingEnabled = true,
             onInactiveTabLifetimeChanged = {},
             onResidentTabLimitChanged = {},
-            onTabOverviewModeChanged = {},
-            onTabStackFolderModeChanged = {},
-            onTabListStartsAtBottomChanged = {},
             onAutomaticTabSortingEnabledChanged = {},
-            onDismissResistancePercentChanged = {},
             onProfilesEnabledChanged = {},
-            onAddressBarDockingEnabledChanged = {},
-            onAddressBarActions = {},
             onBack = {},
         )
     }
