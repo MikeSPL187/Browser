@@ -73,93 +73,93 @@ internal fun FirefoxExtensionManagerV5(
     val open = state.snapshot.extensions.firstOrNull { it.id == openId }
     BackHandler { if (open != null) openId = null else onDismiss() }
     val colors = V5Theme.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag(FirefoxExtensionManagerTestTags.Overlay),
+    ) {
+        if (open == null) {
+            V5PageBar(
+                title = stringResource(R.string.gecko_extensions_title),
+                onBack = onDismiss,
+                actions = {
+                    IconButton(onClick = { installing = true }, enabled = state.canManage) {
+                        Icon(
+                            VolaIcons.Add,
+                            contentDescription = stringResource(R.string.gecko_extension_install),
+                            tint = colors.accent,
+                        )
+                    }
+                },
+            )
+        } else {
+            V5PageBar(title = FirefoxExtensionManagerV5Rules.name(open), onBack = { openId = null })
+        }
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
         Column(
             Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .testTag(FirefoxExtensionManagerTestTags.Overlay),
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
-            if (open == null) {
-                V5PageBar(
-                    title = stringResource(R.string.gecko_extensions_title),
-                    onBack = onDismiss,
-                    actions = {
-                        IconButton(onClick = { installing = true }, enabled = state.canManage) {
-                            Icon(
-                                VolaIcons.Add,
-                                contentDescription = stringResource(R.string.gecko_extension_install),
-                                tint = colors.accent,
-                            )
-                        }
-                    },
+            FirefoxExtensionManagerV5Rules.notices(state).forEach { notice ->
+                Text(
+                    stringResource(notice),
+                    style = V5Theme.type.footnote,
+                    color = colors.danger,
+                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
                 )
-            } else {
-                V5PageBar(title = FirefoxExtensionManagerV5Rules.name(open), onBack = { openId = null })
             }
-            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
-            ) {
-                FirefoxExtensionManagerV5Rules.notices(state).forEach { notice ->
-                    Text(
-                        stringResource(notice),
-                        style = V5Theme.type.footnote,
-                        color = colors.danger,
-                        modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
-                    )
-                }
-                if (open == null) {
-                    ExtensionList(state, onOpen = { openId = it.id })
-                } else {
-                    ExtensionPage(
-                        extension = open,
-                        canManage = state.canManage,
-                        onSetEnabled = { onSetEnabled(open, it) },
-                        onSetPrivate = { onSetPrivate(open, it) },
-                        onOpenOptionsPage = { onOpenOptionsPage(open) },
-                        onUpdate = { onUpdate(open) },
-                        onUninstall = { removingId = open.id },
-                    )
-                }
+            if (open == null) {
+                ExtensionList(state, onOpen = { openId = it.id })
+            } else {
+                ExtensionPage(
+                    extension = open,
+                    canManage = state.canManage,
+                    onSetEnabled = { onSetEnabled(open, it) },
+                    onSetPrivate = { onSetPrivate(open, it) },
+                    onOpenOptionsPage = { onOpenOptionsPage(open) },
+                    onUpdate = { onUpdate(open) },
+                    onUninstall = { removingId = open.id },
+                )
             }
         }
-        InstallSheet(
-            visible = installing,
-            onInstall = { url ->
-                installing = false
-                onInstall(url)
-            },
-            onDismiss = { installing = false },
-        )
-        PermissionSheet(state.permissionRequest, onPermissionDecision)
-        val removing = state.snapshot.extensions.firstOrNull { it.id == removingId }
-        V5PromptSheet(
-            visible = removing != null,
-            title = removing?.let { stringResource(R.string.gecko_extension_v5_uninstall_title, FirefoxExtensionManagerV5Rules.name(it)) }
-                .orEmpty(),
-            message = stringResource(R.string.gecko_extension_v5_uninstall_message),
-            actions = listOf(
-                V5PromptAction(
-                    label = stringResource(R.string.gecko_extension_uninstall),
-                    role = V5PromptRole.Destructive,
-                    testTag = FirefoxExtensionManagerTestTags.UninstallConfirm,
-                    onClick = {
-                        removingId = null
-                        if (removing != null) {
-                            onUninstall(removing)
-                            openId = null
-                        }
-                    },
-                ),
+    }
+    InstallSheet(
+        visible = installing,
+        onInstall = { url ->
+            installing = false
+            onInstall(url)
+        },
+        onDismiss = { installing = false },
+    )
+    PermissionSheet(state.permissionRequest, onPermissionDecision)
+    val removing = state.snapshot.extensions.firstOrNull { it.id == removingId }
+    V5PromptSheet(
+        visible = removing != null,
+        title = removing?.let { stringResource(R.string.gecko_extension_v5_uninstall_title, FirefoxExtensionManagerV5Rules.name(it)) }
+            .orEmpty(),
+        message = stringResource(R.string.gecko_extension_v5_uninstall_message),
+        actions = listOf(
+            V5PromptAction(
+                label = stringResource(R.string.gecko_extension_uninstall),
+                role = V5PromptRole.Destructive,
+                testTag = FirefoxExtensionManagerTestTags.UninstallConfirm,
+                onClick = {
+                    removingId = null
+                    if (removing != null) {
+                        onUninstall(removing)
+                        openId = null
+                    }
+                },
             ),
-            onDismiss = { removingId = null },
-        )
+        ),
+        onDismiss = { removingId = null },
+    )
 }
 
 @Composable

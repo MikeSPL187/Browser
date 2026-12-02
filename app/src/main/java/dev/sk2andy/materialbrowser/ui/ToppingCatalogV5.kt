@@ -54,22 +54,22 @@ internal fun ToppingCatalogV5(
     modifier: Modifier = Modifier,
 ) {
     val colors = V5Theme.colors
-        Column(
-            modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .testTag(ToppingCatalogTestTags.Screen),
-        ) {
-            V5PageBar(title = stringResource(R.string.topping_catalog_title), onBack = onDismiss)
-            when (state) {
-                ToppingCatalogUiState.Loading -> CatalogLoading()
-                is ToppingCatalogUiState.Error -> CatalogError(state.message, onRetry)
-                is ToppingCatalogUiState.Cached -> CatalogList(state.items, cached = true, onToggle, onUpdate)
-                is ToppingCatalogUiState.Content -> CatalogList(state.items, cached = false, onToggle, onUpdate)
-            }
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag(ToppingCatalogTestTags.Screen),
+    ) {
+        V5PageBar(title = stringResource(R.string.topping_catalog_title), onBack = onDismiss)
+        when (state) {
+            ToppingCatalogUiState.Loading -> CatalogLoading()
+            is ToppingCatalogUiState.Error -> CatalogError(state.message, onRetry)
+            is ToppingCatalogUiState.Cached -> CatalogList(state.items, cached = true, onToggle, onUpdate)
+            is ToppingCatalogUiState.Content -> CatalogList(state.items, cached = false, onToggle, onUpdate)
         }
+    }
 }
 
 @Composable

@@ -73,70 +73,70 @@ internal fun SettingsHomeV5(
     val groups = V5SettingsHomeRules.groups(entries.map { it.item })
     var siteTint by rememberV5Preference(V5SiteTintSetting)
     val colors = V5Theme.colors
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(bottom = V5Spacing.space8),
-            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
-        ) {
-            Column {
-                IconButton(onClick = onDismiss, modifier = Modifier.padding(start = V5Spacing.space1)) {
-                    Icon(VolaIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.accent)
-                }
-                Text(
-                    stringResource(R.string.settings_title),
-                    style = V5Type.cappedLargeTitle(),
-                    color = colors.label,
-                    modifier = Modifier
-                        .padding(horizontal = V5Spacing.marginPhone)
-                        .semantics { heading() },
-                )
-                SearchField(onSearch)
-                profileCard?.let { card ->
-                    Box(Modifier.padding(top = V5Spacing.space4)) { card() }
-                }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(bottom = V5Spacing.space8),
+        verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+    ) {
+        Column {
+            IconButton(onClick = onDismiss, modifier = Modifier.padding(start = V5Spacing.space1)) {
+                Icon(VolaIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.accent)
             }
-            if (!isDefaultBrowser) {
-                Row(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
-                    DefaultBrowserBanner(onMakeDefault = onOpenDefaultBrowserSettings)
-                }
+            Text(
+                stringResource(R.string.settings_title),
+                style = V5Type.cappedLargeTitle(),
+                color = colors.label,
+                modifier = Modifier
+                    .padding(horizontal = V5Spacing.marginPhone)
+                    .semantics { heading() },
+            )
+            SearchField(onSearch)
+            profileCard?.let { card ->
+                Box(Modifier.padding(top = V5Spacing.space4)) { card() }
             }
-            groups.forEach { group ->
-                V5ListGroup {
-                    group.forEach { item ->
-                        val entry = byItem.getValue(item)
-                        val aboutUnlocks = item.destination == SettingsDestination.AboutLegal &&
-                            !developerOptionsUnlocked && onUnlockDeveloperOptions != null
-                        val appearance = item.destination == SettingsDestination.Appearance
+        }
+        if (!isDefaultBrowser) {
+            Row(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
+                DefaultBrowserBanner(onMakeDefault = onOpenDefaultBrowserSettings)
+            }
+        }
+        groups.forEach { group ->
+            V5ListGroup {
+                group.forEach { item ->
+                    val entry = byItem.getValue(item)
+                    val aboutUnlocks = item.destination == SettingsDestination.AboutLegal &&
+                        !developerOptionsUnlocked && onUnlockDeveloperOptions != null
+                    val appearance = item.destination == SettingsDestination.Appearance
+                    V5ListRow(
+                        title = entry.title,
+                        // The theme is one word: it stands at the end, as on the canvas («As in system»).
+                        subtitle = entry.summary.takeUnless { appearance },
+                        value = entry.summary.takeIf { appearance },
+                        icon = V5RowIcon(settingsHomeIcon(item.icon), V5SettingsHomeRules.tile(item)),
+                        trailing = V5RowTrailing.Chevron,
+                        onClick = { onOpen(item) },
+                        onLongClick = onUnlockDeveloperOptions.takeIf { aboutUnlocks },
+                        onLongClickLabel = stringResource(R.string.developer_options_unlock_action)
+                            .takeIf { aboutUnlocks },
+                    )
+                    // «Tint the bar» belongs to how the browser looks: right under Appearance.
+                    if (appearance) {
                         V5ListRow(
-                            title = entry.title,
-                            // The theme is one word: it stands at the end, as on the canvas («As in system»).
-                            subtitle = entry.summary.takeUnless { appearance },
-                            value = entry.summary.takeIf { appearance },
-                            icon = V5RowIcon(settingsHomeIcon(item.icon), V5SettingsHomeRules.tile(item)),
-                            trailing = V5RowTrailing.Chevron,
-                            onClick = { onOpen(item) },
-                            onLongClick = onUnlockDeveloperOptions.takeIf { aboutUnlocks },
-                            onLongClickLabel = stringResource(R.string.developer_options_unlock_action)
-                                .takeIf { aboutUnlocks },
+                            title = stringResource(R.string.settings_v5_site_tint),
+                            icon = V5RowIcon(VolaIcons.Contrast, V5Tile.Pink),
+                            trailing = V5RowTrailing.Toggle(siteTint, { siteTint = it }),
+                            modifier = Modifier.testTag(SettingsHomeV5TestTags.SiteTint),
                         )
-                        // «Tint the bar» belongs to how the browser looks: right under Appearance.
-                        if (appearance) {
-                            V5ListRow(
-                                title = stringResource(R.string.settings_v5_site_tint),
-                                icon = V5RowIcon(VolaIcons.Contrast, V5Tile.Pink),
-                                trailing = V5RowTrailing.Toggle(siteTint, { siteTint = it }),
-                                modifier = Modifier.testTag(SettingsHomeV5TestTags.SiteTint),
-                            )
-                        }
                     }
                 }
             }
         }
+    }
 }
 
 /** «Search settings»: a field-shaped button into the current settings search. */

@@ -59,43 +59,43 @@ internal fun ReleaseNotesScreenV5(
 ) {
     BackHandler(onBack = onDone)
     val colors = V5Theme.colors
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .safeDrawingPadding()
-                .testTag(ReleaseNotesTestTags.Screen),
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .safeDrawingPadding()
+            .testTag(ReleaseNotesTestTags.Screen),
+    ) {
+        ReleaseNotesHeaderV5(versionName = versionName, title = document.title.text, onClose = onDone)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .testTag(ReleaseNotesTestTags.Content),
+            contentPadding = PaddingValues(horizontal = V5Spacing.space6, vertical = V5Spacing.space4),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
         ) {
-            ReleaseNotesHeaderV5(versionName = versionName, title = document.title.text, onClose = onDone)
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag(ReleaseNotesTestTags.Content),
-                contentPadding = PaddingValues(horizontal = V5Spacing.space6, vertical = V5Spacing.space4),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
-            ) {
-                items(document.blocks.drop(1)) { block -> ReleaseNotesBlockV5(block, onOpenLink) }
-            }
-            Box(
-                Modifier
-                    .padding(horizontal = V5Spacing.space6, vertical = V5Spacing.space4)
-                    .fillMaxWidth()
-                    .heightIn(min = V5Sizes.touchTarget)
-                    .clip(V5Theme.shapes.full)
-                    .background(colors.accentFill)
-                    .clickable(role = Role.Button, onClick = onDone)
-                    .testTag(ReleaseNotesTestTags.Done),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(R.string.release_notes_done),
-                    style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onAccentFill,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),
-                )
-            }
+            items(document.blocks.drop(1)) { block -> ReleaseNotesBlockV5(block, onOpenLink) }
         }
+        Box(
+            Modifier
+                .padding(horizontal = V5Spacing.space6, vertical = V5Spacing.space4)
+                .fillMaxWidth()
+                .heightIn(min = V5Sizes.touchTarget)
+                .clip(V5Theme.shapes.full)
+                .background(colors.accentFill)
+                .clickable(role = Role.Button, onClick = onDone)
+                .testTag(ReleaseNotesTestTags.Done),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                stringResource(R.string.release_notes_done),
+                style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentFill,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),
+            )
+        }
+    }
 }
 
 @Composable
