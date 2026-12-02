@@ -194,8 +194,10 @@ class WebDavSyncEngineTest {
         assertEquals(RemoteSyncFailure.ServerBusy, phone.sync())
         server.answer = { WebDavResponse(500) }
         assertEquals(RemoteSyncFailure.ServerError, phone.sync())
-        server.answer = { WebDavResponse(404) }
+        server.answer = { if (it.url.endsWith("vola.json")) null else WebDavResponse(404) }
         assertEquals(RemoteSyncFailure.FolderNotFound, phone.sync())
+        server.answer = { if (it.url.endsWith("vola.json")) WebDavResponse(404) else null }
+        assertEquals(RemoteSyncFailure.RemoteDataDeleted, phone.sync())
         server.answer = { null }
         assertNull(phone.sync())
         assertEquals(1, phone.bookmarks.size)
