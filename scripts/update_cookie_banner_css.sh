@@ -4,7 +4,7 @@ set -eu
 SOURCE_REVISION="ccad5d19389d41145cbae02226755c2e37e2343c"
 SOURCE_URL="https://raw.githubusercontent.com/easylist/easylist/$SOURCE_REVISION/easylist_cookie/easylist_cookie_general_hide.txt"
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUTPUT_FILE="$PROJECT_DIR/app/src/main/assets/easylist_cookie_banner.css"
+OUTPUT_FILE="$PROJECT_DIR/app/src/systemwebview/assets/easylist_cookie_banner.css"
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 

@@ -98,7 +98,7 @@ test("public suffix wildcard matching mirrors Candy host rules", () => {
 
 test("Reddit consent policy exposes only the observed dialog selector", () => {
   const candyDefaults = rules.parseCandyDefaults(fs.readFileSync(
-    new URL("../app/src/main/assets/candy_default_rules.txt", import.meta.url),
+    new URL("../app/src/blocking/assets/candy_default_rules.txt", import.meta.url),
     "utf8",
   ));
   const payload = rules.cosmeticPayload(
@@ -119,7 +119,7 @@ test("Reddit consent policy exposes only the observed dialog selector", () => {
 
 test("Candy cookie defaults parse before the Gecko privacy host becomes ready", () => {
   const readAsset = (name) => fs.readFileSync(
-    new URL(`../app/src/main/assets/${name}`, import.meta.url),
+    new URL(`../app/src/blocking/assets/${name}`, import.meta.url),
     "utf8",
   );
   assert.equal(rules.parseCandyDefaults(readAsset("candy_default_rules.txt")).length, 49);
