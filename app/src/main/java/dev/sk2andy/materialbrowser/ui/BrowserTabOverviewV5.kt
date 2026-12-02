@@ -365,7 +365,7 @@ private fun OverviewContent(
             val actionTabInActiveProfile = actionTab?.profileId == controller.activeProfileId
             V5TabCardActionsSheet(
                 visible = actionTab != null,
-                title = actionTab?.let(::displayTabTitle).orEmpty(),
+                title = if (actionTab != null) displayTabTitle(actionTab) else "",
                 subtitle = actionTab?.url?.takeUnless { it == BLANK_URL }?.let(AddressResolver::displayText),
                 isPinned = actionTab?.isPinned == true,
                 canMoveToGroup = actionTabInActiveProfile,
