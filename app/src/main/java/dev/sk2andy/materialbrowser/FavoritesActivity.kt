@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class FavoritesActivity : ComponentActivity() {
-    private val store by lazy { BrowserSessionStore(this) }
+    private val store by lazy { BrowserSessionStore.getInstance(this) }
     // The profile whose favorites this screen edits: the active one when it opened (v5 V11).
     private val profileId by lazy { store.loadActiveProfileId() }
     private val favoriteFaviconRepository by lazy { FavoriteFaviconRepository.get(applicationContext) }

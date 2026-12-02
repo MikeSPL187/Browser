@@ -48,14 +48,14 @@ class SiteCapsuleEditorActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         isFullImmersiveModeEnabled =
-            BrowserSessionStore(this).loadFullImmersiveModeEnabled()
+            BrowserSessionStore.getInstance(this).loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val request = SiteCapsuleEditorContract.requestFrom(intent)
         if (request == null) {
             finish()
             return
         }
-        val storedProfiles = BrowserSessionStore(this).loadProfiles().first
+        val storedProfiles = BrowserSessionStore.getInstance(this).loadProfiles().first
         protectedProfileIds = request.profiles.asSequence()
             .map { profile -> profile.id }
             .mapNotNull { profileId ->
@@ -75,8 +75,8 @@ class SiteCapsuleEditorActivity : ComponentActivity() {
             ?.let(CapsuleCustomIconEditorContract::decodeIcon)
         customIcon = restoredCustomIcon ?: request.customIcon
         if (customIcon == null) customIconRevision = 0
-        val appearanceSettings = BrowserSessionStore(this).loadAppearanceSettings()
-        val workspaceAccent = BrowserSessionStore(this).loadActiveWorkspaceAccent()
+        val appearanceSettings = BrowserSessionStore.getInstance(this).loadAppearanceSettings()
+        val workspaceAccent = BrowserSessionStore.getInstance(this).loadActiveWorkspaceAccent()
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
@@ -136,7 +136,7 @@ class SiteCapsuleEditorActivity : ComponentActivity() {
 
     private fun areProfilesAccessible(): Boolean {
         if (protectedProfileIds.isEmpty()) return true
-        val profiles = BrowserSessionStore(this).loadProfiles().first
+        val profiles = BrowserSessionStore.getInstance(this).loadProfiles().first
         return protectedProfileIds.all { profileId ->
             ProfileProtectionSession.isAccessible(
                 profiles.firstOrNull { profile -> profile.id == profileId },

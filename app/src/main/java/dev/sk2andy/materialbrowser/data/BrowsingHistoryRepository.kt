@@ -39,7 +39,7 @@ internal class BrowsingHistoryRepository private constructor(
     private val background: Executor = Executors.newSingleThreadExecutor { task -> Thread(task, "Vola-history") },
 ) {
     private val appContext = context.applicationContext
-    private val store = BrowserSessionStore(appContext)
+    private val store = BrowserSessionStore.getInstance(appContext)
     private val recallRepository = RecallRepository.get(appContext)
 
     /** Fast lock for in-memory cache and scheduling flags only; never held across disk or SQLite I/O. */

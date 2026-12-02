@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
     internal val downloadsLauncher = libraryLauncher {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val launchStore = BrowserSessionStore(this)
+        val launchStore = BrowserSessionStore.getInstance(this)
         val launchAppearance = launchStore.loadAppearanceSettings()
         applyAppearanceNightMode(launchAppearance.appearanceMode)
         super.onCreate(savedInstanceState)
@@ -318,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        val browserEngineKind = BrowserSessionStore(this).loadAndroidBrowserEngineKind()
+        val browserEngineKind = BrowserSessionStore.getInstance(this).loadAndroidBrowserEngineKind()
         if (
             !BuildConfig.SYSTEM_WEBVIEW_ONLY &&
             browserEngineKind == AndroidBrowserEngineKind.GeckoView

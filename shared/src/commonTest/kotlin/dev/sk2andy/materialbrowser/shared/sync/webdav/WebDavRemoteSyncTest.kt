@@ -354,6 +354,79 @@ class WebDavRemoteSyncTest {
         assertNull(phone.store.memory)
     }
 
+    @Test
+    fun applyRunsStrictlyOnBackgroundQueueWhileLocalRunsOnMain() {
+        val peer = Phone("Peer")
+        peer.library.bookmarks += LocalTransferBookmark("https://peer.example/", "Peer")
+        peer.connect()
+
+        var inBackground = false
+        var inMain = false
+        val threadCheckingRunner = object : WebDavSyncRunner {
+            val backgroundQueue = ArrayDeque<() -> Unit>()
+            val mainQueue = ArrayDeque<() -> Unit>()
+
+            override fun background(block: () -> Unit) {
+                backgroundQueue += {
+                    inBackground = true
+                    try {
+                        block()
+                    } finally {
+                        inBackground = false
+                    }
+                }
+            }
+
+            override fun main(block: () -> Unit) {
+                mainQueue += {
+                    inMain = true
+                    try {
+                        block()
+                    } finally {
+                        inMain = false
+                    }
+                }
+            }
+
+            fun drain() {
+                while (backgroundQueue.isNotEmpty() || mainQueue.isNotEmpty()) {
+                    mainQueue.removeFirstOrNull()?.invoke()
+                    backgroundQueue.removeFirstOrNull()?.invoke()
+                }
+            }
+        }
+
+        val observedApplyInBackground = ArrayList<Boolean>()
+        val observedApplyInMain = ArrayList<Boolean>()
+        val store = MemoryStore()
+        val sync = WebDavRemoteSync(WebDavSyncEngine(server, crypto), store, threadCheckingRunner, { "y".repeat(22) }, { now })
+        sync.attach(
+            object : WebDavSyncLibrary {
+                private val items = ArrayList<LocalTransferBookmark>()
+                override fun currentScope() = "profile-1"
+                override fun local(scope: String): WebDavLocalState {
+                    assertFalse("local() should not run on background worker", inBackground)
+                    return WebDavLocalState("Local", emptyList(), items.toList())
+                }
+                override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
+                    observedApplyInBackground += inBackground
+                    observedApplyInMain += inMain
+                    items += changes.add
+                    return items.toList()
+                }
+            },
+        )
+        threadCheckingRunner.drain()
+
+        var result: RemoteSyncConnectResult? = null
+        sync.connect(ADDRESS, LOGIN, PASSWORD, PHRASE) { result = it }
+        threadCheckingRunner.drain()
+
+        assertEquals(RemoteSyncConnectResult.Connected, result)
+        assertEquals(listOf(true), observedApplyInBackground)
+        assertEquals(listOf(false), observedApplyInMain)
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

@@ -130,7 +130,7 @@ internal object BrowsingHistoryLifecycle {
     fun install(application: Application) {
         if (installed) return
         installed = true
-        if (!BrowserSessionStore(application).loadRecallEnabled()) {
+        if (!BrowserSessionStore.getInstance(application).loadRecallEnabled()) {
             RecallRepository.get(application).clearAsync()
         }
         cleanupExecutor.execute {

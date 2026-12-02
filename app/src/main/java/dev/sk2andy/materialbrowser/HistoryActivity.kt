@@ -70,7 +70,7 @@ class HistoryActivity : ComponentActivity() {
         }
         BrowsingHistoryLifecycle.install(application)
         enableEdgeToEdge()
-        val store = BrowserSessionStore(this)
+        val store = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val (storedProfiles, storedActiveProfileId) = store.loadProfiles()
@@ -153,7 +153,7 @@ class HistoryActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val currentAccessibleProfileIds = BrowserSessionStore(this).let { store ->
+        val currentAccessibleProfileIds = BrowserSessionStore.getInstance(this).let { store ->
             val (storedProfiles) = store.loadProfiles()
             val configuredProfiles = if (store.loadProfilesEnabled()) {
                 storedProfiles
@@ -297,7 +297,7 @@ class HistoryActivity : ComponentActivity() {
     }
 
     private fun persistentTrailTabs() = buildList {
-        addAll(BrowserSessionStore(this@HistoryActivity).loadTabs().first)
+        addAll(BrowserSessionStore.getInstance(this@HistoryActivity).loadTabs().first)
         addAll(SnoozedTabStore(this@HistoryActivity).load().map { snoozed -> snoozed.tab })
     }.distinctBy { tab -> tab.id }
 

@@ -48,6 +48,16 @@ import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineEvent
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineSessionPort
 import java.io.InputStream
 
+/** Engine-neutral captured session state for same-device persistence or runtime view recreation. */
+internal sealed interface EngineSessionState {
+    data class Encoded(val payload: String) : EngineSessionState
+    data class PlatformBundle(
+        val bundle: Bundle,
+        val expectedUrl: String = "",
+        val transient: Boolean = false,
+    ) : EngineSessionState
+}
+
 /** Find in page, the part of [BrowserEngineViewPort] that FindInPageController needs. */
 internal interface BrowserEngineFindPort {
     fun findInPage(
@@ -101,6 +111,11 @@ internal interface BrowserEngineViewPort : BrowserEngineFindPort {
     fun scrollToVerticalOffset(offsetPx: Int) = Unit
 
     fun scrollByVerticalOffset(deltaPx: Int) = Unit
+
+    /** Engine-neutral session state capture and restoration across Gecko and System WebView. */
+    fun captureSessionState(transient: Boolean = false): EngineSessionState? = null
+
+    fun restoreEngineSessionState(state: EngineSessionState): Boolean = false
 
     /** Opaque Gecko state for same-device resume; never a cross-engine archive payload. */
     fun sessionStateSnapshot(): String? = null

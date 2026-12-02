@@ -81,7 +81,7 @@ class ProfileWallpaperEditorActivity : ComponentActivity() {
         }
         profileId = request.profileId
         wallpaperTarget = request.target
-        val profile = BrowserSessionStore(this).loadProfiles().first
+        val profile = BrowserSessionStore.getInstance(this).loadProfiles().first
             .firstOrNull { candidate -> candidate.id == profileId }
         if (!ProfileProtectionSession.isAccessible(profile)) {
             finish()
@@ -93,7 +93,7 @@ class ProfileWallpaperEditorActivity : ComponentActivity() {
         wallpaperStore = ProfileWallpaperStore(applicationContext)
         updateTargetAspectRatio()
         enableEdgeToEdge()
-        val sessionStore = BrowserSessionStore(this)
+        val sessionStore = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = sessionStore.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = sessionStore.loadAppearanceSettings()
@@ -223,7 +223,7 @@ class ProfileWallpaperEditorActivity : ComponentActivity() {
 
     private fun isProfileAccessible(): Boolean {
         if (!::profileId.isInitialized) return false
-        val profile = BrowserSessionStore(this).loadProfiles().first
+        val profile = BrowserSessionStore.getInstance(this).loadProfiles().first
             .firstOrNull { candidate -> candidate.id == profileId }
         return ProfileProtectionSession.isAccessible(profile)
     }

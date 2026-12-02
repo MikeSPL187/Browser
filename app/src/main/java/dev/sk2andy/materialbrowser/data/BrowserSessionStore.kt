@@ -42,80 +42,340 @@ import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
 import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayout
 import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayoutRules
 import dev.sk2andy.materialbrowser.sync.SyncTabRules
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class BrowserSessionStore internal constructor(
     private val preferences: SharedPreferences,
     /** The history's own file; null keeps it in [preferences], as tests with fake preferences do. */
     private val historyFile: HistoryFile? = null,
     private val defaultResidentTabLimit: Int = BrowserSessionResidencyRules.DEFAULT_LIMIT,
+    private val ioDispatcher: CoroutineDispatcher = DEFAULT_IO_DISPATCHER,
+    private val debounceDelayMillis: Long = DEFAULT_PERSIST_DEBOUNCE_MILLIS,
 ) : AddressBarPreferenceStore {
-    constructor(
+    internal constructor(
         context: Context,
         defaultResidentTabLimit: Int = BrowserSessionResidencyRules.DEFAULT_LIMIT,
     ) : this(
-        context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
-        HistoryFile.forContext(context),
+        context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
+        HistoryFile.forContext(context.applicationContext),
         defaultResidentTabLimit,
     )
 
-    fun loadTabs(nowMillis: Long = System.currentTimeMillis()): Pair<List<BrowserTab>, String?> {
-        val raw = preferences.getString(KEY_TABS, null) ?: return emptyList<BrowserTab>() to null
-        val persistentTabs = decodeTabs(raw, nowMillis)
-        return persistentTabs to preferences.getString(KEY_SELECTED_TAB, null)
-            ?.takeIf { selectedId -> persistentTabs.any { it.id == selectedId } }
+    private val persistScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private var pendingSessionSnapshot: PendingSessionSnapshot? = null
+    private var inFlightSessionSnapshot: PendingSessionSnapshot? = null
+    private var pendingPersistJob: Job? = null
+    private var pendingGeneration: Long = 0L
+    private var cachedUnreadableProfileEntries: List<Any>? = null
+    private var lastWrittenProfilesRaw: String? = null
+
+    private val preferenceChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_PROFILES || key == null) {
+                synchronized(STORE_LOCK) {
+                    if (key == null) {
+                        cachedUnreadableProfileEntries = null
+                        lastWrittenProfilesRaw = null
+                    } else {
+                        val currentRaw = preferences.getString(KEY_PROFILES, null)
+                        if (currentRaw != lastWrittenProfilesRaw) {
+                            cachedUnreadableProfileEntries = null
+                            lastWrittenProfilesRaw = null
+                        }
+                    }
+                }
+            }
+        }
+
+    init {
+        preferences.registerOnSharedPreferenceChangeListener(preferenceChangeListener)
     }
+
+    fun loadTabs(nowMillis: Long = System.currentTimeMillis()): Pair<List<BrowserTab>, String?> =
+        synchronized(STORE_LOCK) {
+            val snapshot = pendingSessionSnapshot?.takeIf { it.hasTabsUpdate }
+                ?: inFlightSessionSnapshot?.takeIf { it.hasTabsUpdate }
+            if (snapshot != null) {
+                val persistentTabs = TabPinningRules.orderedTabs(
+                    TabPersistenceRules.persistentTabs(snapshot.tabs).map { tab ->
+                        val safeTime = if (tab.lastAccessedAt > 0L) {
+                            tab
+                        } else {
+                            tab.copy(lastAccessedAt = nowMillis)
+                        }
+                        val safeCandyId = tab.syncCandyId?.takeIf(SyncTabRules::isValidCandyId)
+                        if (safeTime === tab && safeCandyId == tab.syncCandyId) {
+                            tab
+                        } else {
+                            safeTime.copy(syncCandyId = safeCandyId)
+                        }
+                    },
+                )
+                val selection = TabPersistenceRules.persistentSelection(
+                    persistentTabs,
+                    snapshot.selectedTabId,
+                )
+                return@synchronized persistentTabs to selection
+            }
+            val raw = preferences.getString(KEY_TABS, null)
+                ?: return@synchronized emptyList<BrowserTab>() to null
+            val persistentTabs = decodeTabs(raw, nowMillis)
+            persistentTabs to preferences.getString(KEY_SELECTED_TAB, null)
+                ?.takeIf { selectedId -> persistentTabs.any { it.id == selectedId } }
+        }
 
     fun saveTabs(tabs: List<BrowserTab>, selectedTabId: String) {
-        tabsEditor(tabs, selectedTabId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                clearPendingTabsLocked()
+                tabsEditor(tabs, selectedTabId).apply()
+            }
+        }
     }
 
-    fun saveTabsImmediately(tabs: List<BrowserTab>, selectedTabId: String): Boolean {
-        val encodedTabs = encodeTabs(tabs)
-        val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
-        if (
-            encodedTabs == preferences.getString(KEY_TABS, null) &&
-            persistentSelection == preferences.getString(KEY_SELECTED_TAB, null)
-        ) return true
-        return tabsEditor(encodedTabs, persistentSelection).commit()
+    fun saveTabsImmediately(tabs: List<BrowserTab>, selectedTabId: String): Boolean =
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                clearPendingTabsLocked()
+                val encodedTabs = encodeTabs(tabs)
+                val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
+                if (
+                    encodedTabs == preferences.getString(KEY_TABS, null) &&
+                    persistentSelection == preferences.getString(KEY_SELECTED_TAB, null)
+                ) return@synchronized true
+                tabsEditor(encodedTabs, persistentSelection).commit()
+            }
+        }
+
+    fun scheduleSessionPersist(
+        tabs: List<BrowserTab>,
+        selectedTabId: String,
+        tabStacks: List<TabStack>,
+        profiles: List<BrowserProfile>,
+        activeProfileId: String,
+    ) {
+        val tabsCopy = tabs.toList()
+        val stacksCopy = tabStacks.toList()
+        val profilesCopy = profiles.toList()
+        synchronized(STORE_LOCK) {
+            val nextGeneration = ++pendingGeneration
+            val staged = pendingSessionSnapshot ?: PendingSessionSnapshot()
+            staged.tabs = tabsCopy
+            staged.selectedTabId = selectedTabId
+            staged.hasTabsUpdate = true
+            staged.tabStacks = stacksCopy
+            staged.tabStacksReferenceTabs = tabsCopy
+            staged.hasTabStacksUpdate = true
+            staged.profiles = profilesCopy
+            staged.activeProfileId = activeProfileId
+            staged.hasProfilesUpdate = true
+            staged.generation = nextGeneration
+            pendingSessionSnapshot = staged
+            pendingPersistJob?.cancel()
+            pendingPersistJob = persistScope.launch {
+                if (debounceDelayMillis > 0L) {
+                    delay(debounceDelayMillis)
+                }
+                commitPendingSessionSnapshot(expectedGeneration = nextGeneration)
+            }
+        }
     }
 
-    fun flush(): Boolean = preferences.edit().commit()
+    fun flushSessionPersist(): Boolean {
+        synchronized(STORE_LOCK) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = null
+        }
+        return commitPendingSessionSnapshot(expectedGeneration = null)
+    }
+
+    fun flush(): Boolean {
+        val sessionFlushed = flushSessionPersist()
+        val prefsFlushed = synchronized(COMMIT_LOCK) {
+            preferences.edit().commit()
+        }
+        return sessionFlushed && prefsFlushed
+    }
+
+    fun clearAll(): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            pendingPersistJob?.cancel()
+            pendingPersistJob = null
+            pendingSessionSnapshot = null
+            inFlightSessionSnapshot = null
+            cachedUnreadableProfileEntries = null
+            lastWrittenProfilesRaw = null
+            preferences.edit().clear().commit()
+        }
+    }
 
     fun saveTabsAndSnoozedImmediately(
         tabs: List<BrowserTab>,
         selectedTabId: String,
         snoozedTabs: List<SnoozedTab>,
-    ): Boolean = synchronized(STORE_LOCK) {
-        val encodedTabs = encodeTabs(tabs)
-        val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
-        val encodedSnoozed = SnoozedTabStore.encodeTabs(snoozedTabs)
-        val originalTabs = preferences.getString(KEY_TABS, null)
-        val originalSelection = preferences.getString(KEY_SELECTED_TAB, null)
-        val originalSnoozedTabs = preferences.getString(SnoozedTabStore.KEY_TABS, null)
-        if (
-            encodedTabs == originalTabs &&
-            persistentSelection == originalSelection &&
-            encodedSnoozed == originalSnoozedTabs
-        ) return@synchronized true
-        val committed = tabsEditor(encodedTabs, persistentSelection)
-            .putString(SnoozedTabStore.KEY_TABS, encodedSnoozed)
-            .commit()
-        if (committed) return@synchronized true
+    ): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            clearPendingTabsLocked()
+            val encodedTabs = encodeTabs(tabs)
+            val persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId)
+            val encodedSnoozed = SnoozedTabStore.encodeTabs(snoozedTabs)
+            val originalTabs = preferences.getString(KEY_TABS, null)
+            val originalSelection = preferences.getString(KEY_SELECTED_TAB, null)
+            val originalSnoozedTabs = preferences.getString(SnoozedTabStore.KEY_TABS, null)
+            if (
+                encodedTabs == originalTabs &&
+                persistentSelection == originalSelection &&
+                encodedSnoozed == originalSnoozedTabs
+            ) return@synchronized true
+            val committed = tabsEditor(encodedTabs, persistentSelection)
+                .putString(SnoozedTabStore.KEY_TABS, encodedSnoozed)
+                .commit()
+            if (committed) return@synchronized true
 
-        preferences.edit()
-            .restoreString(KEY_TABS, originalTabs)
-            .restoreString(KEY_SELECTED_TAB, originalSelection)
-            .restoreString(SnoozedTabStore.KEY_TABS, originalSnoozedTabs)
-            .commit()
-        false
+            preferences.edit()
+                .restoreString(KEY_TABS, originalTabs)
+                .restoreString(KEY_SELECTED_TAB, originalSelection)
+                .restoreString(SnoozedTabStore.KEY_TABS, originalSnoozedTabs)
+                .commit()
+            false
+        }
     }
 
     private fun SharedPreferences.Editor.restoreString(
         key: String,
         value: String?,
     ): SharedPreferences.Editor = if (value == null) remove(key) else putString(key, value)
+
+    private fun clearPendingTabsLocked() {
+        pendingSessionSnapshot?.let { pending ->
+            pending.hasTabsUpdate = false
+            pending.tabs = emptyList()
+            pending.selectedTabId = ""
+            if (!pending.hasAnyUpdate) pendingSessionSnapshot = null
+        }
+    }
+
+    private fun clearPendingTabStacksLocked() {
+        pendingSessionSnapshot?.let { pending ->
+            pending.hasTabStacksUpdate = false
+            pending.tabStacks = emptyList()
+            pending.tabStacksReferenceTabs = emptyList()
+            if (!pending.hasAnyUpdate) pendingSessionSnapshot = null
+        }
+    }
+
+    private fun clearPendingProfilesLocked() {
+        pendingSessionSnapshot?.let { pending ->
+            pending.hasProfilesUpdate = false
+            pending.profiles = emptyList()
+            pending.activeProfileId = ""
+            if (!pending.hasAnyUpdate) pendingSessionSnapshot = null
+        }
+    }
+
+    private fun ensureUnreadableProfileEntriesLocked(): List<Any> {
+        cachedUnreadableProfileEntries?.let { return it }
+        val raw = preferences.getString(KEY_PROFILES, null)
+        val decoded = WorkspaceProfilesCodec.decode(raw)
+        cachedUnreadableProfileEntries = decoded.unreadableEntries
+        lastWrittenProfilesRaw = raw
+        return decoded.unreadableEntries
+    }
+
+    private fun commitPendingSessionSnapshot(expectedGeneration: Long? = null): Boolean =
+        synchronized(COMMIT_LOCK) {
+            val batch = synchronized(STORE_LOCK) {
+                val pending = pendingSessionSnapshot ?: return@synchronized null
+                if (expectedGeneration != null && pending.generation != expectedGeneration) {
+                    return@synchronized null
+                }
+                if (!pending.hasAnyUpdate) {
+                    pendingSessionSnapshot = null
+                    return@synchronized null
+                }
+                val snapshot = pending.copySnapshot()
+                pendingSessionSnapshot = null
+                inFlightSessionSnapshot = snapshot
+                val unreadableEntries = if (snapshot.hasProfilesUpdate) {
+                    ensureUnreadableProfileEntriesLocked()
+                } else {
+                    emptyList()
+                }
+                snapshot to unreadableEntries
+            } ?: return@synchronized true
+
+            val (snapshot, unreadableEntries) = batch
+            val encodedTabs = if (snapshot.hasTabsUpdate) encodeTabs(snapshot.tabs) else null
+            val persistentSelection = if (snapshot.hasTabsUpdate) {
+                TabPersistenceRules.persistentSelection(snapshot.tabs, snapshot.selectedTabId)
+            } else {
+                null
+            }
+            val encodedStacks = if (snapshot.hasTabStacksUpdate) {
+                encodeTabStacks(snapshot.tabStacks, snapshot.tabStacksReferenceTabs)
+            } else {
+                null
+            }
+            val safeProfiles = if (snapshot.hasProfilesUpdate) {
+                snapshot.profiles.ifEmpty { listOf(DEFAULT_BROWSER_PROFILE) }
+            } else {
+                emptyList()
+            }
+            val encodedProfiles = if (snapshot.hasProfilesUpdate) {
+                WorkspaceProfilesCodec.encode(safeProfiles, unreadableEntries)
+            } else {
+                null
+            }
+            val resolvedActiveProfileId = if (snapshot.hasProfilesUpdate) {
+                snapshot.activeProfileId.takeIf { id -> safeProfiles.any { it.id == id } }
+                    ?: safeProfiles.first().id
+            } else {
+                null
+            }
+
+            if (encodedProfiles != null) {
+                synchronized(STORE_LOCK) {
+                    lastWrittenProfilesRaw = encodedProfiles
+                }
+            }
+            val editor = preferences.edit()
+            if (snapshot.hasTabsUpdate && encodedTabs != null) {
+                editor.putString(KEY_TABS, encodedTabs)
+                if (persistentSelection == null) editor.remove(KEY_SELECTED_TAB)
+                else editor.putString(KEY_SELECTED_TAB, persistentSelection)
+            }
+            if (snapshot.hasTabStacksUpdate && encodedStacks != null) {
+                editor.putString(KEY_TAB_STACKS, encodedStacks)
+            }
+            if (
+                snapshot.hasProfilesUpdate &&
+                encodedProfiles != null &&
+                resolvedActiveProfileId != null
+            ) {
+                editor.putString(KEY_PROFILES, encodedProfiles)
+                editor.putString(KEY_ACTIVE_PROFILE, resolvedActiveProfileId)
+            }
+            val committed = runCatching { editor.commit() }.getOrDefault(false)
+            synchronized(STORE_LOCK) {
+                if (!committed && encodedProfiles != null) {
+                    lastWrittenProfilesRaw = null
+                }
+                if (inFlightSessionSnapshot === snapshot) {
+                    inFlightSessionSnapshot = null
+                }
+            }
+            committed
+        }
 
     private fun encodeTabs(tabs: List<BrowserTab>): String {
         val persistentTabs = TabPersistenceRules.persistentTabs(tabs)
@@ -137,29 +397,7 @@ class BrowserSessionStore internal constructor(
         return array.toString()
     }
 
-    private fun tabsEditor(tabs: List<BrowserTab>, selectedTabId: String) =
-        tabsEditor(
-            encodedTabs = encodeTabs(tabs),
-            persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId),
-        )
-
-    private fun tabsEditor(encodedTabs: String, persistentSelection: String?) =
-        preferences.edit().also { editor ->
-            editor.putString(KEY_TABS, encodedTabs)
-            if (persistentSelection == null) editor.remove(KEY_SELECTED_TAB)
-            else editor.putString(KEY_SELECTED_TAB, persistentSelection)
-        }
-
-    fun saveSelectedTab(selectedTabId: String) {
-        preferences.edit().putString(KEY_SELECTED_TAB, selectedTabId).apply()
-    }
-
-    fun loadTabStacks(tabs: Collection<BrowserTab>): List<TabStack> {
-        val raw = preferences.getString(KEY_TAB_STACKS, null) ?: return emptyList()
-        return decodeTabStacks(raw, tabs)
-    }
-
-    fun saveTabStacks(stacks: List<TabStack>, tabs: Collection<BrowserTab>) {
+    private fun encodeTabStacks(stacks: List<TabStack>, tabs: Collection<BrowserTab>): String {
         val array = JSONArray()
         TabStackRules.persistent(stacks, tabs).forEach { stack ->
             array.put(
@@ -174,20 +412,80 @@ class BrowserSessionStore internal constructor(
                     .put("isCollapsed", stack.isCollapsed),
             )
         }
-        preferences.edit().putString(KEY_TAB_STACKS, array.toString()).apply()
+        return array.toString()
+    }
+
+    private fun tabsEditor(tabs: List<BrowserTab>, selectedTabId: String) =
+        tabsEditor(
+            encodedTabs = encodeTabs(tabs),
+            persistentSelection = TabPersistenceRules.persistentSelection(tabs, selectedTabId),
+        )
+
+    private fun tabsEditor(encodedTabs: String, persistentSelection: String?) =
+        preferences.edit().also { editor ->
+            editor.putString(KEY_TABS, encodedTabs)
+            if (persistentSelection == null) editor.remove(KEY_SELECTED_TAB)
+            else editor.putString(KEY_SELECTED_TAB, persistentSelection)
+        }
+
+    fun saveSelectedTab(selectedTabId: String) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                pendingSessionSnapshot?.takeIf { it.hasTabsUpdate }?.let { pending ->
+                    pending.selectedTabId = selectedTabId
+                }
+                preferences.edit().putString(KEY_SELECTED_TAB, selectedTabId).apply()
+            }
+        }
+    }
+
+    fun loadTabStacks(tabs: Collection<BrowserTab>): List<TabStack> = synchronized(STORE_LOCK) {
+        val snapshot = pendingSessionSnapshot?.takeIf { it.hasTabStacksUpdate }
+            ?: inFlightSessionSnapshot?.takeIf { it.hasTabStacksUpdate }
+        if (snapshot != null) {
+            val persisted = TabStackRules.persistent(
+                snapshot.tabStacks,
+                snapshot.tabStacksReferenceTabs,
+            )
+            return@synchronized TabStackRules.persistent(persisted, tabs)
+        }
+        val raw = preferences.getString(KEY_TAB_STACKS, null) ?: return@synchronized emptyList()
+        decodeTabStacks(raw, tabs)
+    }
+
+    fun saveTabStacks(stacks: List<TabStack>, tabs: Collection<BrowserTab>) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                clearPendingTabStacksLocked()
+                preferences.edit().putString(KEY_TAB_STACKS, encodeTabStacks(stacks, tabs)).apply()
+            }
+        }
     }
 
     fun loadProfiles(): Pair<List<BrowserProfile>, String> =
         loadStoredProfiles().let { stored -> stored.profiles to stored.activeProfileId }
 
     /** The stored workspaces; a damaged entry is skipped and reported, never fatal to the rest. */
-    fun loadStoredProfiles(): StoredProfiles {
-        val decoded = WorkspaceProfilesCodec.decode(preferences.getString(KEY_PROFILES, null))
+    fun loadStoredProfiles(): StoredProfiles = synchronized(STORE_LOCK) {
+        val snapshot = pendingSessionSnapshot?.takeIf { it.hasProfilesUpdate }
+            ?: inFlightSessionSnapshot?.takeIf { it.hasProfilesUpdate }
+        if (snapshot != null) {
+            val profiles = snapshot.profiles.ifEmpty { listOf(DEFAULT_BROWSER_PROFILE) }
+            val activeProfileId = snapshot.activeProfileId
+                .takeIf { id -> profiles.any { it.id == id } }
+                ?: profiles.first().id
+            val hasUnreadable = ensureUnreadableProfileEntriesLocked().isNotEmpty()
+            return@synchronized StoredProfiles(profiles, activeProfileId, hasUnreadable)
+        }
+        val raw = preferences.getString(KEY_PROFILES, null)
+        val decoded = WorkspaceProfilesCodec.decode(raw)
+        cachedUnreadableProfileEntries = decoded.unreadableEntries
+        lastWrittenProfilesRaw = raw
         val profiles = decoded.profiles.ifEmpty { listOf(DEFAULT_BROWSER_PROFILE) }
         val activeProfileId = preferences.getString(KEY_ACTIVE_PROFILE, null)
             ?.takeIf { candidate -> profiles.any { it.id == candidate } }
             ?: profiles.first().id
-        return StoredProfiles(profiles, activeProfileId, decoded.hasUnreadableEntries)
+        StoredProfiles(profiles, activeProfileId, decoded.hasUnreadableEntries)
     }
 
     /** Accent of the active workspace: screens outside the browser take their colors from it. */
@@ -198,25 +496,36 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String) {
-        val safeProfiles = profiles.ifEmpty { listOf(DEFAULT_BROWSER_PROFILE) }
-        // Entries this version could not read stay as they were instead of being dropped.
-        val unreadableEntries = WorkspaceProfilesCodec
-            .decode(preferences.getString(KEY_PROFILES, null))
-            .unreadableEntries
-        preferences.edit()
-            .putString(KEY_PROFILES, WorkspaceProfilesCodec.encode(safeProfiles, unreadableEntries))
-            .putString(
-                KEY_ACTIVE_PROFILE,
-                activeProfileId.takeIf { id -> safeProfiles.any { it.id == id } }
-                    ?: safeProfiles.first().id,
-            )
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                clearPendingProfilesLocked()
+                val safeProfiles = profiles.ifEmpty { listOf(DEFAULT_BROWSER_PROFILE) }
+                // Entries this version could not read stay as they were instead of being dropped.
+                val unreadableEntries = ensureUnreadableProfileEntriesLocked()
+                val encoded = WorkspaceProfilesCodec.encode(safeProfiles, unreadableEntries)
+                lastWrittenProfilesRaw = encoded
+                preferences.edit()
+                    .putString(KEY_PROFILES, encoded)
+                    .putString(
+                        KEY_ACTIVE_PROFILE,
+                        activeProfileId.takeIf { id -> safeProfiles.any { it.id == id } }
+                            ?: safeProfiles.first().id,
+                    )
+                    .apply()
+            }
+        }
     }
 
-    fun loadProfilesEnabled(): Boolean = preferences.getBoolean(KEY_PROFILES_ENABLED, true)
+    fun loadProfilesEnabled(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(KEY_PROFILES_ENABLED, true)
+    }
 
     fun saveProfilesEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_PROFILES_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_PROFILES_ENABLED, enabled).apply()
+            }
+        }
     }
 
     fun loadHistory(): List<HistoryEntry> = synchronized(STORE_LOCK) {
@@ -226,45 +535,53 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveHistory(history: List<HistoryEntry>) {
-        synchronized(STORE_LOCK) {
-            commitHistory(history)
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                commitHistory(history)
+            }
         }
     }
 
     /** Changes whenever the saved history may have; null when it lives in the preferences. */
     internal fun historyStamp(): String? = historyFile?.stamp()
 
-    internal fun commitHistory(history: List<HistoryEntry>): Boolean = synchronized(STORE_LOCK) {
-        val text = encodeHistory(history)
-        historyFile?.write(text, clearing = history.isEmpty())
-            ?: preferences.edit().putString(KEY_HISTORY, text).commit()
+    internal fun commitHistory(history: List<HistoryEntry>): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            val text = encodeHistory(history)
+            historyFile?.write(text, clearing = history.isEmpty())
+                ?: preferences.edit().putString(KEY_HISTORY, text).commit()
+        }
     }
 
     internal fun saveHistoryAndSessionState(
         history: List<HistoryEntry>,
         sessionActive: Boolean,
-    ): Boolean = synchronized(STORE_LOCK) {
-        commitHistory(history) &&
-            preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+    ): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            commitHistory(history) &&
+                preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+        }
     }
 
     internal fun saveHistoryAndTrailRedaction(
         history: List<HistoryEntry>,
         redaction: PendingCandyTrailRedaction,
         sessionActive: Boolean? = null,
-    ): Boolean = synchronized(STORE_LOCK) {
-        val pending = loadPendingCandyTrailRedactions()
-            .filterNot { existing -> existing.id == redaction.id } + redaction
-        // The trail's redaction is journaled first: if the history then fails to save, the trail
-        // is still cleaned of the same visits, the safe side of the two.
-        preferences.edit()
-            .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(pending))
-            .apply {
-                if (sessionActive != null) {
-                    putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
+    ): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            val pending = loadPendingCandyTrailRedactions()
+                .filterNot { existing -> existing.id == redaction.id } + redaction
+            // The trail's redaction is journaled first: if the history then fails to save, the trail
+            // is still cleaned of the same visits, the safe side of the two.
+            preferences.edit()
+                .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(pending))
+                .apply {
+                    if (sessionActive != null) {
+                        putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
+                    }
                 }
-            }
-            .commit() && commitHistory(history)
+                .commit() && commitHistory(history)
+        }
     }
 
     internal fun loadPendingCandyTrailRedactions(): List<PendingCandyTrailRedaction> =
@@ -289,55 +606,78 @@ class BrowserSessionStore internal constructor(
         }
 
     internal fun removePendingCandyTrailRedaction(id: String): Boolean =
-        synchronized(STORE_LOCK) {
-            val retained = loadPendingCandyTrailRedactions().filterNot { redaction ->
-                redaction.id == id
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val retained = loadPendingCandyTrailRedactions().filterNot { redaction ->
+                    redaction.id == id
+                }
+                preferences.edit()
+                    .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(retained))
+                    .commit()
             }
-            preferences.edit()
-                .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(retained))
-                .commit()
         }
 
-    internal fun loadHistoryRecordingMode(): HistoryRecordingMode =
+    internal fun loadHistoryRecordingMode(): HistoryRecordingMode = synchronized(STORE_LOCK) {
         HistoryRecordingMode.fromStoredValue(
             preferences.getString(KEY_HISTORY_RECORDING_MODE, null),
         )
+    }
 
     internal fun saveHistoryRecordingMode(
         mode: HistoryRecordingMode,
         sessionActive: Boolean = mode == HistoryRecordingMode.ClearOnExit,
-    ): Boolean = preferences.edit()
-        .putString(KEY_HISTORY_RECORDING_MODE, mode.storedId)
-        .putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
-        .commit()
+    ): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            preferences.edit()
+                .putString(KEY_HISTORY_RECORDING_MODE, mode.storedId)
+                .putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
+                .commit()
+        }
+    }
 
-    internal fun loadHistorySessionActive(): Boolean =
+    internal fun loadHistorySessionActive(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_HISTORY_SESSION_ACTIVE, false)
+    }
 
-    internal fun saveHistorySessionActive(active: Boolean): Boolean =
-        preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, active).commit()
+    internal fun saveHistorySessionActive(active: Boolean): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, active).commit()
+        }
+    }
 
     /** The profile whose favorites the screens outside the browser show: the active one. */
     fun loadActiveProfileId(): String = loadStoredProfiles().activeProfileId
 
+    private fun ensureFavoritesLegacyOwnerReady() {
+        val hasOwner = synchronized(STORE_LOCK) {
+            preferences.contains(KEY_FAVORITES_LEGACY_OWNER)
+        }
+        if (hasOwner) return
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                favoritesKeyLocked(DEFAULT_PROFILE_ID)
+            }
+        }
+    }
+
     // Each profile keeps its own favorites (v5 V11); `FavoriteProfileKeys` says where.
-    private fun favoritesKey(profileId: String): String = synchronized(STORE_LOCK) {
+    private fun favoritesKeyLocked(profileId: String): String {
         val owner = preferences.getString(KEY_FAVORITES_LEGACY_OWNER, null)
             ?: FavoriteProfileKeys.legacyOwner(loadStoredProfiles().profiles.map(BrowserProfile::id)).also { owner ->
                 preferences.edit().putString(KEY_FAVORITES_LEGACY_OWNER, owner).apply()
             }
-        FavoriteProfileKeys.key(profileId, owner)
+        return FavoriteProfileKeys.key(profileId, owner)
     }
 
     fun loadFavorites(profileId: String = loadActiveProfileId()): List<FavoriteEntry> =
-        synchronized(STORE_LOCK) {
-            loadFavoriteLibrary(profileId).favorites
-        }
+        loadFavoriteLibrary(profileId).favorites
 
-    fun loadFavoriteLibrary(profileId: String = loadActiveProfileId()): FavoriteLibrary =
-        synchronized(STORE_LOCK) {
-            readFavoriteLibrary(preferences.getString(favoritesKey(profileId), null))
+    fun loadFavoriteLibrary(profileId: String = loadActiveProfileId()): FavoriteLibrary {
+        ensureFavoritesLegacyOwnerReady()
+        return synchronized(STORE_LOCK) {
+            readFavoriteLibrary(preferences.getString(favoritesKeyLocked(profileId), null))
         }
+    }
 
     private fun readFavoriteLibrary(raw: String?): FavoriteLibrary {
         raw ?: return FavoriteLibrary()
@@ -359,24 +699,26 @@ class BrowserSessionStore internal constructor(
     }
 
     fun deleteFavorites(profileId: String) {
-        synchronized(STORE_LOCK) {
-            preferences.edit().remove(favoritesKey(profileId)).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().remove(favoritesKeyLocked(profileId)).apply()
+            }
         }
     }
 
     fun saveFavorites(favorites: List<FavoriteEntry>, profileId: String = loadActiveProfileId()) {
-        synchronized(STORE_LOCK) {
-            saveFavoriteLibrary(FavoriteLibrary(favorites), profileId)
-        }
+        saveFavoriteLibrary(FavoriteLibrary(favorites), profileId)
     }
 
     fun saveFavoriteLibrary(library: FavoriteLibrary, profileId: String = loadActiveProfileId()) {
-        synchronized(STORE_LOCK) {
-            saveArray(
-                key = favoritesKey(profileId),
-                values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
-                write = ::writeFavoriteLibraryEntry,
-            )
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                saveArray(
+                    key = favoritesKeyLocked(profileId),
+                    values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
+                    write = ::writeFavoriteLibraryEntry,
+                )
+            }
         }
     }
 
@@ -395,56 +737,70 @@ class BrowserSessionStore internal constructor(
         expectedCurrent: FavoriteLibrary? = null,
         profileId: String = loadActiveProfileId(),
     ): Boolean =
-        synchronized(STORE_LOCK) favoriteWrite@{
-            if (expectedCurrent != null && loadFavoriteLibrary(profileId) != expectedCurrent) {
-                return@favoriteWrite false
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) favoriteWrite@{
+                val key = favoritesKeyLocked(profileId)
+                if (
+                    expectedCurrent != null &&
+                    readFavoriteLibrary(preferences.getString(key, null)) != expectedCurrent
+                ) {
+                    return@favoriteWrite false
+                }
+                saveArrayCommitted(
+                    key = key,
+                    values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
+                    write = ::writeFavoriteLibraryEntry,
+                )
             }
-            saveArrayCommitted(
-                key = favoritesKey(profileId),
-                values = BrowsingFavoritesRules.normalizeLibrary(library).entries,
-                write = ::writeFavoriteLibraryEntry,
-            )
         }
 
     internal fun mergeImportedFavoritesCommitted(
         imported: List<FavoriteEntry>,
         profileId: String = loadActiveProfileId(),
-    ): FavoriteBookmarkMergeResult? = synchronized(STORE_LOCK) {
-        val current = loadFavoriteLibrary(profileId)
-        val result = FavoriteBookmarkImportRules.merge(
-            current = current.favorites,
-            imported = imported,
-        )
-        val importedRootEntries = result.favorites.take(result.importedCount)
-        val merged = FavoriteLibrary(
-            entries = importedRootEntries + current.entries,
-        )
-        if (
-            result.importedCount == 0 ||
-            saveFavoriteLibraryCommitted(
-                library = merged,
-                expectedCurrent = current,
-                profileId = profileId,
+    ): FavoriteBookmarkMergeResult? = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            val current = readFavoriteLibrary(preferences.getString(favoritesKeyLocked(profileId), null))
+            val result = FavoriteBookmarkImportRules.merge(
+                current = current.favorites,
+                imported = imported,
             )
-        ) {
-            result
-        } else {
-            null
+            val importedRootEntries = result.favorites.take(result.importedCount)
+            val merged = FavoriteLibrary(
+                entries = importedRootEntries + current.entries,
+            )
+            if (
+                result.importedCount == 0 ||
+                saveFavoriteLibraryCommitted(
+                    library = merged,
+                    expectedCurrent = current,
+                    profileId = profileId,
+                )
+            ) {
+                result
+            } else {
+                null
+            }
         }
     }
 
-    fun loadBlockerSettings(): BlockerSettings = BlockerSettings(
-        blockAdsAndTrackers = preferences.getBoolean(KEY_BLOCK_ADS, true),
-        hideCookieConsent = preferences.getBoolean(KEY_HIDE_CONSENT, true),
-        blockThirdPartyCookies = preferences.getBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, true),
-    )
+    fun loadBlockerSettings(): BlockerSettings = synchronized(STORE_LOCK) {
+        BlockerSettings(
+            blockAdsAndTrackers = preferences.getBoolean(KEY_BLOCK_ADS, true),
+            hideCookieConsent = preferences.getBoolean(KEY_HIDE_CONSENT, true),
+            blockThirdPartyCookies = preferences.getBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, true),
+        )
+    }
 
     fun saveBlockerSettings(settings: BlockerSettings) {
-        preferences.edit()
-            .putBoolean(KEY_BLOCK_ADS, settings.blockAdsAndTrackers)
-            .putBoolean(KEY_HIDE_CONSENT, settings.hideCookieConsent)
-            .putBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, settings.blockThirdPartyCookies)
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putBoolean(KEY_BLOCK_ADS, settings.blockAdsAndTrackers)
+                    .putBoolean(KEY_HIDE_CONSENT, settings.hideCookieConsent)
+                    .putBoolean(KEY_BLOCK_THIRD_PARTY_COOKIES, settings.blockThirdPartyCookies)
+                    .apply()
+            }
+        }
     }
 
     fun loadPermanentSiteExceptions(): Map<String, Set<String>> = synchronized(STORE_LOCK) {
@@ -452,8 +808,10 @@ class BrowserSessionStore internal constructor(
     }
 
     fun savePermanentSiteExceptions(exceptions: Map<String, Set<String>>) {
-        synchronized(STORE_LOCK) {
-            saveProfileHosts(KEY_SITE_EXCEPTIONS, exceptions)
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                saveProfileHosts(KEY_SITE_EXCEPTIONS, exceptions)
+            }
         }
     }
 
@@ -466,13 +824,15 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveMutedDomains(domainsByProfile: Map<String, Set<String>>) {
-        synchronized(STORE_LOCK) {
-            saveProfileHosts(
-                key = KEY_MUTED_DOMAINS,
-                hostsByProfile = domainsByProfile,
-                normalizeHost = DomainMuteRules::normalizedDomain,
-                limit = DomainMuteRules.MAX_PER_PROFILE,
-            )
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                saveProfileHosts(
+                    key = KEY_MUTED_DOMAINS,
+                    hostsByProfile = domainsByProfile,
+                    normalizeHost = DomainMuteRules::normalizedDomain,
+                    limit = DomainMuteRules.MAX_PER_PROFILE,
+                )
+            }
         }
     }
 
@@ -485,13 +845,15 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveDesktopViewDomains(domainsByProfile: Map<String, Set<String>>) {
-        synchronized(STORE_LOCK) {
-            saveProfileHosts(
-                key = KEY_DESKTOP_VIEW_DOMAINS,
-                hostsByProfile = domainsByProfile,
-                normalizeHost = DesktopSiteRules::normalizedDomain,
-                limit = DesktopSiteRules.MAX_PER_PROFILE,
-            )
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                saveProfileHosts(
+                    key = KEY_DESKTOP_VIEW_DOMAINS,
+                    hostsByProfile = domainsByProfile,
+                    normalizeHost = DesktopSiteRules::normalizedDomain,
+                    limit = DesktopSiteRules.MAX_PER_PROFILE,
+                )
+            }
         }
     }
 
@@ -504,13 +866,15 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveAlwaysBlockPopupDomains(domainsByProfile: Map<String, Set<String>>) {
-        synchronized(STORE_LOCK) {
-            saveProfileHosts(
-                key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
-                hostsByProfile = domainsByProfile,
-                normalizeHost = PopupSiteRules::normalizedDomain,
-                limit = PopupSiteRules.MAX_PER_PROFILE,
-            )
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                saveProfileHosts(
+                    key = KEY_ALWAYS_BLOCK_POPUP_DOMAINS,
+                    hostsByProfile = domainsByProfile,
+                    normalizeHost = PopupSiteRules::normalizedDomain,
+                    limit = PopupSiteRules.MAX_PER_PROFILE,
+                )
+            }
         }
     }
 
@@ -572,55 +936,57 @@ class BrowserSessionStore internal constructor(
     fun saveSitePrivacyOverrides(
         overridesByProfile: Map<String, Map<String, SitePrivacyOverrides>>,
     ) {
-        synchronized(STORE_LOCK) {
-            val values = overridesByProfile.asSequence()
-                .flatMap { (profileId, overridesByHost) ->
-                    val safeProfileId = profileId.trim()
-                    if (safeProfileId.isEmpty()) return@flatMap emptySequence()
-                    overridesByHost.asSequence()
-                        .mapNotNull { (host, overrides) ->
-                            val safeHost = SiteExceptionRules.normalizedException(host)
-                                ?: return@mapNotNull null
-                            if (overrides.isDefault) null else Triple(safeProfileId, safeHost, overrides)
-                        }
-                        .distinctBy { it.second }
-                        .take(SiteExceptionRules.MAX_PER_PROFILE)
-                }
-                .sortedWith(compareBy({ it.first }, { it.second }))
-                .toList()
-            saveArray(KEY_SITE_PRIVACY_OVERRIDES, values) { (profileId, host, overrides) ->
-                JSONObject()
-                    .put("profileId", profileId)
-                    .put("host", host)
-                    .also { item ->
-                        overrides.cookieBannerRemovalDisabled?.let { disabled ->
-                            item.put("cookieBannerRemovalDisabledOverride", disabled)
-                        }
-                        overrides.forceVerticalScrolling?.let { enabled ->
-                            item.put("forceVerticalScrollingOverride", enabled)
-                        }
-                        overrides.forcePageZooming?.let { enabled ->
-                            item.put("forcePageZoomingOverride", enabled)
-                        }
-                        overrides.forceSafeArea?.let { enabled ->
-                            item.put("forceSafeAreaOverride", enabled)
-                        }
-                        overrides.thirdPartyLoginAllowed?.let { enabled ->
-                            item.put("thirdPartyLoginAllowedOverride", enabled)
-                        }
-                        overrides.captchaCompatibilityAllowed?.let { enabled ->
-                            item.put("captchaCompatibilityAllowedOverride", enabled)
-                        }
-                        overrides.strictProtection?.let { strict ->
-                            item.put("strictProtectionOverride", strict)
-                        }
-                        overrides.deAmpDisabled?.let { disabled ->
-                            item.put("deAmpDisabledOverride", disabled)
-                        }
-                        overrides.fingerprintingProtectionDisabled?.let { disabled ->
-                            item.put("fingerprintingProtectionDisabledOverride", disabled)
-                        }
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val values = overridesByProfile.asSequence()
+                    .flatMap { (profileId, overridesByHost) ->
+                        val safeProfileId = profileId.trim()
+                        if (safeProfileId.isEmpty()) return@flatMap emptySequence()
+                        overridesByHost.asSequence()
+                            .mapNotNull { (host, overrides) ->
+                                val safeHost = SiteExceptionRules.normalizedException(host)
+                                    ?: return@mapNotNull null
+                                if (overrides.isDefault) null else Triple(safeProfileId, safeHost, overrides)
+                            }
+                            .distinctBy { it.second }
+                            .take(SiteExceptionRules.MAX_PER_PROFILE)
                     }
+                    .sortedWith(compareBy({ it.first }, { it.second }))
+                    .toList()
+                saveArray(KEY_SITE_PRIVACY_OVERRIDES, values) { (profileId, host, overrides) ->
+                    JSONObject()
+                        .put("profileId", profileId)
+                        .put("host", host)
+                        .also { item ->
+                            overrides.cookieBannerRemovalDisabled?.let { disabled ->
+                                item.put("cookieBannerRemovalDisabledOverride", disabled)
+                            }
+                            overrides.forceVerticalScrolling?.let { enabled ->
+                                item.put("forceVerticalScrollingOverride", enabled)
+                            }
+                            overrides.forcePageZooming?.let { enabled ->
+                                item.put("forcePageZoomingOverride", enabled)
+                            }
+                            overrides.forceSafeArea?.let { enabled ->
+                                item.put("forceSafeAreaOverride", enabled)
+                            }
+                            overrides.thirdPartyLoginAllowed?.let { enabled ->
+                                item.put("thirdPartyLoginAllowedOverride", enabled)
+                            }
+                            overrides.captchaCompatibilityAllowed?.let { enabled ->
+                                item.put("captchaCompatibilityAllowedOverride", enabled)
+                            }
+                            overrides.strictProtection?.let { strict ->
+                                item.put("strictProtectionOverride", strict)
+                            }
+                            overrides.deAmpDisabled?.let { disabled ->
+                                item.put("deAmpDisabledOverride", disabled)
+                            }
+                            overrides.fingerprintingProtectionDisabled?.let { disabled ->
+                                item.put("fingerprintingProtectionDisabledOverride", disabled)
+                            }
+                        }
+                }
             }
         }
     }
@@ -667,196 +1033,294 @@ class BrowserSessionStore internal constructor(
         }
     }
 
-    fun loadInactiveTabLifetime(): InactiveTabLifetime =
+    fun loadInactiveTabLifetime(): InactiveTabLifetime = synchronized(STORE_LOCK) {
         InactiveTabLifetime.fromWireValue(preferences.getString(KEY_INACTIVE_TAB_LIFETIME, null))
+    }
 
     fun saveInactiveTabLifetime(lifetime: InactiveTabLifetime) {
-        preferences.edit().putString(KEY_INACTIVE_TAB_LIFETIME, lifetime.wireValue).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_INACTIVE_TAB_LIFETIME, lifetime.wireValue).apply()
+            }
+        }
     }
 
-    fun loadArchiveInactiveTabs(): Boolean =
+    fun loadArchiveInactiveTabs(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_ARCHIVE_INACTIVE_TABS, true)
+    }
 
     fun saveArchiveInactiveTabs(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_ARCHIVE_INACTIVE_TABS, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_ARCHIVE_INACTIVE_TABS, enabled).apply()
+            }
+        }
     }
 
-    fun loadPrivateTabsLockEnabled(): Boolean =
+    fun loadPrivateTabsLockEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_PRIVATE_TABS_LOCK_ENABLED, false)
+    }
 
     fun savePrivateTabsLockEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_PRIVATE_TABS_LOCK_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_PRIVATE_TABS_LOCK_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadPendingTabClearOnTaskRemoval(): Boolean =
+    fun loadPendingTabClearOnTaskRemoval(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_PENDING_TAB_CLEAR_ON_TASK_REMOVAL, false)
+    }
 
-    fun savePendingTabClearOnTaskRemoval(pending: Boolean): Boolean = preferences.edit()
-        .putBoolean(KEY_PENDING_TAB_CLEAR_ON_TASK_REMOVAL, pending)
-        .commit()
+    fun savePendingTabClearOnTaskRemoval(pending: Boolean): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            preferences.edit()
+                .putBoolean(KEY_PENDING_TAB_CLEAR_ON_TASK_REMOVAL, pending)
+                .commit()
+        }
+    }
 
     fun loadResidentTabLimit(
         defaultLimit: Int = defaultResidentTabLimit,
-    ): Int = runCatching {
-        if (!preferences.contains(KEY_RESIDENT_TAB_LIMIT)) {
-            defaultLimit
-        } else {
-            preferences.getInt(KEY_RESIDENT_TAB_LIMIT, defaultLimit)
-        }
-    }.getOrDefault(defaultLimit)
-        .let(BrowserSessionResidencyRules::normalizedLimit)
+    ): Int = synchronized(STORE_LOCK) {
+        runCatching {
+            if (!preferences.contains(KEY_RESIDENT_TAB_LIMIT)) {
+                defaultLimit
+            } else {
+                preferences.getInt(KEY_RESIDENT_TAB_LIMIT, defaultLimit)
+            }
+        }.getOrDefault(defaultLimit)
+            .let(BrowserSessionResidencyRules::normalizedLimit)
+    }
 
     fun saveResidentTabLimit(limit: Int) {
-        preferences.edit()
-            .putInt(KEY_RESIDENT_TAB_LIMIT, BrowserSessionResidencyRules.normalizedLimit(limit))
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putInt(KEY_RESIDENT_TAB_LIMIT, BrowserSessionResidencyRules.normalizedLimit(limit))
+                    .apply()
+            }
+        }
     }
 
-    fun loadSearchEngine(): SearchEngine =
+    fun loadSearchEngine(): SearchEngine = synchronized(STORE_LOCK) {
         SearchEngine.fromStableId(preferences.getString(KEY_SEARCH_ENGINE, null))
+    }
 
     fun saveSearchEngine(searchEngine: SearchEngine) {
-        preferences.edit().putString(KEY_SEARCH_ENGINE, searchEngine.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_SEARCH_ENGINE, searchEngine.stableId).apply()
+            }
+        }
     }
 
-    fun loadPageTranslationProvider(): PageTranslationProvider =
+    fun loadPageTranslationProvider(): PageTranslationProvider = synchronized(STORE_LOCK) {
         PageTranslationProvider.fromStableId(
             preferences.getString(KEY_PAGE_TRANSLATION_PROVIDER, null),
         )
+    }
 
     fun savePageTranslationProvider(provider: PageTranslationProvider) {
-        preferences.edit().putString(KEY_PAGE_TRANSLATION_PROVIDER, provider.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_PAGE_TRANSLATION_PROVIDER, provider.stableId).apply()
+            }
+        }
     }
 
-    fun loadSearxngSettings(): SearxngSettings = SearxngRules.sanitize(
-        SearxngSettings(
-            instanceUrl = preferences.getString(KEY_SEARXNG_INSTANCE_URL, null).orEmpty(),
-            suggestionFallback = SearchSuggestionProvider.fromStableId(
-                preferences.getString(KEY_SEARXNG_SUGGESTION_FALLBACK, null),
-                fallback = SearchSuggestionProvider.None,
+    fun loadSearxngSettings(): SearxngSettings = synchronized(STORE_LOCK) {
+        SearxngRules.sanitize(
+            SearxngSettings(
+                instanceUrl = preferences.getString(KEY_SEARXNG_INSTANCE_URL, null).orEmpty(),
+                suggestionFallback = SearchSuggestionProvider.fromStableId(
+                    preferences.getString(KEY_SEARXNG_SUGGESTION_FALLBACK, null),
+                    fallback = SearchSuggestionProvider.None,
+                ),
             ),
-        ),
-    )
+        )
+    }
 
     fun saveSearxngSettings(settings: SearxngSettings) {
-        val safeSettings = SearxngRules.sanitize(settings)
-        preferences.edit()
-            .putString(KEY_SEARXNG_INSTANCE_URL, safeSettings.instanceUrl)
-            .putString(
-                KEY_SEARXNG_SUGGESTION_FALLBACK,
-                safeSettings.suggestionFallback.stableId,
-            )
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val safeSettings = SearxngRules.sanitize(settings)
+                preferences.edit()
+                    .putString(KEY_SEARXNG_INSTANCE_URL, safeSettings.instanceUrl)
+                    .putString(
+                        KEY_SEARXNG_SUGGESTION_FALLBACK,
+                        safeSettings.suggestionFallback.stableId,
+                    )
+                    .apply()
+            }
+        }
     }
 
-    fun loadAiModeToggleVisible(): Boolean =
+    fun loadAiModeToggleVisible(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_AI_MODE_TOGGLE_VISIBLE, false)
+    }
 
     fun saveAiModeToggleVisible(visible: Boolean) {
-        preferences.edit().putBoolean(KEY_AI_MODE_TOGGLE_VISIBLE, visible).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_AI_MODE_TOGGLE_VISIBLE, visible).apply()
+            }
+        }
     }
 
-    fun loadRecallEnabled(): Boolean = preferences.getBoolean(KEY_RECALL_ENABLED, false)
+    fun loadRecallEnabled(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(KEY_RECALL_ENABLED, false)
+    }
 
     fun saveRecallEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_RECALL_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_RECALL_ENABLED, enabled).apply()
+            }
+        }
     }
 
     fun loadSearchSuggestionProvider(
         fallback: SearchSuggestionProvider = SearchSuggestionProvider.DuckDuckGo,
-    ): SearchSuggestionProvider =
+    ): SearchSuggestionProvider = synchronized(STORE_LOCK) {
         SearchSuggestionProvider.fromStableId(
             preferences.getString(KEY_SEARCH_SUGGESTION_PROVIDER, null),
             fallback = fallback,
         )
+    }
 
     fun saveSearchSuggestionProvider(provider: SearchSuggestionProvider) {
-        preferences.edit().putString(KEY_SEARCH_SUGGESTION_PROVIDER, provider.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_SEARCH_SUGGESTION_PROVIDER, provider.stableId).apply()
+            }
+        }
     }
 
-    fun loadHistorySuggestionsEnabled(): Boolean =
+    fun loadHistorySuggestionsEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_HISTORY_SUGGESTIONS_ENABLED, true)
+    }
 
     fun saveHistorySuggestionsEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_HISTORY_SUGGESTIONS_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_HISTORY_SUGGESTIONS_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadDismissResistancePercent(): Int =
+    fun loadDismissResistancePercent(): Int = synchronized(STORE_LOCK) {
         preferences.getInt(
             KEY_DISMISS_RESISTANCE_START_PERCENT,
             DEFAULT_DISMISS_RESISTANCE_START_PERCENT,
         ).coerceIn(MIN_DISMISS_RESISTANCE_START_PERCENT, MAX_DISMISS_RESISTANCE_START_PERCENT)
+    }
 
     fun saveDismissResistancePercent(percent: Int) {
-        preferences.edit()
-            .putInt(
-                KEY_DISMISS_RESISTANCE_START_PERCENT,
-                percent.coerceIn(
-                    MIN_DISMISS_RESISTANCE_START_PERCENT,
-                    MAX_DISMISS_RESISTANCE_START_PERCENT,
-                ),
-            )
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putInt(
+                        KEY_DISMISS_RESISTANCE_START_PERCENT,
+                        percent.coerceIn(
+                            MIN_DISMISS_RESISTANCE_START_PERCENT,
+                            MAX_DISMISS_RESISTANCE_START_PERCENT,
+                        ),
+                    )
+                    .apply()
+            }
+        }
     }
 
-    fun loadTabOverviewMode(): TabOverviewMode =
+    fun loadTabOverviewMode(): TabOverviewMode = synchronized(STORE_LOCK) {
         TabOverviewMode.fromWireValue(preferences.getString(KEY_TAB_OVERVIEW_MODE, null))
+    }
 
     fun saveTabOverviewMode(mode: TabOverviewMode) {
-        preferences.edit().putString(KEY_TAB_OVERVIEW_MODE, mode.wireValue).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_TAB_OVERVIEW_MODE, mode.wireValue).apply()
+            }
+        }
     }
 
-    fun loadTabStackFolderMode(): TabOverviewMode =
+    fun loadTabStackFolderMode(): TabOverviewMode = synchronized(STORE_LOCK) {
         TabOverviewMode.fromWireValue(
             value = preferences.getString(KEY_TAB_STACK_FOLDER_MODE, null),
             fallback = TabOverviewMode.Grid,
         )
+    }
 
     fun saveTabStackFolderMode(mode: TabOverviewMode) {
-        preferences.edit().putString(KEY_TAB_STACK_FOLDER_MODE, mode.wireValue).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_TAB_STACK_FOLDER_MODE, mode.wireValue).apply()
+            }
+        }
     }
 
-    fun loadTabListStartsAtBottom(): Boolean =
+    fun loadTabListStartsAtBottom(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_TAB_LIST_STARTS_AT_BOTTOM, false)
+    }
 
     fun saveTabListStartsAtBottom(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_TAB_LIST_STARTS_AT_BOTTOM, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_TAB_LIST_STARTS_AT_BOTTOM, enabled).apply()
+            }
+        }
     }
 
-    fun loadAutomaticTabSortingEnabled(): Boolean =
+    fun loadAutomaticTabSortingEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_AUTOMATIC_TAB_SORTING_ENABLED, false)
+    }
 
     fun saveAutomaticTabSortingEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_AUTOMATIC_TAB_SORTING_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_AUTOMATIC_TAB_SORTING_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadClosedTabUndoEnabled(): Boolean =
+    fun loadClosedTabUndoEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_CLOSED_TAB_UNDO_ENABLED, false)
+    }
 
     fun saveClosedTabUndoEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_CLOSED_TAB_UNDO_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_CLOSED_TAB_UNDO_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadAddressBarDocked(): Boolean =
+    fun loadAddressBarDocked(): Boolean = synchronized(STORE_LOCK) {
         runCatching { preferences.getBoolean(KEY_ADDRESS_BAR_DOCKED, false) }.getOrDefault(false)
+    }
 
     fun saveAddressBarDocked(docked: Boolean) {
-        preferences.edit().putBoolean(KEY_ADDRESS_BAR_DOCKED, docked).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_ADDRESS_BAR_DOCKED, docked).apply()
+            }
+        }
     }
 
-    override fun loadAddressBarDockPlacement(): AddressBarDockPlacement? {
-        if (!loadAddressBarDocked()) return null
-        return loadLastAddressBarDockPlacement() ?: AddressBarDockPlacement.Default
+    override fun loadAddressBarDockPlacement(): AddressBarDockPlacement? = synchronized(STORE_LOCK) {
+        if (!loadAddressBarDocked()) return@synchronized null
+        loadLastAddressBarDockPlacement() ?: AddressBarDockPlacement.Default
     }
 
-    override fun loadLastAddressBarDockPlacement(): AddressBarDockPlacement? {
+    override fun loadLastAddressBarDockPlacement(): AddressBarDockPlacement? = synchronized(STORE_LOCK) {
         if (
             !preferences.contains(KEY_ADDRESS_BAR_DOCK_EDGE) &&
             !preferences.contains(KEY_ADDRESS_BAR_DOCK_VERTICAL_FRACTION)
         ) {
-            return null
+            return@synchronized null
         }
-        return AddressBarDockPlacement(
+        AddressBarDockPlacement(
             edge = AddressBarDockEdge.fromWireValue(
                 runCatching { preferences.getString(KEY_ADDRESS_BAR_DOCK_EDGE, null) }
                     .getOrNull(),
@@ -868,71 +1332,107 @@ class BrowserSessionStore internal constructor(
     }
 
     override fun saveAddressBarDockPlacement(placement: AddressBarDockPlacement?) {
-        val normalized = placement?.normalized()
-        preferences.edit()
-            .putBoolean(KEY_ADDRESS_BAR_DOCKED, normalized != null)
-            .apply {
-                if (normalized != null) {
-                    putString(KEY_ADDRESS_BAR_DOCK_EDGE, normalized.edge.wireValue)
-                    putFloat(
-                        KEY_ADDRESS_BAR_DOCK_VERTICAL_FRACTION,
-                        normalized.verticalFraction,
-                    )
-                }
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = placement?.normalized()
+                preferences.edit()
+                    .putBoolean(KEY_ADDRESS_BAR_DOCKED, normalized != null)
+                    .apply {
+                        if (normalized != null) {
+                            putString(KEY_ADDRESS_BAR_DOCK_EDGE, normalized.edge.wireValue)
+                            putFloat(
+                                KEY_ADDRESS_BAR_DOCK_VERTICAL_FRACTION,
+                                normalized.verticalFraction,
+                            )
+                        }
+                    }
+                    .apply()
             }
-            .apply()
+        }
     }
 
-    override fun loadAddressBarDockingEnabled(): Boolean =
+    override fun loadAddressBarDockingEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_ADDRESS_BAR_DOCKING_ENABLED, true)
+    }
 
     override fun saveAddressBarDockingEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_ADDRESS_BAR_DOCKING_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_ADDRESS_BAR_DOCKING_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    override fun loadCompactMode(): Boolean = preferences.getBoolean(KEY_COMPACT_MODE, false)
+    override fun loadCompactMode(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(KEY_COMPACT_MODE, false)
+    }
 
     override fun saveCompactMode(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_COMPACT_MODE, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_COMPACT_MODE, enabled).apply()
+            }
+        }
     }
 
-    fun loadExternalLinkPreviewEnabled(): Boolean =
+    fun loadExternalLinkPreviewEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_EXTERNAL_LINK_PREVIEW_ENABLED, false)
+    }
 
     fun saveExternalLinkPreviewEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_EXTERNAL_LINK_PREVIEW_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_EXTERNAL_LINK_PREVIEW_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadExternalAppLinkHandling(): ExternalAppLinkHandling =
+    fun loadExternalAppLinkHandling(): ExternalAppLinkHandling = synchronized(STORE_LOCK) {
         ExternalAppLinkHandling.fromStableId(
             preferences.getString(KEY_EXTERNAL_APP_LINK_HANDLING, null),
         )
+    }
 
     fun saveExternalAppLinkHandling(handling: ExternalAppLinkHandling) {
-        preferences.edit().putString(KEY_EXTERNAL_APP_LINK_HANDLING, handling.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_EXTERNAL_APP_LINK_HANDLING, handling.stableId).apply()
+            }
+        }
     }
 
-    fun loadLinkLongPressAction(): LinkLongPressAction = LinkLongPressAction.fromStableId(
-        preferences.getString(KEY_LINK_LONG_PRESS_ACTION, null),
-    )
+    fun loadLinkLongPressAction(): LinkLongPressAction = synchronized(STORE_LOCK) {
+        LinkLongPressAction.fromStableId(
+            preferences.getString(KEY_LINK_LONG_PRESS_ACTION, null),
+        )
+    }
 
     fun saveLinkLongPressAction(action: LinkLongPressAction) {
-        preferences.edit().putString(KEY_LINK_LONG_PRESS_ACTION, action.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_LINK_LONG_PRESS_ACTION, action.stableId).apply()
+            }
+        }
     }
 
-    override fun loadAddressBarLongPressAction(): AddressBarLongPressAction =
+    override fun loadAddressBarLongPressAction(): AddressBarLongPressAction = synchronized(STORE_LOCK) {
         AddressBarLongPressAction.fromStableId(
             preferences.getString(KEY_ADDRESS_BAR_LONG_PRESS_ACTION, null),
         )
-
-    override fun saveAddressBarLongPressAction(action: AddressBarLongPressAction) {
-        preferences.edit().putString(KEY_ADDRESS_BAR_LONG_PRESS_ACTION, action.stableId).apply()
     }
 
-    fun loadLinkPeekActionLayout(): LinkPeekActionLayout {
+    override fun saveAddressBarLongPressAction(action: AddressBarLongPressAction) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_ADDRESS_BAR_LONG_PRESS_ACTION, action.stableId).apply()
+            }
+        }
+    }
+
+    fun loadLinkPeekActionLayout(): LinkPeekActionLayout = synchronized(STORE_LOCK) {
         val stored = preferences.getString(KEY_LINK_PEEK_ACTION_LAYOUT, null)
-            ?: return LinkPeekActionLayout.Default
-        return runCatching {
+            ?: return@synchronized LinkPeekActionLayout.Default
+        runCatching {
             val encoded = JSONArray(stored)
             LinkPeekActionLayoutRules.fromWireValues(
                 List(encoded.length()) { index -> encoded.opt(index) as? String },
@@ -941,57 +1441,82 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveLinkPeekActionLayout(layout: LinkPeekActionLayout) {
-        val normalized = LinkPeekActionLayoutRules.normalize(layout)
-        val encoded = JSONArray().apply {
-            normalized.actions.forEach { action -> put(action?.wireValue ?: JSONObject.NULL) }
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = LinkPeekActionLayoutRules.normalize(layout)
+                val encoded = JSONArray().apply {
+                    normalized.actions.forEach { action -> put(action?.wireValue ?: JSONObject.NULL) }
+                }
+                preferences.edit().putString(KEY_LINK_PEEK_ACTION_LAYOUT, encoded.toString()).apply()
+            }
         }
-        preferences.edit().putString(KEY_LINK_PEEK_ACTION_LAYOUT, encoded.toString()).apply()
     }
 
     override fun loadAddressBarActionLayout(): AddressBarActionLayout {
-        if (!preferences.contains(KEY_ADDRESS_BAR_ACTION_LAYOUT)) {
-            val legacyTabButtonVisible = runCatching {
-                preferences.getBoolean(KEY_TAB_BUTTON_VISIBLE, true)
-            }.getOrDefault(true)
-            val migrated = AddressBarActionLayout.Default.copy(
-                beforeAddress = AddressBarActionLayout.Default.beforeAddress
-                    .takeIf { legacyTabButtonVisible }
-                    .orEmpty(),
-            )
-            saveAddressBarActionLayout(migrated)
-            preferences.edit().remove(KEY_TAB_BUTTON_VISIBLE).apply()
-            return migrated
+        val missingKey = synchronized(STORE_LOCK) {
+            !preferences.contains(KEY_ADDRESS_BAR_ACTION_LAYOUT)
         }
-        val stored = runCatching {
-            val root = JSONObject(preferences.getString(KEY_ADDRESS_BAR_ACTION_LAYOUT, null)!!)
-            AddressBarActionLayoutRules.fromWireLists(
-                beforeAddress = root.optJSONArray("beforeAddress").stringValues(),
-                afterAddress = root.optJSONArray("afterAddress").stringValues(),
-            )
-        }.getOrElse { AddressBarActionLayout.Default }
-        val normalized = AddressBarActionLayoutRules.normalize(stored)
-        saveAddressBarActionLayout(normalized)
+        if (missingKey) {
+            return synchronized(COMMIT_LOCK) {
+                synchronized(STORE_LOCK) {
+                    if (!preferences.contains(KEY_ADDRESS_BAR_ACTION_LAYOUT)) {
+                        val legacyTabButtonVisible = runCatching {
+                            preferences.getBoolean(KEY_TAB_BUTTON_VISIBLE, true)
+                        }.getOrDefault(true)
+                        val migrated = AddressBarActionLayout.Default.copy(
+                            beforeAddress = AddressBarActionLayout.Default.beforeAddress
+                                .takeIf { legacyTabButtonVisible }
+                                .orEmpty(),
+                        )
+                        saveAddressBarActionLayout(migrated)
+                        preferences.edit().remove(KEY_TAB_BUTTON_VISIBLE).apply()
+                        migrated
+                    } else {
+                        loadStoredAddressBarActionLayoutLocked()
+                    }
+                }
+            }
+        }
+        val (stored, normalized) = synchronized(STORE_LOCK) {
+            val loaded = loadStoredAddressBarActionLayoutLocked()
+            loaded to AddressBarActionLayoutRules.normalize(loaded)
+        }
+        if (normalized != stored) {
+            saveAddressBarActionLayout(normalized)
+        }
         return normalized
     }
 
+    private fun loadStoredAddressBarActionLayoutLocked(): AddressBarActionLayout = runCatching {
+        val root = JSONObject(preferences.getString(KEY_ADDRESS_BAR_ACTION_LAYOUT, null)!!)
+        AddressBarActionLayoutRules.fromWireLists(
+            beforeAddress = root.optJSONArray("beforeAddress").stringValues(),
+            afterAddress = root.optJSONArray("afterAddress").stringValues(),
+        )
+    }.getOrElse { AddressBarActionLayout.Default }
+
     override fun saveAddressBarActionLayout(layout: AddressBarActionLayout) {
-        val normalized = AddressBarActionLayoutRules.normalize(layout)
-        val root = JSONObject()
-            .put(
-                "beforeAddress",
-                JSONArray(normalized.beforeAddress.map(AddressBarAction::wireValue)),
-            )
-            .put(
-                "afterAddress",
-                JSONArray(normalized.afterAddress.map(AddressBarAction::wireValue)),
-            )
-        preferences.edit().putString(KEY_ADDRESS_BAR_ACTION_LAYOUT, root.toString()).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = AddressBarActionLayoutRules.normalize(layout)
+                val root = JSONObject()
+                    .put(
+                        "beforeAddress",
+                        JSONArray(normalized.beforeAddress.map(AddressBarAction::wireValue)),
+                    )
+                    .put(
+                        "afterAddress",
+                        JSONArray(normalized.afterAddress.map(AddressBarAction::wireValue)),
+                    )
+                preferences.edit().putString(KEY_ADDRESS_BAR_ACTION_LAYOUT, root.toString()).apply()
+            }
+        }
     }
 
-    fun loadBrowserMenuLayout(): BrowserMenuLayout {
+    fun loadBrowserMenuLayout(): BrowserMenuLayout = synchronized(STORE_LOCK) {
         val stored = preferences.getString(KEY_BROWSER_MENU_LAYOUT, null)
-            ?: return BrowserMenuLayout.Default
-        return runCatching {
+            ?: return@synchronized BrowserMenuLayout.Default
+        runCatching {
             val root = JSONObject(stored)
             BrowserMenuLayoutRules.fromWireValues(
                 root.keys().asSequence().associateWith { key -> root.optString(key) },
@@ -1000,60 +1525,95 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveBrowserMenuLayout(layout: BrowserMenuLayout) {
-        val root = JSONObject()
-        BrowserMenuLayoutRules.toWireValues(layout).forEach { (entry, location) ->
-            root.put(entry, location)
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val root = JSONObject()
+                BrowserMenuLayoutRules.toWireValues(layout).forEach { (entry, location) ->
+                    root.put(entry, location)
+                }
+                preferences.edit().putString(KEY_BROWSER_MENU_LAYOUT, root.toString()).apply()
+            }
         }
-        preferences.edit().putString(KEY_BROWSER_MENU_LAYOUT, root.toString()).apply()
     }
 
-    fun loadFullImmersiveModeEnabled(): Boolean =
+    fun loadFullImmersiveModeEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_FULL_IMMERSIVE_MODE_ENABLED, false)
+    }
 
     fun saveFullImmersiveModeEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_FULL_IMMERSIVE_MODE_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_FULL_IMMERSIVE_MODE_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadStartupAnimationEnabled(): Boolean =
+    fun loadStartupAnimationEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_STARTUP_ANIMATION_ENABLED, true)
+    }
 
     fun saveStartupAnimationEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_STARTUP_ANIMATION_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_STARTUP_ANIMATION_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    override fun loadStartupAddressFocusMode(): StartupAddressFocusMode =
+    override fun loadStartupAddressFocusMode(): StartupAddressFocusMode = synchronized(STORE_LOCK) {
         StartupAddressFocusMode.fromStableId(
             preferences.getString(KEY_STARTUP_ADDRESS_FOCUS_MODE, null),
         )
+    }
 
     override fun saveStartupAddressFocusMode(mode: StartupAddressFocusMode) {
-        preferences.edit().putString(KEY_STARTUP_ADDRESS_FOCUS_MODE, mode.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_STARTUP_ADDRESS_FOCUS_MODE, mode.stableId).apply()
+            }
+        }
     }
 
-    fun loadHttpPasswordAutofillEnabled(): Boolean =
+    fun loadHttpPasswordAutofillEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_HTTP_PASSWORD_AUTOFILL_ENABLED, false)
+    }
 
     fun saveHttpPasswordAutofillEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_HTTP_PASSWORD_AUTOFILL_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_HTTP_PASSWORD_AUTOFILL_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadOpenHomeOnStartupEnabled(): Boolean =
+    fun loadOpenHomeOnStartupEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_OPEN_HOME_ON_STARTUP_ENABLED, false)
+    }
 
     fun saveOpenHomeOnStartupEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_OPEN_HOME_ON_STARTUP_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_OPEN_HOME_ON_STARTUP_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadScrollBarEnabled(): Boolean = preferences.getBoolean(KEY_SCROLL_BAR_ENABLED, false)
+    fun loadScrollBarEnabled(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(KEY_SCROLL_BAR_ENABLED, false)
+    }
 
     fun saveScrollBarEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_SCROLL_BAR_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_SCROLL_BAR_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadInlineMediaPlayerMode(): InlineMediaPlayerMode {
+    fun loadInlineMediaPlayerMode(): InlineMediaPlayerMode = synchronized(STORE_LOCK) {
         val storedMode = preferences.getString(KEY_INLINE_MEDIA_PLAYER_MODE, null)
-        if (storedMode != null) return InlineMediaPlayerMode.fromStableId(storedMode)
-        return if (preferences.getBoolean(KEY_INLINE_MEDIA_PLAYER_ENABLED, false)) {
+        if (storedMode != null) return@synchronized InlineMediaPlayerMode.fromStableId(storedMode)
+        if (preferences.getBoolean(KEY_INLINE_MEDIA_PLAYER_ENABLED, false)) {
             InlineMediaPlayerMode.ButtonInlineAndFullscreen
         } else {
             InlineMediaPlayerMode.Default
@@ -1061,235 +1621,308 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveInlineMediaPlayerMode(mode: InlineMediaPlayerMode) {
-        preferences.edit()
-            .putString(KEY_INLINE_MEDIA_PLAYER_MODE, mode.stableId)
-            .remove(KEY_INLINE_MEDIA_PLAYER_ENABLED)
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putString(KEY_INLINE_MEDIA_PLAYER_MODE, mode.stableId)
+                    .remove(KEY_INLINE_MEDIA_PLAYER_ENABLED)
+                    .apply()
+            }
+        }
     }
 
-    fun loadDeveloperOptionsUnlocked(): Boolean =
+    fun loadDeveloperOptionsUnlocked(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, false)
+    }
 
     fun saveDeveloperOptionsUnlocked(unlocked: Boolean) {
-        preferences.edit().putBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, unlocked).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_DEVELOPER_OPTIONS_UNLOCKED, unlocked).apply()
+            }
+        }
     }
 
-    fun loadDeveloperSettings(): DeveloperSettings = DeveloperSettings(
-        browserChromeScrollDispatchMode = BrowserChromeScrollDispatchMode.fromStableId(
-            preferences.getString(KEY_DEVELOPER_BROWSER_CHROME_SCROLL_DISPATCH_MODE, null),
-        ),
-        safeAreaLayoutQuietPeriodMillis = loadBoundedInt(
-            key = KEY_DEVELOPER_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
-            defaultValue = DeveloperSettings.DEFAULT_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
-            range = DeveloperSettings.MIN_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS..
-                DeveloperSettings.MAX_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
-        ),
-        safeAreaRequiredFailureCount = loadBoundedInt(
-            key = KEY_DEVELOPER_SAFE_AREA_REQUIRED_FAILURE_COUNT,
-            defaultValue = DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
-            range = DeveloperSettings.MIN_SAFE_AREA_REQUIRED_FAILURE_COUNT..
-                DeveloperSettings.MAX_SAFE_AREA_REQUIRED_FAILURE_COUNT,
-        ),
-        forceSafeAreaFallback = preferences.getBoolean(
-            KEY_DEVELOPER_FORCE_SAFE_AREA_FALLBACK,
-            false,
-        ),
-        volaGeckoBlocker = preferences.getBoolean(KEY_DEVELOPER_VOLA_GECKO_BLOCKER, true),
-    ).normalized()
+    fun loadDeveloperSettings(): DeveloperSettings = synchronized(STORE_LOCK) {
+        DeveloperSettings(
+            browserChromeScrollDispatchMode = BrowserChromeScrollDispatchMode.fromStableId(
+                preferences.getString(KEY_DEVELOPER_BROWSER_CHROME_SCROLL_DISPATCH_MODE, null),
+            ),
+            safeAreaLayoutQuietPeriodMillis = loadBoundedInt(
+                key = KEY_DEVELOPER_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
+                defaultValue = DeveloperSettings.DEFAULT_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
+                range = DeveloperSettings.MIN_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS..
+                    DeveloperSettings.MAX_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
+            ),
+            safeAreaRequiredFailureCount = loadBoundedInt(
+                key = KEY_DEVELOPER_SAFE_AREA_REQUIRED_FAILURE_COUNT,
+                defaultValue = DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
+                range = DeveloperSettings.MIN_SAFE_AREA_REQUIRED_FAILURE_COUNT..
+                    DeveloperSettings.MAX_SAFE_AREA_REQUIRED_FAILURE_COUNT,
+            ),
+            forceSafeAreaFallback = preferences.getBoolean(
+                KEY_DEVELOPER_FORCE_SAFE_AREA_FALLBACK,
+                false,
+            ),
+            volaGeckoBlocker = preferences.getBoolean(KEY_DEVELOPER_VOLA_GECKO_BLOCKER, true),
+        ).normalized()
+    }
 
     fun saveDeveloperSettings(settings: DeveloperSettings) {
-        val normalized = settings.normalized()
-        preferences.edit()
-            .putString(
-                KEY_DEVELOPER_BROWSER_CHROME_SCROLL_DISPATCH_MODE,
-                normalized.browserChromeScrollDispatchMode.stableId,
-            )
-            .putInt(
-                KEY_DEVELOPER_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
-                normalized.safeAreaLayoutQuietPeriodMillis,
-            )
-            .putInt(
-                KEY_DEVELOPER_SAFE_AREA_REQUIRED_FAILURE_COUNT,
-                normalized.safeAreaRequiredFailureCount,
-            )
-            .putBoolean(
-                KEY_DEVELOPER_FORCE_SAFE_AREA_FALLBACK,
-                normalized.forceSafeAreaFallback,
-            )
-            .putBoolean(KEY_DEVELOPER_VOLA_GECKO_BLOCKER, normalized.volaGeckoBlocker)
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = settings.normalized()
+                preferences.edit()
+                    .putString(
+                        KEY_DEVELOPER_BROWSER_CHROME_SCROLL_DISPATCH_MODE,
+                        normalized.browserChromeScrollDispatchMode.stableId,
+                    )
+                    .putInt(
+                        KEY_DEVELOPER_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
+                        normalized.safeAreaLayoutQuietPeriodMillis,
+                    )
+                    .putInt(
+                        KEY_DEVELOPER_SAFE_AREA_REQUIRED_FAILURE_COUNT,
+                        normalized.safeAreaRequiredFailureCount,
+                    )
+                    .putBoolean(
+                        KEY_DEVELOPER_FORCE_SAFE_AREA_FALLBACK,
+                        normalized.forceSafeAreaFallback,
+                    )
+                    .putBoolean(KEY_DEVELOPER_VOLA_GECKO_BLOCKER, normalized.volaGeckoBlocker)
+                    .apply()
+            }
+        }
     }
 
-    fun loadVideoAutoplayBlocked(): Boolean =
+    fun loadVideoAutoplayBlocked(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_VIDEO_AUTOPLAY_BLOCKED, true)
+    }
 
     fun saveVideoAutoplayBlocked(blocked: Boolean) {
-        preferences.edit().putBoolean(KEY_VIDEO_AUTOPLAY_BLOCKED, blocked).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_VIDEO_AUTOPLAY_BLOCKED, blocked).apply()
+            }
+        }
     }
 
-    fun loadWebRtcProtectionMode(): WebRtcProtectionMode = WebRtcProtectionMode.fromStableId(
-        preferences.getString(KEY_WEBRTC_PROTECTION_MODE, null),
-    )
+    fun loadWebRtcProtectionMode(): WebRtcProtectionMode = synchronized(STORE_LOCK) {
+        WebRtcProtectionMode.fromStableId(
+            preferences.getString(KEY_WEBRTC_PROTECTION_MODE, null),
+        )
+    }
 
     fun saveWebRtcProtectionMode(mode: WebRtcProtectionMode) {
-        preferences.edit().putString(KEY_WEBRTC_PROTECTION_MODE, mode.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_WEBRTC_PROTECTION_MODE, mode.stableId).apply()
+            }
+        }
     }
 
-    fun loadPrivacySignalSettings(): PrivacySignalSettings = PrivacySignalSettings(
-        doNotTrackEnabled = preferences.getBoolean(KEY_DO_NOT_TRACK_ENABLED, true),
-        globalPrivacyControlEnabled = preferences.getBoolean(
-            KEY_GLOBAL_PRIVACY_CONTROL_ENABLED,
-            true,
-        ),
-    )
+    fun loadPrivacySignalSettings(): PrivacySignalSettings = synchronized(STORE_LOCK) {
+        PrivacySignalSettings(
+            doNotTrackEnabled = preferences.getBoolean(KEY_DO_NOT_TRACK_ENABLED, true),
+            globalPrivacyControlEnabled = preferences.getBoolean(
+                KEY_GLOBAL_PRIVACY_CONTROL_ENABLED,
+                true,
+            ),
+        )
+    }
 
     fun savePrivacySignalSettings(settings: PrivacySignalSettings) {
-        preferences.edit()
-            .putBoolean(KEY_DO_NOT_TRACK_ENABLED, settings.doNotTrackEnabled)
-            .putBoolean(
-                KEY_GLOBAL_PRIVACY_CONTROL_ENABLED,
-                settings.globalPrivacyControlEnabled,
-            )
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putBoolean(KEY_DO_NOT_TRACK_ENABLED, settings.doNotTrackEnabled)
+                    .putBoolean(
+                        KEY_GLOBAL_PRIVACY_CONTROL_ENABLED,
+                        settings.globalPrivacyControlEnabled,
+                    )
+                    .apply()
+            }
+        }
     }
 
-    fun loadAutoDeAmpEnabled(): Boolean =
+    fun loadAutoDeAmpEnabled(): Boolean = synchronized(STORE_LOCK) {
         preferences.getBoolean(KEY_AUTO_DE_AMP_ENABLED, true)
+    }
 
     fun saveAutoDeAmpEnabled(enabled: Boolean) {
-        preferences.edit().putBoolean(KEY_AUTO_DE_AMP_ENABLED, enabled).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_AUTO_DE_AMP_ENABLED, enabled).apply()
+            }
+        }
     }
 
-    fun loadDnsOverHttpsSettings(): DnsOverHttpsSettings = DnsOverHttpsRules.sanitize(
-        DnsOverHttpsSettings(
-            provider = DnsOverHttpsProvider.fromStableId(
-                preferences.getString(KEY_DNS_OVER_HTTPS_PROVIDER, null),
+    fun loadDnsOverHttpsSettings(): DnsOverHttpsSettings = synchronized(STORE_LOCK) {
+        DnsOverHttpsRules.sanitize(
+            DnsOverHttpsSettings(
+                provider = DnsOverHttpsProvider.fromStableId(
+                    preferences.getString(KEY_DNS_OVER_HTTPS_PROVIDER, null),
+                ),
+                customEndpoint = preferences.getString(KEY_DNS_OVER_HTTPS_CUSTOM_ENDPOINT, "")
+                    .orEmpty(),
             ),
-            customEndpoint = preferences.getString(KEY_DNS_OVER_HTTPS_CUSTOM_ENDPOINT, "")
-                .orEmpty(),
-        ),
-    )
+        )
+    }
 
     fun saveDnsOverHttpsSettings(settings: DnsOverHttpsSettings) {
-        val sanitized = DnsOverHttpsRules.sanitize(settings)
-        preferences.edit()
-            .putString(KEY_DNS_OVER_HTTPS_PROVIDER, sanitized.provider.stableId)
-            .putString(KEY_DNS_OVER_HTTPS_CUSTOM_ENDPOINT, sanitized.customEndpoint)
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val sanitized = DnsOverHttpsRules.sanitize(settings)
+                preferences.edit()
+                    .putString(KEY_DNS_OVER_HTTPS_PROVIDER, sanitized.provider.stableId)
+                    .putString(KEY_DNS_OVER_HTTPS_CUSTOM_ENDPOINT, sanitized.customEndpoint)
+                    .apply()
+            }
+        }
     }
 
-    fun loadHttpsOnlyMode(): HttpsOnlyMode = HttpsOnlyMode.fromStableId(
-        preferences.getString(KEY_HTTPS_ONLY_MODE, null),
-    )
+    fun loadHttpsOnlyMode(): HttpsOnlyMode = synchronized(STORE_LOCK) {
+        HttpsOnlyMode.fromStableId(
+            preferences.getString(KEY_HTTPS_ONLY_MODE, null),
+        )
+    }
 
     fun saveHttpsOnlyMode(mode: HttpsOnlyMode) {
-        preferences.edit().putString(KEY_HTTPS_ONLY_MODE, mode.stableId).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_HTTPS_ONLY_MODE, mode.stableId).apply()
+            }
+        }
     }
 
-    fun loadAndroidBrowserEngineKind(): AndroidBrowserEngineKind =
+    fun loadAndroidBrowserEngineKind(): AndroidBrowserEngineKind = synchronized(STORE_LOCK) {
         AndroidBrowserEngineRules.persistedKind(
             stableId = preferences.getString(KEY_ANDROID_BROWSER_ENGINE, null),
             systemWebViewOnly = BuildConfig.SYSTEM_WEBVIEW_ONLY,
         )
+    }
 
-    fun saveAndroidBrowserEngineKind(kind: AndroidBrowserEngineKind): Boolean {
-        if (!AndroidBrowserEngineRules.canSelect(kind, BuildConfig.SYSTEM_WEBVIEW_ONLY)) return false
-        return preferences.edit().putString(KEY_ANDROID_BROWSER_ENGINE, kind.stableId).commit()
+    fun saveAndroidBrowserEngineKind(kind: AndroidBrowserEngineKind): Boolean = synchronized(COMMIT_LOCK) {
+        synchronized(STORE_LOCK) {
+            if (!AndroidBrowserEngineRules.canSelect(kind, BuildConfig.SYSTEM_WEBVIEW_ONLY)) {
+                return@synchronized false
+            }
+            preferences.edit().putString(KEY_ANDROID_BROWSER_ENGINE, kind.stableId).commit()
+        }
     }
 
     fun loadAppearanceSettings(): AppearanceSettings {
-        val frostedTransparencyPercent = loadBoundedInt(
-            key = KEY_FROSTED_TRANSPARENCY_PERCENT,
-            defaultValue = AppearanceSettings.DEFAULT_FROSTED_TRANSPARENCY_PERCENT,
-            range = AppearanceSettings.MIN_FROSTED_TRANSPARENCY_PERCENT..
-                AppearanceSettings.MAX_FROSTED_TRANSPARENCY_PERCENT,
-        )
-        val storedAppearanceMode = preferences.getString(KEY_APPEARANCE_MODE, null)
-        if (storedAppearanceMode == BrowserAppearanceMode.LEGACY_AMOLED_STABLE_ID) {
-            // The OLED mode merged into Dark, which is pure black now.
-            preferences.edit()
-                .putString(KEY_APPEARANCE_MODE, BrowserAppearanceMode.Dark.stableId)
-                .apply()
+        val needsLegacyMigration = synchronized(STORE_LOCK) {
+            preferences.getString(KEY_APPEARANCE_MODE, null) ==
+                BrowserAppearanceMode.LEGACY_AMOLED_STABLE_ID
         }
-        return AppearanceSettings(
-            appearanceMode = BrowserAppearanceMode.fromStableId(storedAppearanceMode),
-            animationsEnabled = loadBoolean(KEY_ANIMATIONS_ENABLED, true),
-            forceDarkWebsites = runCatching {
-                preferences.getBoolean(KEY_FORCE_DARK_WEBSITES, false)
-            }.getOrDefault(false),
-            webContentFontSizePercent = loadBoundedInt(
-                key = KEY_WEB_CONTENT_FONT_SIZE_PERCENT,
-                defaultValue = AppearanceSettings.DEFAULT_WEB_CONTENT_FONT_SIZE_PERCENT,
-                range = AppearanceSettings.MIN_WEB_CONTENT_FONT_SIZE_PERCENT..
-                    AppearanceSettings.MAX_WEB_CONTENT_FONT_SIZE_PERCENT,
-            ),
-            colorPalette = BrowserColorPalette.fromStableId(
-                preferences.getString(KEY_COLOR_PALETTE, null),
-            ),
-            accentOverride = preferences.getString(KEY_ACCENT_OVERRIDE, null)
-                ?.let { stored -> WorkspaceAccent.entries.firstOrNull { it.wireValue == stored } },
-            density = BrowserDensity.fromStableId(preferences.getString(KEY_DENSITY, null)),
-            chromeStyle = BrowserChromeStyle.fromStableId(
-                preferences.getString(KEY_CHROME_STYLE, null),
-            ),
-            surfaceStyle = BrowserSurfaceStyle.fromStableId(
-                preferences.getString(KEY_SURFACE_STYLE, null),
-            ),
-            shapeStyle = BrowserShapeStyle.fromStableId(
-                preferences.getString(KEY_SHAPE_STYLE, null),
-            ),
-            addressBarStyle = BrowserAddressBarStyle.fromStableId(
-                preferences.getString(KEY_ADDRESS_BAR_STYLE, null),
-            ),
-            addressBarColorPreset = BrowserAddressBarColorPreset.fromStableId(
-                preferences.getString(KEY_ADDRESS_BAR_COLOR_PRESET, null),
-            ),
-            addressBarCustomColorHex = preferences.getString(
-                KEY_ADDRESS_BAR_CUSTOM_COLOR_HEX,
-                null,
-            ).orEmpty(),
-            frostedTransparencyPercent = frostedTransparencyPercent,
-            frostedAddressBarTransparencyPercent = loadBoundedInt(
-                key = KEY_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT,
-                defaultValue = frostedTransparencyPercent,
+        if (needsLegacyMigration) {
+            synchronized(COMMIT_LOCK) {
+                synchronized(STORE_LOCK) {
+                    if (
+                        preferences.getString(KEY_APPEARANCE_MODE, null) ==
+                        BrowserAppearanceMode.LEGACY_AMOLED_STABLE_ID
+                    ) {
+                        // The OLED mode merged into Dark, which is pure black now.
+                        preferences.edit()
+                            .putString(KEY_APPEARANCE_MODE, BrowserAppearanceMode.Dark.stableId)
+                            .apply()
+                    }
+                }
+            }
+        }
+        return synchronized(STORE_LOCK) {
+            val frostedTransparencyPercent = loadBoundedInt(
+                key = KEY_FROSTED_TRANSPARENCY_PERCENT,
+                defaultValue = AppearanceSettings.DEFAULT_FROSTED_TRANSPARENCY_PERCENT,
                 range = AppearanceSettings.MIN_FROSTED_TRANSPARENCY_PERCENT..
                     AppearanceSettings.MAX_FROSTED_TRANSPARENCY_PERCENT,
-            ),
-            frostedBlurPercent = loadBoundedInt(
-                key = KEY_FROSTED_BLUR_PERCENT,
-                defaultValue = AppearanceSettings.DEFAULT_FROSTED_BLUR_PERCENT,
-                range = AppearanceSettings.MIN_FROSTED_BLUR_PERCENT..
-                    AppearanceSettings.MAX_FROSTED_BLUR_PERCENT,
-            ),
-        ).normalized()
+            )
+            val storedAppearanceMode = preferences.getString(KEY_APPEARANCE_MODE, null)
+            AppearanceSettings(
+                appearanceMode = BrowserAppearanceMode.fromStableId(storedAppearanceMode),
+                animationsEnabled = loadBoolean(KEY_ANIMATIONS_ENABLED, true),
+                forceDarkWebsites = runCatching {
+                    preferences.getBoolean(KEY_FORCE_DARK_WEBSITES, false)
+                }.getOrDefault(false),
+                webContentFontSizePercent = loadBoundedInt(
+                    key = KEY_WEB_CONTENT_FONT_SIZE_PERCENT,
+                    defaultValue = AppearanceSettings.DEFAULT_WEB_CONTENT_FONT_SIZE_PERCENT,
+                    range = AppearanceSettings.MIN_WEB_CONTENT_FONT_SIZE_PERCENT..
+                        AppearanceSettings.MAX_WEB_CONTENT_FONT_SIZE_PERCENT,
+                ),
+                colorPalette = BrowserColorPalette.fromStableId(
+                    preferences.getString(KEY_COLOR_PALETTE, null),
+                ),
+                accentOverride = preferences.getString(KEY_ACCENT_OVERRIDE, null)
+                    ?.let { stored -> WorkspaceAccent.entries.firstOrNull { it.wireValue == stored } },
+                density = BrowserDensity.fromStableId(preferences.getString(KEY_DENSITY, null)),
+                chromeStyle = BrowserChromeStyle.fromStableId(
+                    preferences.getString(KEY_CHROME_STYLE, null),
+                ),
+                surfaceStyle = BrowserSurfaceStyle.fromStableId(
+                    preferences.getString(KEY_SURFACE_STYLE, null),
+                ),
+                shapeStyle = BrowserShapeStyle.fromStableId(
+                    preferences.getString(KEY_SHAPE_STYLE, null),
+                ),
+                addressBarStyle = BrowserAddressBarStyle.fromStableId(
+                    preferences.getString(KEY_ADDRESS_BAR_STYLE, null),
+                ),
+                addressBarColorPreset = BrowserAddressBarColorPreset.fromStableId(
+                    preferences.getString(KEY_ADDRESS_BAR_COLOR_PRESET, null),
+                ),
+                addressBarCustomColorHex = preferences.getString(
+                    KEY_ADDRESS_BAR_CUSTOM_COLOR_HEX,
+                    null,
+                ).orEmpty(),
+                frostedTransparencyPercent = frostedTransparencyPercent,
+                frostedAddressBarTransparencyPercent = loadBoundedInt(
+                    key = KEY_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT,
+                    defaultValue = frostedTransparencyPercent,
+                    range = AppearanceSettings.MIN_FROSTED_TRANSPARENCY_PERCENT..
+                        AppearanceSettings.MAX_FROSTED_TRANSPARENCY_PERCENT,
+                ),
+                frostedBlurPercent = loadBoundedInt(
+                    key = KEY_FROSTED_BLUR_PERCENT,
+                    defaultValue = AppearanceSettings.DEFAULT_FROSTED_BLUR_PERCENT,
+                    range = AppearanceSettings.MIN_FROSTED_BLUR_PERCENT..
+                        AppearanceSettings.MAX_FROSTED_BLUR_PERCENT,
+                ),
+            ).normalized()
+        }
     }
 
     fun saveAppearanceSettings(settings: AppearanceSettings) {
-        val normalized = settings.normalized()
-        preferences.edit()
-            .putString(KEY_APPEARANCE_MODE, normalized.appearanceMode.stableId)
-            .putBoolean(KEY_ANIMATIONS_ENABLED, normalized.animationsEnabled)
-            .putBoolean(KEY_FORCE_DARK_WEBSITES, normalized.forceDarkWebsites)
-            .putInt(KEY_WEB_CONTENT_FONT_SIZE_PERCENT, normalized.webContentFontSizePercent)
-            .putString(KEY_COLOR_PALETTE, normalized.colorPalette.stableId)
-            .putString(KEY_ACCENT_OVERRIDE, normalized.accentOverride?.wireValue)
-            .putString(KEY_DENSITY, normalized.density.stableId)
-            .putString(KEY_CHROME_STYLE, normalized.chromeStyle.stableId)
-            .putString(KEY_SURFACE_STYLE, normalized.surfaceStyle.stableId)
-            .putString(KEY_SHAPE_STYLE, normalized.shapeStyle.stableId)
-            .putString(KEY_ADDRESS_BAR_STYLE, normalized.addressBarStyle.stableId)
-            .putString(KEY_ADDRESS_BAR_COLOR_PRESET, normalized.addressBarColorPreset.stableId)
-            .putString(KEY_ADDRESS_BAR_CUSTOM_COLOR_HEX, normalized.addressBarCustomColorHex)
-            .putInt(
-                KEY_FROSTED_TRANSPARENCY_PERCENT,
-                normalized.frostedTransparencyPercent,
-            )
-            .putInt(
-                KEY_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT,
-                normalized.frostedAddressBarTransparencyPercent,
-            )
-            .putInt(KEY_FROSTED_BLUR_PERCENT, normalized.frostedBlurPercent)
-            .apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = settings.normalized()
+                preferences.edit()
+                    .putString(KEY_APPEARANCE_MODE, normalized.appearanceMode.stableId)
+                    .putBoolean(KEY_ANIMATIONS_ENABLED, normalized.animationsEnabled)
+                    .putBoolean(KEY_FORCE_DARK_WEBSITES, normalized.forceDarkWebsites)
+                    .putInt(KEY_WEB_CONTENT_FONT_SIZE_PERCENT, normalized.webContentFontSizePercent)
+                    .putString(KEY_COLOR_PALETTE, normalized.colorPalette.stableId)
+                    .putString(KEY_ACCENT_OVERRIDE, normalized.accentOverride?.wireValue)
+                    .putString(KEY_DENSITY, normalized.density.stableId)
+                    .putString(KEY_CHROME_STYLE, normalized.chromeStyle.stableId)
+                    .putString(KEY_SURFACE_STYLE, normalized.surfaceStyle.stableId)
+                    .putString(KEY_SHAPE_STYLE, normalized.shapeStyle.stableId)
+                    .putString(KEY_ADDRESS_BAR_STYLE, normalized.addressBarStyle.stableId)
+                    .putString(KEY_ADDRESS_BAR_COLOR_PRESET, normalized.addressBarColorPreset.stableId)
+                    .putString(KEY_ADDRESS_BAR_CUSTOM_COLOR_HEX, normalized.addressBarCustomColorHex)
+                    .putInt(
+                        KEY_FROSTED_TRANSPARENCY_PERCENT,
+                        normalized.frostedTransparencyPercent,
+                    )
+                    .putInt(
+                        KEY_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT,
+                        normalized.frostedAddressBarTransparencyPercent,
+                    )
+                    .putInt(KEY_FROSTED_BLUR_PERCENT, normalized.frostedBlurPercent)
+                    .apply()
+            }
+        }
     }
 
     private fun loadBoolean(key: String, defaultValue: Boolean): Boolean =
@@ -1303,45 +1936,55 @@ class BrowserSessionStore internal constructor(
         .getOrDefault(defaultValue)
         .coerceIn(range)
 
-    fun loadDownloadSettings(): BrowserDownloadSettings = BrowserDownloadSettings(
-        managerMode = DownloadManagerMode.fromStableId(
-            preferences.getString(KEY_DOWNLOAD_MANAGER_MODE, null),
-        ),
-        externalManagerId = preferences.getString(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID, null),
-        shareSessionDataWithOneDm = preferences.getBoolean(
-            KEY_SHARE_SESSION_DATA_WITH_ONE_DM,
-            false,
-        ),
-        downloadSubdirectory = preferences.getString(KEY_DOWNLOAD_SUBDIRECTORY, null),
-    ).normalized()
+    fun loadDownloadSettings(): BrowserDownloadSettings = synchronized(STORE_LOCK) {
+        BrowserDownloadSettings(
+            managerMode = DownloadManagerMode.fromStableId(
+                preferences.getString(KEY_DOWNLOAD_MANAGER_MODE, null),
+            ),
+            externalManagerId = preferences.getString(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID, null),
+            shareSessionDataWithOneDm = preferences.getBoolean(
+                KEY_SHARE_SESSION_DATA_WITH_ONE_DM,
+                false,
+            ),
+            downloadSubdirectory = preferences.getString(KEY_DOWNLOAD_SUBDIRECTORY, null),
+        ).normalized()
+    }
 
     fun saveDownloadSettings(settings: BrowserDownloadSettings) {
-        val normalized = settings.normalized()
-        preferences.edit()
-            .putString(KEY_DOWNLOAD_MANAGER_MODE, normalized.managerMode.stableId)
-            .apply {
-                if (normalized.externalManagerId == null) {
-                    remove(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID)
-                } else {
-                    putString(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID, normalized.externalManagerId)
-                }
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                val normalized = settings.normalized()
+                preferences.edit()
+                    .putString(KEY_DOWNLOAD_MANAGER_MODE, normalized.managerMode.stableId)
+                    .apply {
+                        if (normalized.externalManagerId == null) {
+                            remove(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID)
+                        } else {
+                            putString(KEY_EXTERNAL_DOWNLOAD_MANAGER_ID, normalized.externalManagerId)
+                        }
+                    }
+                    .putBoolean(
+                        KEY_SHARE_SESSION_DATA_WITH_ONE_DM,
+                        normalized.shareSessionDataWithOneDm,
+                    )
+                    .apply {
+                        if (normalized.downloadSubdirectory == null) {
+                            remove(KEY_DOWNLOAD_SUBDIRECTORY)
+                        } else {
+                            putString(KEY_DOWNLOAD_SUBDIRECTORY, normalized.downloadSubdirectory)
+                        }
+                    }
+                    .apply()
             }
-            .putBoolean(
-                KEY_SHARE_SESSION_DATA_WITH_ONE_DM,
-                normalized.shareSessionDataWithOneDm,
-            )
-            .apply {
-                if (normalized.downloadSubdirectory == null) {
-                    remove(KEY_DOWNLOAD_SUBDIRECTORY)
-                } else {
-                    putString(KEY_DOWNLOAD_SUBDIRECTORY, normalized.downloadSubdirectory)
-                }
-            }
-            .apply()
+        }
     }
 
     fun clearLegacyWebContentEdgeToEdgePreference() {
-        preferences.edit().remove(KEY_WEB_CONTENT_EDGE_TO_EDGE).apply()
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().remove(KEY_WEB_CONTENT_EDGE_TO_EDGE).apply()
+            }
+        }
     }
 
     private fun <T> loadArray(key: String, read: (JSONObject) -> T): List<T> =
@@ -1399,10 +2042,52 @@ class BrowserSessionStore internal constructor(
         return array.toString()
     }
 
-    internal companion object {
+    private class PendingSessionSnapshot(
+        var tabs: List<BrowserTab> = emptyList(),
+        var selectedTabId: String = "",
+        var hasTabsUpdate: Boolean = false,
+        var tabStacks: List<TabStack> = emptyList(),
+        var tabStacksReferenceTabs: List<BrowserTab> = emptyList(),
+        var hasTabStacksUpdate: Boolean = false,
+        var profiles: List<BrowserProfile> = emptyList(),
+        var activeProfileId: String = "",
+        var hasProfilesUpdate: Boolean = false,
+        var generation: Long = 0L,
+    ) {
+        val hasAnyUpdate: Boolean
+            get() = hasTabsUpdate || hasTabStacksUpdate || hasProfilesUpdate
+
+        fun copySnapshot(): PendingSessionSnapshot = PendingSessionSnapshot(
+            tabs = tabs,
+            selectedTabId = selectedTabId,
+            hasTabsUpdate = hasTabsUpdate,
+            tabStacks = tabStacks,
+            tabStacksReferenceTabs = tabStacksReferenceTabs,
+            hasTabStacksUpdate = hasTabStacksUpdate,
+            profiles = profiles,
+            activeProfileId = activeProfileId,
+            hasProfilesUpdate = hasProfilesUpdate,
+            generation = generation,
+        )
+    }
+
+    companion object {
         // Process-wide lock shared across all BrowserSessionStore instances (activities, workers)
-        // to serialize read-modify-write sequences and prevent cross-instance races.
+        // to serialize in-memory state and read-modify-write sequences.
         private val STORE_LOCK = Any()
+        private val COMMIT_LOCK = Any()
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val DEFAULT_IO_DISPATCHER: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+        internal const val DEFAULT_PERSIST_DEBOUNCE_MILLIS = 150L
+
+        @Volatile
+        private var instance: BrowserSessionStore? = null
+
+        fun getInstance(context: Context): BrowserSessionStore =
+            instance ?: synchronized(STORE_LOCK) {
+                instance ?: BrowserSessionStore(context.applicationContext).also { instance = it }
+            }
+
         const val PREFERENCES_NAME = "browser_session"
         const val KEY_TABS = "tabs"
         const val KEY_SELECTED_TAB = "selected_tab"

@@ -16,7 +16,11 @@ interface WebDavSyncStore {
     fun clear()
 }
 
-/** This phone's tabs and bookmarks for one library [scope] (a profile); called on the main thread. */
+/**
+ * This phone's tabs and bookmarks for one library [scope] (a profile). [currentScope] and [local]
+ * are called on the main thread; [apply] runs on the sync background worker and posts UI updates
+ * back to the main thread.
+ */
 interface WebDavSyncLibrary {
     /** The scope a new connection syncs: the active profile. */
     fun currentScope(): String
@@ -36,8 +40,8 @@ interface WebDavSyncRunner {
 }
 
 /**
- * [RemoteSyncPort] over [WebDavSyncEngine] (V27): the network and the keystore off the main
- * thread, the library and the state on it. One sync at a time; a request during a sync runs one
+ * [RemoteSyncPort] over [WebDavSyncEngine] (V27): the network, keystore, and bookmark persistence
+ * off the main thread, state updates on it. One sync at a time; a request during a sync runs one
  * more sync after it. The adapter calls [onAppOpened] and [onAppLeft]; there is no background job.
  */
 class WebDavRemoteSync(
@@ -49,6 +53,7 @@ class WebDavRemoteSync(
 ) : RemoteSyncPort {
     private val listeners = LinkedHashSet<(RemoteSyncState) -> Unit>()
     private var library: WebDavSyncLibrary? = null
+    @Volatile
     private var stored: WebDavStoredAccount? = null
     private var memory = WebDavSyncMemory()
     private var syncAgain = false
@@ -139,34 +144,40 @@ class WebDavRemoteSync(
         val before = memory
         runner.background {
             val pulled = engine.pull(account.account, local, before, nowMillis())
-            runner.main {
-                if (stored !== account) return@main done()
-                when (pulled) {
-                    is WebDavPullOutcome.Failed -> finishSync(pulled.reason, devices = state.devices, markSynced = false)
-                    is WebDavPullOutcome.Pulled -> {
-                        val applied = library.apply(account.scope, pulled.plan.changes)
-                        runner.background {
-                            val pushed = engine.push(account.account, pulled.plan, applied, nowMillis())
-                            runner.main {
-                                if (stored !== account) return@main done()
-                                memory = pushed.memory
-                                // Saved from the main thread's side, so a disconnect queued meanwhile clears it after.
-                                runner.background { store.saveMemory(pushed.memory) }
-                                retries = if (pushed.again) retries + 1 else 0
-                                val willRetry = pushed.again && retries <= MAX_RETRIES
-                                if (willRetry) syncAgain = true
-                                val failure = when {
-                                    pushed.failure != null -> pushed.failure
-                                    pushed.again && !willRetry -> RemoteSyncFailure.ServerBusy
-                                    else -> null
-                                }
-                                finishSync(
-                                    failure = failure,
-                                    devices = summaries(pushed.memory),
-                                    markSynced = failure == null && !pushed.again,
-                                )
-                            }
+            if (stored !== account) {
+                runner.main { done() }
+                return@background
+            }
+            when (pulled) {
+                is WebDavPullOutcome.Failed -> runner.main {
+                    if (stored !== account) return@main done()
+                    finishSync(pulled.reason, devices = state.devices, markSynced = false)
+                }
+                is WebDavPullOutcome.Pulled -> {
+                    val applied = library.apply(account.scope, pulled.plan.changes)
+                    if (stored !== account) {
+                        runner.main { done() }
+                        return@background
+                    }
+                    val pushed = engine.push(account.account, pulled.plan, applied, nowMillis())
+                    runner.main {
+                        if (stored !== account) return@main done()
+                        memory = pushed.memory
+                        // Saved from the main thread's side, so a disconnect queued meanwhile clears it after.
+                        runner.background { store.saveMemory(pushed.memory) }
+                        retries = if (pushed.again) retries + 1 else 0
+                        val willRetry = pushed.again && retries <= MAX_RETRIES
+                        if (willRetry) syncAgain = true
+                        val failure = when {
+                            pushed.failure != null -> pushed.failure
+                            pushed.again && !willRetry -> RemoteSyncFailure.ServerBusy
+                            else -> null
                         }
+                        finishSync(
+                            failure = failure,
+                            devices = summaries(pushed.memory),
+                            markSynced = failure == null && !pushed.again,
+                        )
                     }
                 }
             }

@@ -53,7 +53,7 @@ class CandySearchWidgetProvider : AppWidgetProvider() {
         }
 
         private fun loadState(context: Context): CandySearchWidgetState {
-            val store = BrowserSessionStore(context.applicationContext)
+            val store = BrowserSessionStore.getInstance(context.applicationContext)
             return CandySearchWidgetRules.state(
                 profiles = store.loadProfiles().first,
                 profilesEnabled = store.loadProfilesEnabled(),

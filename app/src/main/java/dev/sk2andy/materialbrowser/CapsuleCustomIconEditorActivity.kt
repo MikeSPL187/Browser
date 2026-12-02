@@ -91,7 +91,7 @@ class CapsuleCustomIconEditorActivity : ComponentActivity() {
         imageRevision = savedInstanceState?.getInt(STATE_IMAGE_REVISION) ?: 0
         loading = candidateUri != null
         enableEdgeToEdge()
-        val sessionStore = BrowserSessionStore(this)
+        val sessionStore = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = sessionStore.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = sessionStore.loadAppearanceSettings()
@@ -197,7 +197,7 @@ class CapsuleCustomIconEditorActivity : ComponentActivity() {
 
     private fun areProfilesAccessible(): Boolean {
         if (protectedProfileIds.isEmpty()) return true
-        val profiles = BrowserSessionStore(this).loadProfiles().first
+        val profiles = BrowserSessionStore.getInstance(this).loadProfiles().first
         return protectedProfileIds.all { profileId ->
             ProfileProtectionSession.isAccessible(
                 profiles.firstOrNull { profile -> profile.id == profileId },

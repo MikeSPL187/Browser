@@ -40,7 +40,7 @@ class BrowserControllerStartupHomeInstrumentedTest {
                 lastAccessedAt = 1L,
                 url = "https://example.com",
             )
-            BrowserSessionStore(activity).saveTabsImmediately(
+            BrowserSessionStore.getInstance(activity).saveTabsImmediately(
                 tabs = listOf(restoredTab),
                 selectedTabId = restoredTab.id,
             )
@@ -70,7 +70,7 @@ class BrowserControllerStartupHomeInstrumentedTest {
                 )
             }
             val selectedTab = restoredTabs.last()
-            BrowserSessionStore(activity).saveTabsImmediately(
+            BrowserSessionStore.getInstance(activity).saveTabsImmediately(
                 tabs = restoredTabs,
                 selectedTabId = selectedTab.id,
             )

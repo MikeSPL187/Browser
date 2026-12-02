@@ -98,7 +98,7 @@ class BrowserControllerTabStackInstrumentedTest {
             assertEquals(listOf("one"), browserController.tabStackController.activeStacks.single().tabIds)
             assertEquals(
                 listOf("one"),
-                BrowserSessionStore(activity).loadTabStacks(browserController.tabs).single().tabIds,
+                BrowserSessionStore.getInstance(activity).loadTabStacks(browserController.tabs).single().tabIds,
             )
         }
     }
@@ -139,7 +139,7 @@ class BrowserControllerTabStackInstrumentedTest {
     @Test
     fun creatingStackPreservesOtherProfileStacks() {
         activityRule.scenario.onActivity { activity ->
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             activity.getSharedPreferences(
                 BrowserSessionStore.PREFERENCES_NAME,
                 Context.MODE_PRIVATE,
@@ -189,7 +189,7 @@ class BrowserControllerTabStackInstrumentedTest {
             BrowserSessionStore.PREFERENCES_NAME,
             Context.MODE_PRIVATE,
         ).edit().clear().commit()
-        BrowserSessionStore(activity).saveTabs(
+        BrowserSessionStore.getInstance(activity).saveTabs(
             tabs = listOf(
                 BrowserTab(id = "one", lastAccessedAt = 1L),
                 BrowserTab(id = "two", lastAccessedAt = 2L),

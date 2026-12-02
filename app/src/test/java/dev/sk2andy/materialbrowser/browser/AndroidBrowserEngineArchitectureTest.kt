@@ -63,9 +63,64 @@ class AndroidBrowserEngineArchitectureTest {
         assertTrue(settings.contains(".enterpriseRootsEnabled(trustUserCertificates)"))
         assertTrue(runtime.contains("GeckoRuntimeSettingsFactory.create("))
         assertTrue(runtime.contains("contentBlocking = contentBlocking"))
-        assertTrue(runtime.contains("val store = BrowserSessionStore(appContext)"))
+        assertTrue(runtime.contains("val store = BrowserSessionStore.getInstance(appContext)"))
         assertTrue(runtime.contains("dnsOverHttpsSettings = store.loadDnsOverHttpsSettings()"))
         assertTrue(runtime.contains("httpsOnlyMode = store.loadHttpsOnlyMode()"))
+    }
+
+    @Test
+    fun `BrowserController does not import SystemWebViewBrowserEngineFactory`() {
+        val controller = source(
+            "app/src/main/java/dev/sk2andy/materialbrowser/browser/BrowserController.kt",
+        )
+        val forbiddenImport = Regex("(?m)^import\\s+dev\\.sk2andy\\.materialbrowser\\.browser\\.systemwebview\\.SystemWebViewBrowserEngineFactory\\b")
+
+        assertFalse(
+            "BrowserController.kt must obtain engine factories through engineFlavor instead of importing SystemWebViewBrowserEngineFactory",
+            forbiddenImport.containsMatchIn(controller),
+        )
+        assertFalse(
+            "BrowserController.kt must not reference SystemWebViewBrowserEngineFactory directly",
+            controller.contains("SystemWebViewBrowserEngineFactory"),
+        )
+    }
+
+    @Test
+    fun `EngineFlavor implementations expose factory, capabilities, and multi-profile dispatch cleanly`() {
+        val port = source("app/src/main/java/dev/sk2andy/materialbrowser/browser/engine/EngineFlavor.kt")
+        val full = source("app/src/full/java/dev/sk2andy/materialbrowser/browser/engine/FullEngineFlavor.kt")
+        val webView = source("app/src/systemwebview/java/dev/sk2andy/materialbrowser/browser/engine/SystemWebViewEngineFlavor.kt")
+
+        for (method in listOf("fun createSessionFactory(", "fun capabilitiesFor(", "fun supportsMultiProfile(")) {
+            assertTrue("EngineFlavor missing $method", port.contains(method))
+            assertTrue("FullEngineFlavor missing override $method", full.contains("override $method"))
+            assertTrue("SystemWebViewEngineFlavor missing override $method", webView.contains("override $method"))
+        }
+        assertFalse(webView.contains("gecko", ignoreCase = true))
+    }
+
+    @Test
+    fun `production code uses BrowserSessionStore singleton getInstance instead of direct construction`() {
+        val storeSource = source(
+            "app/src/main/java/dev/sk2andy/materialbrowser/data/BrowserSessionStore.kt",
+        )
+        assertTrue(storeSource.contains("fun getInstance(context: Context): BrowserSessionStore"))
+        assertTrue(storeSource.contains("BrowserSessionStore(context.applicationContext)"))
+
+        val directConstruction = Regex("""\bBrowserSessionStore\s*\(""")
+        val staleCallers = productionKotlinFiles()
+            .filterNot { file ->
+                file.invariantSeparatorsPath.endsWith("/data/BrowserSessionStore.kt")
+            }
+            .filter { file -> directConstruction.containsMatchIn(file.readText()) }
+            .map { file -> file.relativeTo(repositoryRoot).invariantSeparatorsPath }
+            .sorted()
+            .toList()
+
+        assertTrue(
+            "Production files must use BrowserSessionStore.getInstance(context): $staleCallers",
+            staleCallers.isEmpty(),
+        )
     }
 
     private fun source(relativePath: String): String {

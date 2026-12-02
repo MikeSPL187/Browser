@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.engine
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineCapabilities
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -13,8 +14,17 @@ import kotlinx.coroutines.Job
  * null and every clean-up has nothing to do. Code in `main` reaches Gecko only through here.
  */
 internal interface EngineFlavor {
-    /** GeckoView's session factory; null in a build without GeckoView. */
-    fun createGeckoSessionFactory(context: Context): AndroidBrowserEngineFactory?
+    /** Session factory for the requested [kind]; `systemwebview` always returns System WebView. */
+    fun createSessionFactory(
+        context: Context,
+        kind: AndroidBrowserEngineKind,
+    ): AndroidBrowserEngineFactory
+
+    /** Engine capabilities for [kind] in this build flavor. */
+    fun capabilitiesFor(kind: AndroidBrowserEngineKind): AndroidBrowserEngineCapabilities
+
+    /** Whether [kind] supports multi-profile isolation in this build flavor. */
+    fun supportsMultiProfile(kind: AndroidBrowserEngineKind): Boolean
 
     /** Gecko's activity-result wiring (passkeys); null without GeckoView. */
     fun createActivityIntegration(

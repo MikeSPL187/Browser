@@ -33,7 +33,7 @@ class BrowserControllerTabReorderInstrumentedTest {
     fun reorderClampsToPinGroupAndPersists() {
         activityRule.scenario.onActivity { activity ->
             clear(activity)
-            BrowserSessionStore(activity).saveTabs(
+            BrowserSessionStore.getInstance(activity).saveTabs(
                 tabs = listOf(
                     tab("pin-a", pinned = true),
                     tab("pin-b", pinned = true),
@@ -68,7 +68,7 @@ class BrowserControllerTabReorderInstrumentedTest {
     fun automaticSortingKeepsPinsFirstAndDisablesManualReorder() {
         activityRule.scenario.onActivity { activity ->
             clear(activity)
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             store.saveTabs(
                 tabs = listOf(
                     tab("pin", pinned = true),

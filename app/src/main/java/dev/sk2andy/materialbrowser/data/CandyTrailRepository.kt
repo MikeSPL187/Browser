@@ -16,7 +16,7 @@ internal data class PendingCandyTrailRedaction(
 
 class CandyTrailRepository private constructor(context: Context) {
     private val store = CandyTrailStore(context.applicationContext)
-    private val sessionStore = BrowserSessionStore(context.applicationContext)
+    private val sessionStore = BrowserSessionStore.getInstance(context.applicationContext)
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "candy-trail-io")
     }

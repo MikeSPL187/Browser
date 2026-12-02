@@ -122,7 +122,7 @@ class BrowserControllerProfileWallpaperInstrumentedTest {
 
         activityRule.scenario.onActivity { activity ->
             val runtimeProfile = requireNotNull(controller).profiles.first()
-            val storedProfile = BrowserSessionStore(activity).loadProfiles().first.first()
+            val storedProfile = BrowserSessionStore.getInstance(activity).loadProfiles().first.first()
             assertNull(runtimeProfile.newTabWallpaper)
             assertNull(storedProfile.newTabWallpaper)
             assertEquals(ProfileWallpaper(zoom = 2f), runtimeProfile.tabSwitcherWallpaper)
@@ -148,7 +148,7 @@ class BrowserControllerProfileWallpaperInstrumentedTest {
                 tabSwitcherWallpaper = wallpaper,
             ),
         )
-        BrowserSessionStore(activity).apply {
+        BrowserSessionStore.getInstance(activity).apply {
             saveProfiles(profiles, activeProfileId = profiles.first().id)
             saveTabs(
                 tabs = listOf(

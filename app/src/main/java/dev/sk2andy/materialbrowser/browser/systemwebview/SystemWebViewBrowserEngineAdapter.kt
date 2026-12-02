@@ -101,6 +101,7 @@ import dev.sk2andy.materialbrowser.browser.systemwebview.commands.WebViewProfile
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
@@ -990,6 +991,27 @@ private class SystemWebViewBrowserEngineSession(
     override fun scrollByVerticalOffset(deltaPx: Int) {
         webView.scrollBy(0, deltaPx)
     }
+
+    override fun captureSessionState(transient: Boolean): EngineSessionState? {
+        val snapshot = if (transient) transientPlatformViewStateSnapshot() else platformViewStateSnapshot()
+        return snapshot?.let { state ->
+            EngineSessionState.PlatformBundle(
+                bundle = state,
+                expectedUrl = state.getString(PLATFORM_STATE_URL).orEmpty(),
+                transient = transient,
+            )
+        }
+    }
+
+    override fun restoreEngineSessionState(state: EngineSessionState): Boolean =
+        when (state) {
+            is EngineSessionState.Encoded -> false
+            is EngineSessionState.PlatformBundle -> if (state.transient) {
+                restoreTransientPlatformViewState(state.bundle, state.expectedUrl)
+            } else {
+                restorePlatformViewState(state.bundle, state.expectedUrl)
+            }
+        }
 
     override fun platformViewStateSnapshot(): Bundle? = platformViewStateSnapshot(
         allowPrivate = false,

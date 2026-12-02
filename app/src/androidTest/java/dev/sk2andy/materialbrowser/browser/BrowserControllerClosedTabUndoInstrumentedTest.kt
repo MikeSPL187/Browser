@@ -93,7 +93,7 @@ class BrowserControllerClosedTabUndoInstrumentedTest {
             assertNull(browser.closedTabUndoOffer)
 
             browser.updateClosedTabUndoEnabled(true)
-            assertTrue(BrowserSessionStore(activity).loadClosedTabUndoEnabled())
+            assertTrue(BrowserSessionStore.getInstance(activity).loadClosedTabUndoEnabled())
             browser.destroy()
             controller = BrowserController(activity)
             assertTrue(requireNotNull(controller).isClosedTabUndoEnabled)
@@ -129,7 +129,7 @@ class BrowserControllerClosedTabUndoInstrumentedTest {
             assertTrue(token.tab.isIncognito)
             assertTrue(browser.undoClosedTab(token))
             assertTrue(browser.tabs.first { it.id == privateTabId }.isIncognito)
-            assertTrue(BrowserSessionStore(activity).loadTabs().first.none(BrowserTab::isIncognito))
+            assertTrue(BrowserSessionStore.getInstance(activity).loadTabs().first.none(BrowserTab::isIncognito))
         }
     }
 
@@ -139,7 +139,7 @@ class BrowserControllerClosedTabUndoInstrumentedTest {
             activity.getSharedPreferences(
                 BrowserSessionStore.PREFERENCES_NAME, Context.MODE_PRIVATE,
             ).edit().clear().commit()
-            BrowserSessionStore(activity).savePrivateTabsLockEnabled(true)
+            BrowserSessionStore.getInstance(activity).savePrivateTabsLockEnabled(true)
             val browser = BrowserController(activity).also { controller = it }
             browser.updateClosedTabUndoEnabled(true)
             val privateTabId = browser.createTab(isIncognito = true)

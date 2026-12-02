@@ -39,7 +39,7 @@ class BrowserControllerImmediateTabRetentionInstrumentedTest {
     @Test
     fun immediateLifetimeClearsTabSessionWhenBrowserStops() {
         activityRule.scenario.onActivity { activity ->
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             val profiles = listOf(
                 BrowserProfile(id = "home", emoji = "🏠", selectedTabId = "second-tab"),
                 BrowserProfile(id = "work", emoji = "💼", selectedTabId = "work-tab"),
@@ -88,7 +88,7 @@ class BrowserControllerImmediateTabRetentionInstrumentedTest {
     @Test
     fun whenAppClosesLifetimeKeepsTabsOnStopAndClearsThemOnTaskRemoval() {
         activityRule.scenario.onActivity { activity ->
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             val browserController = BrowserController(activity).also { controller = it }
             val originalTabId = browserController.selectedTabId
             browserController.updateInactiveTabLifetime(InactiveTabLifetime.WhenAppCloses)
@@ -110,7 +110,7 @@ class BrowserControllerImmediateTabRetentionInstrumentedTest {
     @Test
     fun pendingWhenAppClosesClearRunsOnlyForFreshTask() {
         activityRule.scenario.onActivity { activity ->
-            val store = BrowserSessionStore(activity)
+            val store = BrowserSessionStore.getInstance(activity)
             val browserController = BrowserController(activity).also { controller = it }
             val originalTabId = browserController.selectedTabId
             browserController.updateInactiveTabLifetime(InactiveTabLifetime.WhenAppCloses)

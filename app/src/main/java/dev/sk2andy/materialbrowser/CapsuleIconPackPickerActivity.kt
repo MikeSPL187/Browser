@@ -45,7 +45,7 @@ class CapsuleIconPackPickerActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        val sessionStore = BrowserSessionStore(this)
+        val sessionStore = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = sessionStore.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = sessionStore.loadAppearanceSettings()

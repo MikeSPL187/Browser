@@ -53,7 +53,7 @@ class BrowserControllerRecallSettingsInstrumentedTest {
         assertTrue(recallRepository.awaitIdleForTesting())
 
         activityRule.scenario.onActivity { activity ->
-            BrowserSessionStore(activity).saveRecallEnabled(true)
+            BrowserSessionStore.getInstance(activity).saveRecallEnabled(true)
             controller = BrowserController(activity).also { browserController ->
                 assertTrue(browserController.isRecallEnabled)
                 browserController.updateRecallEnabled(false)
@@ -61,7 +61,7 @@ class BrowserControllerRecallSettingsInstrumentedTest {
             }
         }
 
-        val store = BrowserSessionStore(context)
+        val store = BrowserSessionStore.getInstance(context)
         val deadline = SystemClock.elapsedRealtime() + 5_000L
         while (store.loadRecallEnabled() && SystemClock.elapsedRealtime() < deadline) {
             SystemClock.sleep(25L)

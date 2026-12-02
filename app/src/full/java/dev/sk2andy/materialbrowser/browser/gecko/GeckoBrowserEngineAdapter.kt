@@ -44,6 +44,7 @@ import org.mozilla.geckoview.GeckoView
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContentPermissionRequestListener
@@ -728,6 +729,15 @@ internal class GeckoBrowserEngineSessionAdapter(
     override fun setDesktopMode(enabled: Boolean) {
         if (!closed) session.setDesktopMode(enabled)
     }
+
+    override fun captureSessionState(transient: Boolean): EngineSessionState? =
+        sessionStateSnapshot()?.let(EngineSessionState::Encoded)
+
+    override fun restoreEngineSessionState(state: EngineSessionState): Boolean =
+        when (state) {
+            is EngineSessionState.Encoded -> restoreSessionState(state.payload)
+            is EngineSessionState.PlatformBundle -> false
+        }
 
     override fun sessionStateSnapshot(): String? = if (closed) null else session.sessionStateSnapshot()
 

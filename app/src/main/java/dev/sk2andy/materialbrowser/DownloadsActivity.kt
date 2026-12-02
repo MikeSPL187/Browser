@@ -53,7 +53,7 @@ class DownloadsActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        val store = BrowserSessionStore(this)
+        val store = BrowserSessionStore.getInstance(this)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = store.loadAppearanceSettings()

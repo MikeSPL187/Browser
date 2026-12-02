@@ -57,18 +57,16 @@ private val DEFAULT_COMPATIBILITY_REQUEST_HOSTS =
     FederatedLoginRules.compatibilityRequestHosts +
         CaptchaCompatibilityRules.compatibilityRequestHosts
 
-internal data class GeckoPrivacyPolicy(
-    val pageHost: String?,
-    val blockAdsAndTrackers: Boolean,
-    val hideCookieConsent: Boolean,
-    val cookieBannerRemovalDisabled: Boolean,
-    val pausedHosts: Set<String>,
-    val candyRules: List<CandyRule>,
+internal data class PrivacyBlockingPolicy(
+    val pageHost: String? = null,
+    val blockAdsAndTrackers: Boolean = false,
+    val hideCookieConsent: Boolean = false,
+    val cookieBannerRemovalDisabled: Boolean = true,
+    val pausedHosts: Set<String> = emptySet(),
+    val candyRules: List<CandyRule> = emptyList(),
     val doNotTrackEnabled: Boolean = true,
     val globalPrivacyControlEnabled: Boolean = true,
     val privacySignalRevision: Long = 0L,
-    val animationsEnabled: Boolean = true,
-    val animationPolicyRevision: Long = 0L,
     val blockThirdPartyCookies: Boolean = true,
     val allowThirdPartyCookiesForSite: Boolean = false,
     /** Strict site protection: requests to other sites go without a Referer (`privacy_signals.js`). */
@@ -80,27 +78,253 @@ internal data class GeckoPrivacyPolicy(
     /** Global ad/tracker blocking setting for background/Service-Worker requests (`tabId < 0`). */
     val globalBlockAdsAndTrackers: Boolean = true,
     val compatibilityRequestHosts: Set<String> = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
+)
+
+internal data class PageChromePolicy(
+    val animationsEnabled: Boolean = true,
+    val animationPolicyRevision: Long = 0L,
     val topInsetPx: Int = 0,
     val navigationGeneration: Int = 0,
     val scrollMetricsEnabled: Boolean = false,
-    val inlineMediaPlayerEnabled: Boolean = false,
-    val inlineMediaPlayerMode: String = InlineMediaPlayerMode.Default.stableId,
-    val inlineMediaPlayerActionLabel: String = "Open in Vola Player",
-    val inlineMediaPlayerPlayLabel: String = "Play",
-    val inlineMediaPlayerPauseLabel: String = "Pause",
-    val inlineMediaPlayerSeekLabel: String = "Seek",
-    val inlineMediaPlayerEnterFullscreenLabel: String = "Enter fullscreen",
-    val inlineMediaPlayerExitFullscreenLabel: String = "Exit fullscreen",
-    val inlineMediaPlayerCloseLabel: String = "Close Vola Player",
-    val inlineMediaPlayerShowControlsLabel: String = "Show controls",
-    val inlineMediaPlayerHideControlsLabel: String = "Hide controls",
     val safeAreaLayoutQuietPeriodMillis: Int =
         DeveloperSettings.DEFAULT_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
     val safeAreaRequiredFailureCount: Int =
         DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
     /** The page site's hidden distracting items (v5 V20), as selectors `hide_distractions.js` hides. */
     val hiddenDistractions: List<String> = emptyList(),
+)
+
+internal data class InlineMediaStrings(
+    val actionLabel: String = "Open in Vola Player",
+    val playLabel: String = "Play",
+    val pauseLabel: String = "Pause",
+    val seekLabel: String = "Seek",
+    val enterFullscreenLabel: String = "Enter fullscreen",
+    val exitFullscreenLabel: String = "Exit fullscreen",
+    val closeLabel: String = "Close Vola Player",
+    val showControlsLabel: String = "Show controls",
+    val hideControlsLabel: String = "Hide controls",
+)
+
+internal class GeckoPrivacyPolicy(
+    val blocking: PrivacyBlockingPolicy = PrivacyBlockingPolicy(),
+    val chrome: PageChromePolicy = PageChromePolicy(),
+    val inlineMediaEnabled: Boolean = false,
+    val inlineMediaMode: String = InlineMediaPlayerMode.Default.stableId,
+    val inlineMediaStrings: InlineMediaStrings = InlineMediaStrings(),
 ) {
+    constructor(
+        pageHost: String?,
+        blockAdsAndTrackers: Boolean,
+        hideCookieConsent: Boolean,
+        cookieBannerRemovalDisabled: Boolean,
+        pausedHosts: Set<String>,
+        candyRules: List<CandyRule>,
+        doNotTrackEnabled: Boolean = true,
+        globalPrivacyControlEnabled: Boolean = true,
+        privacySignalRevision: Long = 0L,
+        animationsEnabled: Boolean = true,
+        animationPolicyRevision: Long = 0L,
+        blockThirdPartyCookies: Boolean = true,
+        allowThirdPartyCookiesForSite: Boolean = false,
+        trimCrossSiteReferrer: Boolean = false,
+        strictBlocking: Boolean = false,
+        engineTrackingProtection: Boolean = true,
+        globalBlockAdsAndTrackers: Boolean = true,
+        compatibilityRequestHosts: Set<String> = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
+        topInsetPx: Int = 0,
+        navigationGeneration: Int = 0,
+        scrollMetricsEnabled: Boolean = false,
+        inlineMediaPlayerEnabled: Boolean = false,
+        inlineMediaPlayerMode: String = InlineMediaPlayerMode.Default.stableId,
+        inlineMediaPlayerActionLabel: String = "Open in Vola Player",
+        inlineMediaPlayerPlayLabel: String = "Play",
+        inlineMediaPlayerPauseLabel: String = "Pause",
+        inlineMediaPlayerSeekLabel: String = "Seek",
+        inlineMediaPlayerEnterFullscreenLabel: String = "Enter fullscreen",
+        inlineMediaPlayerExitFullscreenLabel: String = "Exit fullscreen",
+        inlineMediaPlayerCloseLabel: String = "Close Vola Player",
+        inlineMediaPlayerShowControlsLabel: String = "Show controls",
+        inlineMediaPlayerHideControlsLabel: String = "Hide controls",
+        safeAreaLayoutQuietPeriodMillis: Int =
+            DeveloperSettings.DEFAULT_SAFE_AREA_LAYOUT_QUIET_PERIOD_MILLIS,
+        safeAreaRequiredFailureCount: Int =
+            DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
+        hiddenDistractions: List<String> = emptyList(),
+    ) : this(
+        blocking = PrivacyBlockingPolicy(
+            pageHost = pageHost,
+            blockAdsAndTrackers = blockAdsAndTrackers,
+            hideCookieConsent = hideCookieConsent,
+            cookieBannerRemovalDisabled = cookieBannerRemovalDisabled,
+            pausedHosts = pausedHosts,
+            candyRules = candyRules,
+            doNotTrackEnabled = doNotTrackEnabled,
+            globalPrivacyControlEnabled = globalPrivacyControlEnabled,
+            privacySignalRevision = privacySignalRevision,
+            blockThirdPartyCookies = blockThirdPartyCookies,
+            allowThirdPartyCookiesForSite = allowThirdPartyCookiesForSite,
+            trimCrossSiteReferrer = trimCrossSiteReferrer,
+            strictBlocking = strictBlocking,
+            engineTrackingProtection = engineTrackingProtection,
+            globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
+            compatibilityRequestHosts = compatibilityRequestHosts,
+        ),
+        chrome = PageChromePolicy(
+            animationsEnabled = animationsEnabled,
+            animationPolicyRevision = animationPolicyRevision,
+            topInsetPx = topInsetPx,
+            navigationGeneration = navigationGeneration,
+            scrollMetricsEnabled = scrollMetricsEnabled,
+            safeAreaLayoutQuietPeriodMillis = safeAreaLayoutQuietPeriodMillis,
+            safeAreaRequiredFailureCount = safeAreaRequiredFailureCount,
+            hiddenDistractions = hiddenDistractions,
+        ),
+        inlineMediaEnabled = inlineMediaPlayerEnabled,
+        inlineMediaMode = inlineMediaPlayerMode,
+        inlineMediaStrings = InlineMediaStrings(
+            actionLabel = inlineMediaPlayerActionLabel,
+            playLabel = inlineMediaPlayerPlayLabel,
+            pauseLabel = inlineMediaPlayerPauseLabel,
+            seekLabel = inlineMediaPlayerSeekLabel,
+            enterFullscreenLabel = inlineMediaPlayerEnterFullscreenLabel,
+            exitFullscreenLabel = inlineMediaPlayerExitFullscreenLabel,
+            closeLabel = inlineMediaPlayerCloseLabel,
+            showControlsLabel = inlineMediaPlayerShowControlsLabel,
+            hideControlsLabel = inlineMediaPlayerHideControlsLabel,
+        ),
+    )
+
+    val pageHost: String? get() = blocking.pageHost
+    val blockAdsAndTrackers: Boolean get() = blocking.blockAdsAndTrackers
+    val hideCookieConsent: Boolean get() = blocking.hideCookieConsent
+    val cookieBannerRemovalDisabled: Boolean get() = blocking.cookieBannerRemovalDisabled
+    val pausedHosts: Set<String> get() = blocking.pausedHosts
+    val candyRules: List<CandyRule> get() = blocking.candyRules
+    val doNotTrackEnabled: Boolean get() = blocking.doNotTrackEnabled
+    val globalPrivacyControlEnabled: Boolean get() = blocking.globalPrivacyControlEnabled
+    val privacySignalRevision: Long get() = blocking.privacySignalRevision
+    val animationsEnabled: Boolean get() = chrome.animationsEnabled
+    val animationPolicyRevision: Long get() = chrome.animationPolicyRevision
+    val blockThirdPartyCookies: Boolean get() = blocking.blockThirdPartyCookies
+    val allowThirdPartyCookiesForSite: Boolean get() = blocking.allowThirdPartyCookiesForSite
+    val trimCrossSiteReferrer: Boolean get() = blocking.trimCrossSiteReferrer
+    val strictBlocking: Boolean get() = blocking.strictBlocking
+    val engineTrackingProtection: Boolean get() = blocking.engineTrackingProtection
+    val globalBlockAdsAndTrackers: Boolean get() = blocking.globalBlockAdsAndTrackers
+    val compatibilityRequestHosts: Set<String> get() = blocking.compatibilityRequestHosts
+    val topInsetPx: Int get() = chrome.topInsetPx
+    val navigationGeneration: Int get() = chrome.navigationGeneration
+    val scrollMetricsEnabled: Boolean get() = chrome.scrollMetricsEnabled
+    val inlineMediaPlayerEnabled: Boolean get() = inlineMediaEnabled
+    val inlineMediaPlayerMode: String get() = inlineMediaMode
+    val inlineMediaPlayerActionLabel: String get() = inlineMediaStrings.actionLabel
+    val inlineMediaPlayerPlayLabel: String get() = inlineMediaStrings.playLabel
+    val inlineMediaPlayerPauseLabel: String get() = inlineMediaStrings.pauseLabel
+    val inlineMediaPlayerSeekLabel: String get() = inlineMediaStrings.seekLabel
+    val inlineMediaPlayerEnterFullscreenLabel: String get() = inlineMediaStrings.enterFullscreenLabel
+    val inlineMediaPlayerExitFullscreenLabel: String get() = inlineMediaStrings.exitFullscreenLabel
+    val inlineMediaPlayerCloseLabel: String get() = inlineMediaStrings.closeLabel
+    val inlineMediaPlayerShowControlsLabel: String get() = inlineMediaStrings.showControlsLabel
+    val inlineMediaPlayerHideControlsLabel: String get() = inlineMediaStrings.hideControlsLabel
+    val safeAreaLayoutQuietPeriodMillis: Int get() = chrome.safeAreaLayoutQuietPeriodMillis
+    val safeAreaRequiredFailureCount: Int get() = chrome.safeAreaRequiredFailureCount
+    val hiddenDistractions: List<String> get() = chrome.hiddenDistractions
+
+    fun with(
+        blocking: PrivacyBlockingPolicy = this.blocking,
+        chrome: PageChromePolicy = this.chrome,
+        inlineMediaEnabled: Boolean = this.inlineMediaEnabled,
+        inlineMediaMode: String = this.inlineMediaMode,
+        inlineMediaStrings: InlineMediaStrings = this.inlineMediaStrings,
+    ): GeckoPrivacyPolicy = GeckoPrivacyPolicy(
+        blocking = blocking,
+        chrome = chrome,
+        inlineMediaEnabled = inlineMediaEnabled,
+        inlineMediaMode = inlineMediaMode,
+        inlineMediaStrings = inlineMediaStrings,
+    )
+
+    fun copy(
+        pageHost: String? = this.pageHost,
+        blockAdsAndTrackers: Boolean = this.blockAdsAndTrackers,
+        hideCookieConsent: Boolean = this.hideCookieConsent,
+        cookieBannerRemovalDisabled: Boolean = this.cookieBannerRemovalDisabled,
+        pausedHosts: Set<String> = this.pausedHosts,
+        candyRules: List<CandyRule> = this.candyRules,
+        doNotTrackEnabled: Boolean = this.doNotTrackEnabled,
+        globalPrivacyControlEnabled: Boolean = this.globalPrivacyControlEnabled,
+        privacySignalRevision: Long = this.privacySignalRevision,
+        animationsEnabled: Boolean = this.animationsEnabled,
+        animationPolicyRevision: Long = this.animationPolicyRevision,
+        blockThirdPartyCookies: Boolean = this.blockThirdPartyCookies,
+        allowThirdPartyCookiesForSite: Boolean = this.allowThirdPartyCookiesForSite,
+        trimCrossSiteReferrer: Boolean = this.trimCrossSiteReferrer,
+        strictBlocking: Boolean = this.strictBlocking,
+        engineTrackingProtection: Boolean = this.engineTrackingProtection,
+        globalBlockAdsAndTrackers: Boolean = this.globalBlockAdsAndTrackers,
+        compatibilityRequestHosts: Set<String> = this.compatibilityRequestHosts,
+        topInsetPx: Int = this.topInsetPx,
+        navigationGeneration: Int = this.navigationGeneration,
+        scrollMetricsEnabled: Boolean = this.scrollMetricsEnabled,
+        inlineMediaPlayerEnabled: Boolean = this.inlineMediaPlayerEnabled,
+        inlineMediaPlayerMode: String = this.inlineMediaPlayerMode,
+        inlineMediaPlayerActionLabel: String = this.inlineMediaPlayerActionLabel,
+        inlineMediaPlayerPlayLabel: String = this.inlineMediaPlayerPlayLabel,
+        inlineMediaPlayerPauseLabel: String = this.inlineMediaPlayerPauseLabel,
+        inlineMediaPlayerSeekLabel: String = this.inlineMediaPlayerSeekLabel,
+        inlineMediaPlayerEnterFullscreenLabel: String = this.inlineMediaPlayerEnterFullscreenLabel,
+        inlineMediaPlayerExitFullscreenLabel: String = this.inlineMediaPlayerExitFullscreenLabel,
+        inlineMediaPlayerCloseLabel: String = this.inlineMediaPlayerCloseLabel,
+        inlineMediaPlayerShowControlsLabel: String = this.inlineMediaPlayerShowControlsLabel,
+        inlineMediaPlayerHideControlsLabel: String = this.inlineMediaPlayerHideControlsLabel,
+        safeAreaLayoutQuietPeriodMillis: Int = this.safeAreaLayoutQuietPeriodMillis,
+        safeAreaRequiredFailureCount: Int = this.safeAreaRequiredFailureCount,
+        hiddenDistractions: List<String> = this.hiddenDistractions,
+    ): GeckoPrivacyPolicy = GeckoPrivacyPolicy(
+        blocking = blocking.copy(
+            pageHost = pageHost,
+            blockAdsAndTrackers = blockAdsAndTrackers,
+            hideCookieConsent = hideCookieConsent,
+            cookieBannerRemovalDisabled = cookieBannerRemovalDisabled,
+            pausedHosts = pausedHosts,
+            candyRules = candyRules,
+            doNotTrackEnabled = doNotTrackEnabled,
+            globalPrivacyControlEnabled = globalPrivacyControlEnabled,
+            privacySignalRevision = privacySignalRevision,
+            blockThirdPartyCookies = blockThirdPartyCookies,
+            allowThirdPartyCookiesForSite = allowThirdPartyCookiesForSite,
+            trimCrossSiteReferrer = trimCrossSiteReferrer,
+            strictBlocking = strictBlocking,
+            engineTrackingProtection = engineTrackingProtection,
+            globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
+            compatibilityRequestHosts = compatibilityRequestHosts,
+        ),
+        chrome = chrome.copy(
+            animationsEnabled = animationsEnabled,
+            animationPolicyRevision = animationPolicyRevision,
+            topInsetPx = topInsetPx,
+            navigationGeneration = navigationGeneration,
+            scrollMetricsEnabled = scrollMetricsEnabled,
+            safeAreaLayoutQuietPeriodMillis = safeAreaLayoutQuietPeriodMillis,
+            safeAreaRequiredFailureCount = safeAreaRequiredFailureCount,
+            hiddenDistractions = hiddenDistractions,
+        ),
+        inlineMediaEnabled = inlineMediaPlayerEnabled,
+        inlineMediaMode = inlineMediaPlayerMode,
+        inlineMediaStrings = inlineMediaStrings.copy(
+            actionLabel = inlineMediaPlayerActionLabel,
+            playLabel = inlineMediaPlayerPlayLabel,
+            pauseLabel = inlineMediaPlayerPauseLabel,
+            seekLabel = inlineMediaPlayerSeekLabel,
+            enterFullscreenLabel = inlineMediaPlayerEnterFullscreenLabel,
+            exitFullscreenLabel = inlineMediaPlayerExitFullscreenLabel,
+            closeLabel = inlineMediaPlayerCloseLabel,
+            showControlsLabel = inlineMediaPlayerShowControlsLabel,
+            hideControlsLabel = inlineMediaPlayerHideControlsLabel,
+        ),
+    )
+
     fun isPausedFor(hostOrUrl: String?): Boolean {
         if (pausedHosts.isEmpty() || hostOrUrl.isNullOrBlank()) return false
         val host = dev.sk2andy.materialbrowser.blocking.CandyHostCanonicalizer.webHost(hostOrUrl)
@@ -113,18 +337,31 @@ internal data class GeckoPrivacyPolicy(
         }
     }
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is GeckoPrivacyPolicy) return false
+        return blocking == other.blocking &&
+            chrome == other.chrome &&
+            inlineMediaEnabled == other.inlineMediaEnabled &&
+            inlineMediaMode == other.inlineMediaMode &&
+            inlineMediaStrings == other.inlineMediaStrings
+    }
+
+    override fun hashCode(): Int {
+        var result = blocking.hashCode()
+        result = 31 * result + chrome.hashCode()
+        result = 31 * result + inlineMediaEnabled.hashCode()
+        result = 31 * result + inlineMediaMode.hashCode()
+        result = 31 * result + inlineMediaStrings.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "GeckoPrivacyPolicy(blocking=$blocking, chrome=$chrome, inlineMediaEnabled=$inlineMediaEnabled, " +
+            "inlineMediaMode=$inlineMediaMode, inlineMediaStrings=$inlineMediaStrings)"
+
     companion object {
-        val Disabled = GeckoPrivacyPolicy(
-            pageHost = null,
-            blockAdsAndTrackers = false,
-            hideCookieConsent = false,
-            cookieBannerRemovalDisabled = true,
-            pausedHosts = emptySet(),
-            candyRules = emptyList(),
-            blockThirdPartyCookies = true,
-            allowThirdPartyCookiesForSite = false,
-            compatibilityRequestHosts = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
-        )
+        val Disabled = GeckoPrivacyPolicy()
     }
 }
 
@@ -169,45 +406,51 @@ internal object GeckoPrivacyPolicyRules {
             safeAreaLayoutQuietPeriodMillis = safeAreaLayoutQuietPeriodMillis,
             safeAreaRequiredFailureCount = safeAreaRequiredFailureCount,
         ).normalized()
-        return GeckoPrivacyPolicy.Disabled.copy(
-            pageHost = pageHost,
-            pausedHosts = pausedHosts,
-            hideCookieConsent = hideCookieConsent,
-            cookieBannerRemovalDisabled = cookieBannerRemovalDisabled,
-            doNotTrackEnabled = doNotTrackEnabled,
-            globalPrivacyControlEnabled = globalPrivacyControlEnabled,
-            privacySignalRevision = privacySignalRevision.coerceAtLeast(0L),
-            animationsEnabled = animationsEnabled,
-            animationPolicyRevision = animationPolicyRevision.coerceAtLeast(0L),
-            blockThirdPartyCookies = blockThirdPartyCookies,
-            allowThirdPartyCookiesForSite = allowThirdPartyCookiesForSite,
-            trimCrossSiteReferrer = trimCrossSiteReferrer,
-            strictBlocking = strictBlocking,
-            engineTrackingProtection = engineTrackingProtection,
-            globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
-            topInsetPx = topInsetPx.coerceAtLeast(0),
-            navigationGeneration = navigationGeneration.coerceAtLeast(0),
-            scrollMetricsEnabled = scrollMetricsEnabled,
-            inlineMediaPlayerEnabled = inlineMediaPlayerEnabled,
-            inlineMediaPlayerMode = InlineMediaPlayerMode.fromStableId(
+        return GeckoPrivacyPolicy(
+            blocking = PrivacyBlockingPolicy(
+                pageHost = pageHost,
+                blockAdsAndTrackers = false,
+                hideCookieConsent = hideCookieConsent,
+                cookieBannerRemovalDisabled = cookieBannerRemovalDisabled,
+                pausedHosts = pausedHosts,
+                candyRules = emptyList(),
+                doNotTrackEnabled = doNotTrackEnabled,
+                globalPrivacyControlEnabled = globalPrivacyControlEnabled,
+                privacySignalRevision = privacySignalRevision.coerceAtLeast(0L),
+                blockThirdPartyCookies = blockThirdPartyCookies,
+                allowThirdPartyCookiesForSite = allowThirdPartyCookiesForSite,
+                trimCrossSiteReferrer = trimCrossSiteReferrer,
+                strictBlocking = strictBlocking,
+                engineTrackingProtection = engineTrackingProtection,
+                globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
+                compatibilityRequestHosts = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
+            ),
+            chrome = PageChromePolicy(
+                animationsEnabled = animationsEnabled,
+                animationPolicyRevision = animationPolicyRevision.coerceAtLeast(0L),
+                topInsetPx = topInsetPx.coerceAtLeast(0),
+                navigationGeneration = navigationGeneration.coerceAtLeast(0),
+                scrollMetricsEnabled = scrollMetricsEnabled,
+                safeAreaLayoutQuietPeriodMillis = developerSettings.safeAreaLayoutQuietPeriodMillis,
+                safeAreaRequiredFailureCount = developerSettings.safeAreaRequiredFailureCount,
+                hiddenDistractions = hiddenDistractions.filter(HiddenDistractionsRules::isValidSelector)
+                    .takeLast(HiddenDistractionsRules.MAX_SELECTORS_PER_SITE),
+            ),
+            inlineMediaEnabled = inlineMediaPlayerEnabled,
+            inlineMediaMode = InlineMediaPlayerMode.fromStableId(
                 inlineMediaPlayerMode,
             ).stableId,
-            inlineMediaPlayerActionLabel = inlineMediaPlayerActionLabel.take(80),
-            inlineMediaPlayerPlayLabel = inlineMediaPlayerPlayLabel.take(80),
-            inlineMediaPlayerPauseLabel = inlineMediaPlayerPauseLabel.take(80),
-            inlineMediaPlayerSeekLabel = inlineMediaPlayerSeekLabel.take(80),
-            inlineMediaPlayerEnterFullscreenLabel =
-                inlineMediaPlayerEnterFullscreenLabel.take(80),
-            inlineMediaPlayerExitFullscreenLabel =
-                inlineMediaPlayerExitFullscreenLabel.take(80),
-            inlineMediaPlayerCloseLabel = inlineMediaPlayerCloseLabel.take(80),
-            inlineMediaPlayerShowControlsLabel = inlineMediaPlayerShowControlsLabel.take(80),
-            inlineMediaPlayerHideControlsLabel = inlineMediaPlayerHideControlsLabel.take(80),
-            safeAreaLayoutQuietPeriodMillis =
-                developerSettings.safeAreaLayoutQuietPeriodMillis,
-            safeAreaRequiredFailureCount = developerSettings.safeAreaRequiredFailureCount,
-            hiddenDistractions = hiddenDistractions.filter(HiddenDistractionsRules::isValidSelector)
-                .takeLast(HiddenDistractionsRules.MAX_SELECTORS_PER_SITE),
+            inlineMediaStrings = InlineMediaStrings(
+                actionLabel = inlineMediaPlayerActionLabel.take(80),
+                playLabel = inlineMediaPlayerPlayLabel.take(80),
+                pauseLabel = inlineMediaPlayerPauseLabel.take(80),
+                seekLabel = inlineMediaPlayerSeekLabel.take(80),
+                enterFullscreenLabel = inlineMediaPlayerEnterFullscreenLabel.take(80),
+                exitFullscreenLabel = inlineMediaPlayerExitFullscreenLabel.take(80),
+                closeLabel = inlineMediaPlayerCloseLabel.take(80),
+                showControlsLabel = inlineMediaPlayerShowControlsLabel.take(80),
+                hideControlsLabel = inlineMediaPlayerHideControlsLabel.take(80),
+            ),
         )
     }
 }

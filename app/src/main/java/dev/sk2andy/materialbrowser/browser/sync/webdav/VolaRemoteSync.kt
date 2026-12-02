@@ -7,8 +7,10 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.transfer.LocalTransferLibraryRules
 import dev.sk2andy.materialbrowser.browser.transfer.localTransferDeviceName
+import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.sync.webdav.AndroidWebDavSyncStore
 import dev.sk2andy.materialbrowser.shared.sync.webdav.RemoteSyncPort
 import dev.sk2andy.materialbrowser.shared.sync.webdav.WebDavBookmarkChanges
@@ -24,15 +26,16 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * The app's one WebDAV sync (V27): network and keystore work on one background thread, the
- * library on the main thread, a sync when Vola comes to the foreground and when it leaves it
- * (the process lifecycle, so switching between Vola's own screens does not count). GeckoView
- * builds only; the screens take [port], and a System WebView build shows
+ * The app's one WebDAV sync (V27): network, keystore, and bookmark persistence on one background
+ * thread, UI reloads posted to the main thread, a sync when Vola comes to the foreground and when
+ * it leaves it (the process lifecycle, so switching between Vola's own screens does not count).
+ * GeckoView builds only; the screens take [port], and a System WebView build shows
  * [RemoteSyncPort.Unavailable].
  */
 internal object VolaRemoteSync {
     @Volatile
     private var instance: WebDavRemoteSync? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var observing = false
 
     /** The sync, created on first use; call on the main thread. */
@@ -46,7 +49,13 @@ internal object VolaRemoteSync {
      */
     fun attach(context: Context, controller: BrowserController) {
         val port = port(context)
-        port.attach(ControllerLibrary(controller, context.applicationContext))
+        port.attach(
+            ControllerLibrary(
+                host = BrowserControllerHost(WeakReference(controller)),
+                context = context.applicationContext,
+                postMain = mainHandler::post,
+            ),
+        )
         if (observing) return
         observing = true
         ProcessLifecycleOwner.get().lifecycle.addObserver(
@@ -60,7 +69,6 @@ internal object VolaRemoteSync {
 
     private fun create(context: Context): WebDavRemoteSync {
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "vola-webdav-sync").apply { isDaemon = true } }
-        val mainHandler = Handler(Looper.getMainLooper())
         val runner = object : WebDavSyncRunner {
             override fun background(block: () -> Unit) = worker.execute(block)
 
@@ -77,36 +85,62 @@ internal object VolaRemoteSync {
         )
     }
 
+    internal interface LibraryHost {
+        val store: BrowserSessionStore?
+        val activeProfileId: String
+        val activeTabs: List<BrowserTab>
+        fun reloadFavorites()
+    }
+
+    private class BrowserControllerHost(
+        private val controllerReference: WeakReference<BrowserController>,
+    ) : LibraryHost {
+        override val store: BrowserSessionStore?
+            get() = controllerReference.get()?.store
+
+        override val activeProfileId: String
+            get() = controllerReference.get()?.activeProfileId.orEmpty()
+
+        override val activeTabs: List<BrowserTab>
+            get() = controllerReference.get()?.activeTabs.orEmpty()
+
+        override fun reloadFavorites() {
+            controllerReference.get()?.reloadFavorites()
+        }
+    }
+
     /**
      * The active profile's open web tabs and favorites. The sync belongs to the profile that was
      * active when it connected; while another profile is active it waits, so that profile's
      * favorites are never taken for deletions of the synced ones.
      */
-    private class ControllerLibrary(controller: BrowserController, private val context: Context) : WebDavSyncLibrary {
-        /** Weak: the sync lives as long as the process, the controller only as long as its activity. */
-        private val controllerReference = WeakReference(controller)
-
+    internal class ControllerLibrary(
+        private val host: LibraryHost,
+        private val context: Context,
+        private val postMain: (() -> Unit) -> Unit,
+    ) : WebDavSyncLibrary {
         /** The bookmarks the last [local] handed out, to notice an edit made while the sync ran. */
+        @Volatile
         private var snapshot: List<LocalTransferBookmark>? = null
 
-        override fun currentScope(): String = controllerReference.get()?.activeProfileId.orEmpty()
+        override fun currentScope(): String = host.activeProfileId
 
         override fun local(scope: String): WebDavLocalState? {
-            val controller = controllerReference.get() ?: return null
-            if (scope != controller.activeProfileId) return null
-            val bookmarks = LocalTransferLibraryRules.bookmarks(controller.store.loadFavoriteLibrary(scope))
+            val store = host.store ?: return null
+            if (scope != host.activeProfileId) return null
+            val bookmarks = LocalTransferLibraryRules.bookmarks(store.loadFavoriteLibrary(scope))
             snapshot = bookmarks
-            return WebDavLocalState(localTransferDeviceName(context), LocalTransferLibraryRules.tabs(controller.activeTabs), bookmarks)
+            return WebDavLocalState(localTransferDeviceName(context), LocalTransferLibraryRules.tabs(host.activeTabs), bookmarks)
         }
 
         /**
-         * Applies [changes] when the favorites are still as [local] read them. After an edit made
-         * meanwhile it applies nothing and answers with that earlier state, so the next sync sees
-         * the edit as an edit: a bookmark deleted meanwhile becomes a deletion, an added one an addition.
+         * Applies [changes] on the sync worker when the favorites are still as [local] read them.
+         * After an edit made meanwhile it applies nothing and answers with that earlier state, so
+         * the next sync sees the edit as an edit: a bookmark deleted meanwhile becomes a deletion,
+         * an added one an addition.
          */
         override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
-            val controller = controllerReference.get() ?: return snapshot.orEmpty()
-            val store = controller.store
+            val store = host.store ?: return snapshot.orEmpty()
             val current = store.loadFavoriteLibrary(scope)
             val before = LocalTransferLibraryRules.bookmarks(current)
             val read = snapshot ?: before
@@ -116,7 +150,9 @@ internal object VolaRemoteSync {
                 WebDavFavoriteRules.apply(current, changes, System.currentTimeMillis()) { UUID.randomUUID().toString() }
             }.getOrNull() ?: return before
             if (!store.saveFavoriteLibraryCommitted(next, current, scope)) return before
-            if (scope == controller.activeProfileId) controller.reloadFavorites()
+            postMain {
+                if (host.store != null && scope == host.activeProfileId) host.reloadFavorites()
+            }
             return LocalTransferLibraryRules.bookmarks(next)
         }
     }
