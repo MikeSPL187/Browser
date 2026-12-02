@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -374,7 +375,7 @@ private fun WebMonthPickerSection(
     val minMonth = remember(prompt.minValue) { WebDateTimePromptRules.parseMonth(prompt.minValue) }
     val maxMonth = remember(prompt.maxValue) { WebDateTimePromptRules.parseMonth(prompt.maxValue) }
     var displayYear by remember(prompt.id) { mutableIntStateOf(initialMonth.year) }
-    val locale = Locale.getDefault()
+    val locale = LocalConfiguration.current.locales[0]
 
     Column(
         modifier = Modifier
