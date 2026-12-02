@@ -46,8 +46,8 @@ import dev.sk2andy.materialbrowser.ui.passwords.PasswordFindingV5
 import dev.sk2andy.materialbrowser.ui.passwords.PasswordHealthV5
 import dev.sk2andy.materialbrowser.ui.passwords.PasswordsRules
 import dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import java.security.SecureRandom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -239,7 +239,7 @@ class PasswordsActivity : FragmentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(settings = appearanceSettings, workspaceAccent = workspaceAccent) {
+            V5ActivityRoot(settings = appearanceSettings, workspaceAccent = workspaceAccent) {
                 // V28 B3: the screens take the v5 palette, type and shapes through Material.
                 ProvideV5SettingsSkin() {
                     Content()

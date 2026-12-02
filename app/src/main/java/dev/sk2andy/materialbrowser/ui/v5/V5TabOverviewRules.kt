@@ -40,12 +40,54 @@ enum class V5OverviewEmpty {
 }
 
 object V5TabOverviewRules {
+    /** Accessibility threshold where narrow screens drop from two tab cards to a single column. */
+    const val NARROW_LARGE_FONT_SCALE = 1.8f
+    const val NARROW_WIDTH_DP = 360f
+
     /**
      * Cards a row in [availableWidthPx]: two on a phone, more as the window widens, each at least
      * [minCardPx] wide with [gapPx] between them.
      */
     fun columns(availableWidthPx: Int, minCardPx: Int, gapPx: Int): Int =
         maxOf(V5Sizes.TAB_COLUMNS_PHONE, (availableWidthPx + gapPx) / (minCardPx + gapPx).coerceAtLeast(1))
+
+    /** Tablet & foldable-aware grid column count adapting cleanly across Compact/Medium/Expanded and large fonts. */
+    fun columnsForWindow(
+        availableWidthDp: Float,
+        windowWidthDp: Float,
+        minCardWidthDp: Float,
+        gapDp: Float,
+        fontScale: Float = 1f,
+    ): Int {
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && windowWidthDp < NARROW_WIDTH_DP) {
+            return 1
+        }
+        return V5TabletLayoutRules.overviewColumns(
+            availableWidthDp = availableWidthDp,
+            windowWidthDp = windowWidthDp,
+            minCardWidthDp = minCardWidthDp,
+            gapDp = gapDp,
+        )
+    }
+
+    /**
+     * Cards a row for [widthDp] at system [fontScale]: drops to a single column on narrow screens
+     * (< 360 dp) at 180%+ font scale so card titles and controls remain legible.
+     */
+    fun columns(
+        widthDp: Float,
+        fontScale: Float = 1f,
+        minCardDp: Float = V5Sizes.tabCardMinWidth.value,
+        gapDp: Float = V5Sizes.tabGridGap.value,
+    ): Int {
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && widthDp < NARROW_WIDTH_DP) {
+            return 1
+        }
+        return maxOf(
+            V5Sizes.TAB_COLUMNS_PHONE,
+            ((widthDp + gapDp) / (minCardDp + gapDp).coerceAtLeast(1f)).toInt(),
+        )
+    }
 
     /**
      * How many stagger steps a card at [index] waits on entering the overview (canvas

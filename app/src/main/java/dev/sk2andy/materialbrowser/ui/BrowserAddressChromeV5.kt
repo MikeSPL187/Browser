@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -20,6 +21,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.TextFieldValue
 import dev.sk2andy.materialbrowser.data.FavoriteFaviconRepository
@@ -37,13 +39,18 @@ import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTintSetting
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTints
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
+import dev.sk2andy.materialbrowser.ui.v5.LocalV5BarColors
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressCompletionRules
 import dev.sk2andy.materialbrowser.ui.v5.V5AddressEditor
 import dev.sk2andy.materialbrowser.ui.v5.V5BarGestures
@@ -95,6 +102,14 @@ internal fun BrowserV5Bar(
     modifier: Modifier = Modifier,
     /** What an address bar command just answered, shown above the bar (V28, B6b). */
     commandFeedback: AddressCommandFeedback? = null,
+    /** When true, docks the compact bar at the top of the screen. */
+    dockAtTop: Boolean = false,
+    /** Neighbour tab during horizontal swipe for live OKLab bar tint blending. */
+    adjacentTab: BrowserTab? = null,
+    /** Cached site theme-color of [adjacentTab], hoisted by the caller across bar mounts. */
+    adjacentSiteColor: Int? = null,
+    /** Current horizontal swipe fraction in `0f..1f`. */
+    tabSwipeFraction: () -> Float = { 0f },
 ) {
     val tab = selectedTab
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
@@ -131,6 +146,24 @@ internal fun BrowserV5Bar(
         val accentArgb = V5Theme.colors.accent.toArgb()
         val view = LocalView.current
         val tint = remember(siteColor, chrome, label) { V5SiteTints.of(siteColor, chrome, label) }
+        val adjacentColor = adjacentTab
+            ?.takeIf { siteTint }
+            ?.takeUnless { it.isIncognito || it.url == BLANK_URL || it.error != null || it.failureKind != null }
+            ?.let { adjacentSiteColor }
+        val adjacentTint = remember(adjacentTab?.id, adjacentColor, darkShell, chrome, label) {
+            adjacentTab?.let { adj ->
+                if (adj.isIncognito == tab.isIncognito) {
+                    V5SiteTints.of(adjacentColor, chrome, label)
+                } else {
+                    val adjColors = when {
+                        adj.isIncognito -> V5Colors.privateBrowsing()
+                        darkShell -> V5Colors.dark(controller.v5Accent)
+                        else -> V5Colors.light(controller.v5Accent)
+                    }
+                    V5SiteTints.of(adjacentColor, adjColors.chrome, adjColors.label)
+                }
+            }
+        }
         Box(modifier) {
             V5BottomBar(
                 state = state,
@@ -148,6 +181,9 @@ internal fun BrowserV5Bar(
                 },
                 onTabs = onTabs,
                 onBarPositioned = onBarPositioned,
+                dockAtTop = dockAtTop,
+                adjacentTint = adjacentTint,
+                tabSwipeFraction = tabSwipeFraction,
                 accessory = {
                     Column {
                         V5CommandNoticeAccessory(
@@ -168,10 +204,12 @@ internal fun BrowserV5Bar(
                     }
                 },
                 menuButton = {
-                    // On the site's color the accent may not show; the bar's own ink does.
+                    // On the site's color the accent may not show; the bar's own ink does,
+                    // tracking OKLab swipe blending via LocalV5BarColors.
+                    val bar = LocalV5BarColors.current
                     DownloadsMenuButton(
                         downloads = downloadRing,
-                        ink = if (!tint.neutral) tint.onTint else V5Theme.colors.accent,
+                        ink = if (!bar.isNeutral) bar.onTint else V5Theme.colors.accent,
                         onClick = { menuExpanded = true },
                     )
                 },
@@ -189,6 +227,13 @@ internal fun BrowserV5Bar(
             val distractions = controller.hiddenDistractions
             val picking = distractions.pickingTabId == tab.id
             BackHandler(enabled = picking) { distractions.stopPicking() }
+            val topBarClearance = (
+                if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) {
+                    V5Sizes.barLargeFont
+                } else {
+                    V5Sizes.bar
+                }
+            ) + V5Sizes.barProgress + V5Spacing.hairline
             V5DistractionsPanel(
                 visible = picking,
                 site = v5BarDomain(tab.url) ?: tab.url,
@@ -199,7 +244,9 @@ internal fun BrowserV5Bar(
                 onUndo = distractions::undoLastHide,
                 onShowHidden = { distractions.showAll(tab) },
                 onDone = distractions::stopPicking,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .then(if (dockAtTop) Modifier.padding(top = topBarClearance) else Modifier),
             )
             // A tap outlined a block: the card above the bar hides it, takes a larger one or lets go.
             V5DistractionChoice(
@@ -211,7 +258,11 @@ internal fun BrowserV5Bar(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
             // Vola's offer to translate the page, above the bar (canvas «Translate»).
-            BrowserTranslateOfferV5(controller = controller, tab = tab, modifier = Modifier.align(Alignment.BottomCenter))
+            BrowserTranslateOfferV5(
+                controller = controller,
+                tab = tab,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -249,6 +300,9 @@ internal fun BrowserV5AddressEditor(
     backdrop: Bitmap? = null,
     /** Cached live tab favicons keyed by page URL. */
     tabFaviconsByUrl: Map<String, Bitmap> = emptyMap(),
+    /** When true, anchors the editor field at the top with suggestions below. */
+    dockAtTop: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
@@ -347,6 +401,8 @@ internal fun BrowserV5AddressEditor(
             onVoiceStop = voice::stop,
             onVoiceCancel = voice::cancel,
             voiceLevel = voice::level,
+            dockAtTop = dockAtTop,
+            modifier = modifier,
             notice = commandFeedback?.let { feedback ->
                 V5CommandNotice(
                     text = feedback.localizedText(),

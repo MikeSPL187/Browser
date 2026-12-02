@@ -9,7 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.V5OverviewTestTags
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -180,7 +180,7 @@ class BrowserRootBackInstrumentedTest {
         onTabOverviewPortraitLockChanged: (Boolean) -> Unit = {},
     ) {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 BrowserScreen(
                     controller = browserController,
                     incomingBrowserNavigationRequestId =

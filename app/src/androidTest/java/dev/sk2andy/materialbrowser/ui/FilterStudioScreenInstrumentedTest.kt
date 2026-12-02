@@ -12,7 +12,7 @@ import dev.sk2andy.materialbrowser.blocking.CandyRule
 import dev.sk2andy.materialbrowser.blocking.CandyRuleAction
 import dev.sk2andy.materialbrowser.blocking.CandyRuleKind
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,7 +32,7 @@ class FilterStudioScreenInstrumentedTest {
             group = "Privacy X-Ray",
         ).copy(hitCount = 7)
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 FilterStudioScreen(
                     rules = listOf(rule),
                     profiles = listOf(BrowserProfile(id = "default", emoji = "🍬")),
@@ -66,7 +66,7 @@ class FilterStudioScreenInstrumentedTest {
     @Test
     fun emptyStudioExplainsPrimaryAndAdvancedActions() {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 FilterStudioScreen(
                     rules = emptyList(),
                     profiles = listOf(BrowserProfile(id = "default", emoji = "🍬")),

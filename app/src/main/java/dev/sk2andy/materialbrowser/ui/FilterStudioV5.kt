@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -43,7 +41,6 @@ import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -103,121 +100,118 @@ internal fun FilterStudioV5(
     // A deleted rule's page has nothing left to show: the list comes back.
     val open = rules.firstOrNull { it.id == openId }
     BackHandler { if (open != null) openId = null else onDismiss() }
-    val dark = MaterialTheme.colorScheme.background.luminance() < FILTER_STUDIO_DARK_SHELL_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag(FilterStudioTestTags.Screen),
+    ) {
+        V5PageBar(
+            title = open?.displayTarget() ?: stringResource(R.string.filter_studio_title),
+            onBack = { if (open != null) openId = null else onDismiss() },
+            actions = {
+                // «Add rule» on the list only.
+                if (open == null) {
+                    IconButton(
+                        onClick = { dialogs.addVisible = true },
+                        modifier = Modifier.testTag(FilterStudioTestTags.Add),
+                    ) {
+                        Icon(
+                            VolaIcons.Add,
+                            contentDescription = stringResource(R.string.filter_add_rule),
+                            tint = V5Theme.colors.accent,
+                        )
+                    }
+                }
+            },
+        )
         Column(
             Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .testTag(FilterStudioTestTags.Screen),
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = V5Spacing.space2, bottom = V5Spacing.space8)
+                .testTag(FilterStudioTestTags.Body),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
-            V5PageBar(
-                title = open?.displayTarget() ?: stringResource(R.string.filter_studio_title),
-                onBack = { if (open != null) openId = null else onDismiss() },
-                actions = {
-                    // «Add rule» on the list only.
-                    if (open == null) {
-                        IconButton(
-                            onClick = { dialogs.addVisible = true },
-                            modifier = Modifier.testTag(FilterStudioTestTags.Add),
-                        ) {
-                            Icon(
-                                VolaIcons.Add,
-                                contentDescription = stringResource(R.string.filter_add_rule),
-                                tint = V5Theme.colors.accent,
-                            )
-                        }
-                    }
-                },
-            )
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = V5Spacing.space2, bottom = V5Spacing.space8)
-                    .testTag(FilterStudioTestTags.Body),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
-            ) {
-                if (open == null) {
-                    RuleFinder(
-                        query = query,
-                        onQueryChange = { query = it },
-                        typeFilter = typeFilter,
-                        onTypeFilterChange = { typeFilter = it },
-                        profileOnly = profileOnly,
-                        onProfileOnlyChange = { profileOnly = it },
-                    )
-                    RuleList(
-                        rules = filtered,
-                        anyRules = rules.isNotEmpty(),
-                        onOpen = { openId = it.id },
-                    )
-                    RequestTest(
-                        input = liveInput,
-                        onInputChange = {
-                            liveInput = it
-                            liveDecision = null
-                        },
-                        result = liveDecision,
-                        onTest = { liveDecision = FilterStudioV5Test(onTest(liveInput)) },
-                    )
-                    Tools(
-                        onWebList = { dialogs.subscriptionVisible = true },
-                        onImport = { dialogs.importVisible = true },
-                        onExport = { dialogs.exportVisible = true },
-                    )
-                } else {
-                    RulePage(
-                        rule = open,
-                        profileLabel = open.profileId?.let { id ->
-                            FilterStudioV5Rules.profileOf(open, profiles)?.workspaceDisplayName() ?: id
-                        } ?: stringResource(R.string.filter_scope_global),
-                        onToggle = { onToggle(open.id, it) },
-                        onEdit = { dialogs.editingRule = open },
-                        onDelete = { deletingId = open.id },
-                    )
-                }
+            if (open == null) {
+                RuleFinder(
+                    query = query,
+                    onQueryChange = { query = it },
+                    typeFilter = typeFilter,
+                    onTypeFilterChange = { typeFilter = it },
+                    profileOnly = profileOnly,
+                    onProfileOnlyChange = { profileOnly = it },
+                )
+                RuleList(
+                    rules = filtered,
+                    anyRules = rules.isNotEmpty(),
+                    onOpen = { openId = it.id },
+                )
+                RequestTest(
+                    input = liveInput,
+                    onInputChange = {
+                        liveInput = it
+                        liveDecision = null
+                    },
+                    result = liveDecision,
+                    onTest = { liveDecision = FilterStudioV5Test(onTest(liveInput)) },
+                )
+                Tools(
+                    onWebList = { dialogs.subscriptionVisible = true },
+                    onImport = { dialogs.importVisible = true },
+                    onExport = { dialogs.exportVisible = true },
+                )
+            } else {
+                RulePage(
+                    rule = open,
+                    profileLabel = open.profileId?.let { id ->
+                        FilterStudioV5Rules.profileOf(open, profiles)?.workspaceDisplayName() ?: id
+                    } ?: stringResource(R.string.filter_scope_global),
+                    onToggle = { onToggle(open.id, it) },
+                    onEdit = { dialogs.editingRule = open },
+                    onDelete = { deletingId = open.id },
+                )
             }
         }
-        FilterStudioDialogs(
-            dialogs = dialogs,
-            subscriptionRules = subscriptionRules,
-            isIncognito = isIncognito,
-            profiles = profiles,
-            currentProfileId = currentProfileId,
-            onAdd = onAdd,
-            onUpdate = onUpdate,
-            onParseImport = onParseImport,
-            onApplyImport = onApplyImport,
-            onApplySubscription = onApplySubscription,
-            onExport = onExport,
-        )
-        val deleting = rules.firstOrNull { it.id == deletingId }
-        V5PromptSheet(
-            visible = deleting != null,
-            title = deleting?.let { stringResource(R.string.filter_v5_delete_title, it.displayTarget()) }.orEmpty(),
-            message = stringResource(R.string.filter_v5_delete_message),
-            actions = listOf(
-                V5PromptAction(
-                    label = stringResource(R.string.filter_delete_rule),
-                    role = V5PromptRole.Destructive,
-                    testTag = FilterStudioTestTags.DeleteConfirm,
-                    onClick = {
-                        deletingId = null
-                        if (deleting != null) {
-                            onDelete(deleting.id)
-                            openId = null
-                        }
-                    },
-                ),
-            ),
-            onDismiss = { deletingId = null },
-        )
     }
+    FilterStudioDialogs(
+        dialogs = dialogs,
+        subscriptionRules = subscriptionRules,
+        isIncognito = isIncognito,
+        profiles = profiles,
+        currentProfileId = currentProfileId,
+        onAdd = onAdd,
+        onUpdate = onUpdate,
+        onParseImport = onParseImport,
+        onApplyImport = onApplyImport,
+        onApplySubscription = onApplySubscription,
+        onExport = onExport,
+    )
+    val deleting = rules.firstOrNull { it.id == deletingId }
+    V5PromptSheet(
+        visible = deleting != null,
+        title = deleting?.let { stringResource(R.string.filter_v5_delete_title, it.displayTarget()) }.orEmpty(),
+        message = stringResource(R.string.filter_v5_delete_message),
+        actions = listOf(
+            V5PromptAction(
+                label = stringResource(R.string.filter_delete_rule),
+                role = V5PromptRole.Destructive,
+                testTag = FilterStudioTestTags.DeleteConfirm,
+                onClick = {
+                    deletingId = null
+                    if (deleting != null) {
+                        onDelete(deleting.id)
+                        openId = null
+                    }
+                },
+            ),
+        ),
+        onDismiss = { deletingId = null },
+    )
 }
 
 /** The last request test; [decision] null means no rule matched. */
@@ -451,5 +445,3 @@ internal object FilterStudioV5Rules {
         }
     }
 }
-
-private const val FILTER_STUDIO_DARK_SHELL_LUMINANCE = 0.5f

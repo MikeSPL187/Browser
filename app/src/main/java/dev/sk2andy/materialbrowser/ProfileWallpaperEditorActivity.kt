@@ -24,8 +24,8 @@ import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.ProfileWallpaperStore
 import dev.sk2andy.materialbrowser.ui.ProfileWallpaperEditorScreen
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,7 +102,7 @@ class ProfileWallpaperEditorActivity : ComponentActivity() {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(
+            V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
             ) {

@@ -2,14 +2,14 @@ package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.runtime.Composable
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.ProvideV5SettingsSkin
 
 /** V15d-5 under ui.v5: «Tabs» (with «More») and its More page, drawn by the v5 skin. */
 @Composable
 private fun TabSettingsV5Preview(layer: SettingsLayer) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         ProvideV5SettingsSkin() {
             TabsAndGesturesSettingsPage(
                 layer = layer,

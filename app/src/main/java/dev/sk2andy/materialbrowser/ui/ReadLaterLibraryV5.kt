@@ -1,6 +1,5 @@
 package dev.sk2andy.materialbrowser.ui
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -13,12 +12,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5Library
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryLeading
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryRow
@@ -116,9 +113,7 @@ internal fun ReadLaterLibraryV5(
         if (result != SnackbarResult.ActionPerformed) commit(id)
         pendingId = null
     }
-    val dark = MaterialTheme.colorScheme.background.luminance() < READ_LATER_DARK_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        V5Library(
+    V5Library(
             state = state,
             onSegmentChange = { segment ->
                 if (segment != V5LibrarySegment.ReadLater) {
@@ -147,7 +142,4 @@ internal fun ReadLaterLibraryV5(
             },
             snackbarHostState = snackbarHostState,
         )
-    }
 }
-
-private const val READ_LATER_DARK_LUMINANCE = 0.5f

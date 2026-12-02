@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -13,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
@@ -22,7 +20,6 @@ import dev.sk2andy.materialbrowser.browser.integration.PasswordsActivityContract
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5FirstRunDefaultBrowser
 import dev.sk2andy.materialbrowser.ui.v5.V5FirstRunGestures
 import dev.sk2andy.materialbrowser.ui.v5.V5FirstRunPromise
@@ -166,11 +163,9 @@ private fun V5FirstRunOverlay(controller: BrowserController, showIntro: Boolean,
             ),
         ),
     )
-    val dark = MaterialTheme.colorScheme.background.luminance() < V5_FIRST_RUN_DARK_LUMINANCE
-    VolaV5Theme(dark = dark, accent = controller.v5Accent) {
-        // Without system animations the pages only cross-fade (plan-v5.md, section 5).
-        val animated = V5Motion.animationsEnabled
-        AnimatedContent(
+    // Without system animations the pages only cross-fade (plan-v5.md, section 5).
+    val animated = V5Motion.rememberAnimationsEnabled()
+    AnimatedContent(
             targetState = stage,
             transitionSpec = {
                 if (animated) {
@@ -199,7 +194,4 @@ private fun V5FirstRunOverlay(controller: BrowserController, showIntro: Boolean,
                 )
             }
         }
-    }
 }
-
-private const val V5_FIRST_RUN_DARK_LUMINANCE = 0.5f

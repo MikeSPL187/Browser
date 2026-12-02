@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -17,7 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -29,7 +27,6 @@ import dev.sk2andy.materialbrowser.data.FavoriteLibraryEntry
 import dev.sk2andy.materialbrowser.data.FavoriteMutation
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5Library
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryActions
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryLeading
@@ -163,77 +160,74 @@ internal fun FavoritesLibraryV5(
         },
         folder = library.folders.firstOrNull { it.id == folderId }?.title.takeIf { !searching },
     )
-    val dark = MaterialTheme.colorScheme.background.luminance() < FAVORITES_DARK_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        V5Library(
-            state = state,
-            onSegmentChange = { segment -> if (segment != V5LibrarySegment.Favorites) onSwitch(segment) },
-            onQueryChange = { query = it },
-            onOpen = { key ->
-                val favorite = byKey[key]
-                if (favorite != null) onOpen(favorite) else openFolderId = key
-            },
-            onDelete = { key -> byKey[key]?.let(delete) },
-            onRetry = {},
-            onClose = onClose,
-            onUp = { openFolderId = FavoritesLibraryV5Rules.parentOf(library, folderId) },
-            snackbarHostState = snackbarHostState,
-            onLongPress = { key -> if (key in entriesById) actionTargetId = key },
+    V5Library(
+        state = state,
+        onSegmentChange = { segment -> if (segment != V5LibrarySegment.Favorites) onSwitch(segment) },
+        onQueryChange = { query = it },
+        onOpen = { key ->
+            val favorite = byKey[key]
+            if (favorite != null) onOpen(favorite) else openFolderId = key
+        },
+        onDelete = { key -> byKey[key]?.let(delete) },
+        onRetry = {},
+        onClose = onClose,
+        onUp = { openFolderId = FavoritesLibraryV5Rules.parentOf(library, folderId) },
+        snackbarHostState = snackbarHostState,
+        onLongPress = { key -> if (key in entriesById) actionTargetId = key },
+    )
+    NewFolderSheet(
+        visible = creatingFolder,
+        onDismiss = { creatingFolder = false },
+        onCreate = { title -> onCreateFolder(folderId, title) },
+    )
+    val actionEntry = actionTargetId?.let(entriesById::get)
+    val canMoveActionEntry = actionEntry != null && (
+        actionEntry.parentFolderId != null ||
+            BrowsingFavoritesRules.validMoveDestinations(library, actionEntry.id).isNotEmpty()
         )
-        NewFolderSheet(
-            visible = creatingFolder,
-            onDismiss = { creatingFolder = false },
-            onCreate = { title -> onCreateFolder(folderId, title) },
-        )
-        val actionEntry = actionTargetId?.let(entriesById::get)
-        val canMoveActionEntry = actionEntry != null && (
-            actionEntry.parentFolderId != null ||
-                BrowsingFavoritesRules.validMoveDestinations(library, actionEntry.id).isNotEmpty()
-            )
-        FavoriteEntryActionsSheet(
-            entry = actionEntry,
-            canMove = canMoveActionEntry,
-            onDismiss = { actionTargetId = null },
-            onRenameFolder = { folder -> renamingFolderId = folder.id },
-            onEditFavorite = { favorite -> editingFavoriteId = favorite.id },
-            onMove = { entry -> movingEntryId = entry.id },
-            onDeleteFolder = { folder -> deletingFolderId = folder.id },
-            onDeleteFavorite = delete,
-        )
-        RenameFavoriteFolderSheet(
-            folder = renamingFolderId?.let { id -> library.folders.firstOrNull { it.id == id } },
-            onDismiss = { renamingFolderId = null },
-            onSave = onRenameFolder,
-        )
-        val deletingFolder = deletingFolderId?.let { id -> library.folders.firstOrNull { it.id == id } }
-        DeleteFavoriteFolderSheet(
-            folder = deletingFolder,
-            childCount = deletingFolder?.let { folder ->
-                library.entries.count { it.parentFolderId == folder.id }
-            } ?: 0,
-            onDismiss = { deletingFolderId = null },
-            onConfirm = onDeleteFolder,
-        )
-        EditFavoriteSheet(
-            favorite = editingFavoriteId?.let { id -> library.favorites.firstOrNull { it.id == id } },
-            onDismiss = { editingFavoriteId = null },
-            onSave = onEditFavorite,
-        )
-        val movingEntry = movingEntryId?.let(entriesById::get)
-        FavoriteFolderPickerSheet(
-            visible = movingEntry != null,
-            title = stringResource(R.string.v5_favorites_move_to_folder),
-            currentFolderId = movingEntry?.parentFolderId,
-            folders = movingEntry?.let { entry ->
-                BrowsingFavoritesRules.validMoveDestinations(library, entry.id)
-            } ?: emptyList(),
-            onDismiss = { movingEntryId = null },
-            onSelectFolder = { destinationId ->
-                val id = movingEntry?.id
-                if (id != null) onMoveEntry(id, destinationId)
-            },
-        )
-    }
+    FavoriteEntryActionsSheet(
+        entry = actionEntry,
+        canMove = canMoveActionEntry,
+        onDismiss = { actionTargetId = null },
+        onRenameFolder = { folder -> renamingFolderId = folder.id },
+        onEditFavorite = { favorite -> editingFavoriteId = favorite.id },
+        onMove = { entry -> movingEntryId = entry.id },
+        onDeleteFolder = { folder -> deletingFolderId = folder.id },
+        onDeleteFavorite = delete,
+    )
+    RenameFavoriteFolderSheet(
+        folder = renamingFolderId?.let { id -> library.folders.firstOrNull { it.id == id } },
+        onDismiss = { renamingFolderId = null },
+        onSave = onRenameFolder,
+    )
+    val deletingFolder = deletingFolderId?.let { id -> library.folders.firstOrNull { it.id == id } }
+    DeleteFavoriteFolderSheet(
+        folder = deletingFolder,
+        childCount = deletingFolder?.let { folder ->
+            library.entries.count { it.parentFolderId == folder.id }
+        } ?: 0,
+        onDismiss = { deletingFolderId = null },
+        onConfirm = onDeleteFolder,
+    )
+    EditFavoriteSheet(
+        favorite = editingFavoriteId?.let { id -> library.favorites.firstOrNull { it.id == id } },
+        onDismiss = { editingFavoriteId = null },
+        onSave = onEditFavorite,
+    )
+    val movingEntry = movingEntryId?.let(entriesById::get)
+    FavoriteFolderPickerSheet(
+        visible = movingEntry != null,
+        title = stringResource(R.string.v5_favorites_move_to_folder),
+        currentFolderId = movingEntry?.parentFolderId,
+        folders = movingEntry?.let { entry ->
+            BrowsingFavoritesRules.validMoveDestinations(library, entry.id)
+        } ?: emptyList(),
+        onDismiss = { movingEntryId = null },
+        onSelectFolder = { destinationId ->
+            val id = movingEntry?.id
+            if (id != null) onMoveEntry(id, destinationId)
+        },
+    )
 }
 
 /** «New folder»: a name, created in the open folder; an empty name creates nothing. */
@@ -274,5 +268,3 @@ private fun NewFolderSheet(visible: Boolean, onDismiss: () -> Unit, onCreate: (S
 
 private fun hostOf(url: String): String =
     runCatching { URI(url).host?.removePrefix("www.") }.getOrNull()?.takeIf(String::isNotBlank) ?: url
-
-private const val FAVORITES_DARK_LUMINANCE = 0.5f

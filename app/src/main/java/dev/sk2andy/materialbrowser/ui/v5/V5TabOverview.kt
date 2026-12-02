@@ -91,8 +91,11 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5WindowSizeClass
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -193,6 +196,8 @@ fun V5TabOverview(
     onRecentlyClosed: (() -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
+    val windowSizeClass = currentV5WindowSizeClass()
+    val margin = windowSizeClass.horizontalMargin
     val items = remember(state.cards, state.groups, state.query) {
         V5OverviewGroupRules.items(state.cards.map { it.id }, state.groups, searching = state.query.isNotBlank())
     }
@@ -217,8 +222,9 @@ fun V5TabOverview(
                 onCloseAll = onCloseAll,
                 canCloseAll = state.cards.any(V5TabCard::closable),
                 onRecentlyClosed = onRecentlyClosed.takeUnless { state.privateSegment },
+                margin = margin,
             )
-            Segments(state.privateSegment, state.counts, onSegmentChange)
+            Segments(state.privateSegment, state.counts, onSegmentChange, margin = margin)
             // Another profile's tabs come in from the side they were paged from.
             Box(Modifier.weight(1f).fillMaxWidth().v5ProfileSlide(state.profileDots?.active)) {
                 if (lock != null) {
@@ -237,7 +243,7 @@ fun V5TabOverview(
                     val openedAt = remember { SystemClock.uptimeMillis() }
                     val selectedIndex = items.indexOfFirst { item -> item is V5OverviewItem.Card && cardsById[item.id]?.selected == true }
                     LazyVerticalGrid(
-                        columns = V5OverviewColumns,
+                        columns = remember(windowSizeClass) { V5OverviewColumns(windowSizeClass) },
                         // The grid opens on the selected card, so the page's card is on screen for the hero.
                         state = rememberLazyGridState(
                             initialFirstVisibleItemIndex = V5OverviewGroupRules.indexOf(
@@ -247,8 +253,8 @@ fun V5TabOverview(
                         ),
                         modifier = Modifier.fillMaxSize().v5GroupFrames(frames),
                         contentPadding = PaddingValues(
-                            start = V5Spacing.marginPhone,
-                            end = V5Spacing.marginPhone,
+                            start = margin,
+                            end = margin,
                             top = V5Spacing.space3,
                             bottom = V5Spacing.space3,
                         ),
@@ -397,13 +403,14 @@ private fun Header(
     onCloseAll: () -> Unit,
     canCloseAll: Boolean,
     onRecentlyClosed: (() -> Unit)? = null,
+    margin: Dp = V5Spacing.marginPhone,
 ) {
     val colors = V5Theme.colors
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = V5Spacing.marginPhone, end = V5Spacing.space2, top = V5Spacing.space2),
+            .padding(start = margin, end = V5Spacing.space2, top = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
@@ -416,7 +423,12 @@ private fun Header(
         )
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(VolaIcons.MoreHoriz, contentDescription = stringResource(R.string.cd_more_options), tint = colors.label)
+                Icon(
+                    VolaIcons.MoreHoriz,
+                    contentDescription = stringResource(R.string.cd_more_options),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
             // «More» offers recently closed tabs and closing every tab here.
             V5PromptSheet(
@@ -457,12 +469,17 @@ private fun Header(
 }
 
 @Composable
-private fun Segments(privateSegment: Boolean, counts: V5OverviewCounts, onChange: (Boolean) -> Unit) {
+private fun Segments(
+    privateSegment: Boolean,
+    counts: V5OverviewCounts,
+    onChange: (Boolean) -> Unit,
+    margin: Dp = V5Spacing.marginPhone,
+) {
     val colors = V5Theme.colors
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = V5Spacing.marginPhone, end = V5Spacing.marginPhone, top = V5Spacing.space3)
+            .padding(start = margin, end = margin, top = V5Spacing.space3)
             .clip(V5Theme.shapes.full)
             .background(colors.fill)
             .padding(V5Spacing.space1)
@@ -766,7 +783,12 @@ private fun Toolbar(
                     .testTag(V5OverviewTestTags.NewTab),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(VolaIcons.Add, contentDescription = stringResource(R.string.cd_new_tab), tint = colors.label)
+                Icon(
+                    VolaIcons.Add,
+                    contentDescription = stringResource(R.string.cd_new_tab),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
         } else {
             // The bar keeps its layout: the chip stays centered.
@@ -874,10 +896,18 @@ private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Flo
     return entrance
 }
 
-/** Two cards a row on a phone, more on a wider window ([V5TabOverviewRules.columns]); cells share the rest. */
-private object V5OverviewColumns : GridCells {
+/** Two cards a row on a phone (one on narrow screens at 180%+ font), more on Medium/Expanded ([V5TabOverviewRules.columnsForWindow]). */
+private data class V5OverviewColumns(
+    private val windowSizeClass: V5WindowSizeClass,
+) : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = V5TabOverviewRules.columns(availableSize, V5Sizes.tabCardMinWidth.roundToPx(), spacing)
+        val count = V5TabOverviewRules.columnsForWindow(
+            availableWidthDp = availableSize.toDp().value,
+            windowWidthDp = windowSizeClass.widthDp,
+            minCardWidthDp = V5Sizes.tabCardMinWidth.value,
+            gapDp = spacing.toDp().value,
+            fontScale = fontScale,
+        )
         val cells = availableSize - spacing * (count - 1)
         return List(count) { index -> cells / count + if (index < cells % count) 1 else 0 }
     }

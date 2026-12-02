@@ -10,7 +10,6 @@ import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
-import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.core.Animatable
@@ -47,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -101,8 +99,8 @@ import dev.sk2andy.materialbrowser.reader.ReaderStudioSession
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
-import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
-import dev.sk2andy.materialbrowser.ui.theme.auraBrush
+import dev.sk2andy.materialbrowser.ui.theme.v5.ProvideV5WindowSizeClass
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import eightbitlab.com.blurview.BlurTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -301,10 +299,8 @@ internal fun BrowserScreen(
     var liveFrameTabId by liveFrameTabIdState
     val reportLiveFrame = remember { { tabId: String -> liveFrameTabIdState.value = tabId } }
     val tabHandoffAlpha = remember { Animatable(1f) }
-    val settingsBackProgress = remember { Animatable(0f) }
-    var settingsPredictiveBackCommitted by remember { mutableStateOf(false) }
+    val predictiveBackState = rememberPredictiveBackMotionState()
     val backAnimationScope = rememberCoroutineScope()
-    var settingsBackEdgeSign by remember { mutableIntStateOf(1) }
     val overviewDestinationChromeVisible by remember {
         derivedStateOf {
             overviewEntryHeroCompleted &&
@@ -325,14 +321,6 @@ internal fun BrowserScreen(
         ?.newTabWallpaper
         ?.let { wallpaper ->
             controller.activeProfileWallpaperBitmap
-                ?.takeIf { bitmap -> !bitmap.isRecycled }
-                ?.asImageBitmap()
-                ?.let { bitmap -> ProfileWallpaperRuntime(bitmap, wallpaper) }
-        }
-    val tabSwitcherWallpaperRuntime = activeLocalProfile
-        ?.tabSwitcherWallpaper
-        ?.let { wallpaper ->
-            controller.activeProfileTabSwitcherWallpaperBitmap
                 ?.takeIf { bitmap -> !bitmap.isRecycled }
                 ?.asImageBitmap()
                 ?.let { bitmap -> ProfileWallpaperRuntime(bitmap, wallpaper) }
@@ -359,13 +347,6 @@ internal fun BrowserScreen(
     }
     val linkPeekAddressBarExpanded = controller.contentActions.isLinkPeekVisible ||
         keepLinkPeekAddressBarExpanded
-    val blankTabModeProgress = rememberBlankTabModeProgress(
-        tabId = selectedTab.id,
-        incognito = selectedTab.isIncognito,
-    )
-    var blankTabModeRevealOrigin by remember(selectedTab.id) {
-        mutableStateOf(Offset.Unspecified)
-    }
     val context = LocalContext.current
     val readerLibraryRepository = remember(context) { ReaderLibraryRepository.get(context) }
     val accessibilityManager = remember(context) {
@@ -1064,14 +1045,23 @@ internal fun BrowserScreen(
     )
     PredictiveBackHandler(enabled = currentBackTarget != BrowserBackTarget.System) { events ->
         val target = currentBackTarget
+        val channel = when (target) {
+            BrowserBackTarget.Settings -> predictiveBackState.settings
+            BrowserBackTarget.TabOverview -> predictiveBackState.tabOverview
+            BrowserBackTarget.AddressEditor -> predictiveBackState.addressEditor
+            BrowserBackTarget.ReaderStudio -> predictiveBackState.readerStudio
+            else -> null
+        }
         var receivedProgress = false
         try {
             events.collect { event ->
-                if (target == BrowserBackTarget.Settings) {
+                if (channel != null) {
                     receivedProgress = true
-                    settingsBackEdgeSign = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1 else -1
-                    settingsBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                    channel.snapProgress(event.progress, event.swipeEdge)
                 }
+            }
+            if (channel != null && receivedProgress) {
+                channel.animateCommit()
             }
             when (target) {
                 BrowserBackTarget.ReaderStudio -> {
@@ -1083,21 +1073,7 @@ internal fun BrowserScreen(
                 BrowserBackTarget.SettingsSubpage -> {
                     settingsDestination = settingsDestination.parent
                 }
-                BrowserBackTarget.Settings -> {
-                    settingsPredictiveBackCommitted = receivedProgress
-                    if (receivedProgress) {
-                        settingsBackProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = PredictiveBackMotion.remainingDurationMillis(
-                                    settingsBackProgress.value,
-                                ),
-                                easing = FastOutSlowInEasing,
-                            ),
-                        )
-                    }
-                    settingsVisible = false
-                }
+                BrowserBackTarget.Settings -> settingsVisible = false
                 BrowserBackTarget.AddressEditor -> addressEditorVisible = false
                 BrowserBackTarget.FindInPage -> controller.closeFindInPage()
                 BrowserBackTarget.TabOverview -> closeTabOverview()
@@ -1116,30 +1092,17 @@ internal fun BrowserScreen(
                 BrowserBackTarget.System -> Unit
             }
         } catch (cancellation: CancellationException) {
-            if (target == BrowserBackTarget.Settings) {
-                settingsPredictiveBackCommitted = false
-                backAnimationScope.launch {
-                    settingsBackProgress.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
-                    )
-                }
-            }
+            channel?.animateCancel(backAnimationScope)
             throw cancellation
         }
     }
-    LaunchedEffect(settingsVisible) {
-        if (settingsVisible) {
-            settingsPredictiveBackCommitted = false
-            if (settingsBackProgress.value > 0f) {
-                settingsBackProgress.snapTo(0f)
-            }
-        } else if (!settingsVisible && settingsBackProgress.value > 0f) {
-            delay(PredictiveBackMotion.EXIT_DURATION_MILLIS.toLong())
-            settingsBackProgress.snapTo(0f)
-            settingsPredictiveBackCommitted = false
-        }
-    }
+    BrowserPredictiveBackSyncEffects(
+        state = predictiveBackState,
+        settingsVisible = settingsVisible,
+        tabOverviewVisible = tabOverviewVisible,
+        addressEditorVisible = addressEditorVisible,
+        readerStudioVisible = readerStudioSession != null,
+    )
     LaunchedEffect(tabOverviewVisible) {
         currentTabOverviewPortraitLockChanged(tabOverviewVisible)
         if (!tabOverviewVisible) {
@@ -1172,6 +1135,14 @@ internal fun BrowserScreen(
         !linkPeekAddressBarExpanded &&
         commandFeedback == null &&
         !tabOverviewVisible
+    val chromeLayout = rememberBrowserChromeLayoutState(
+        controller = controller,
+        hideBrowserChrome = hideBrowserChrome ||
+            fullscreenVideoGestureState != null ||
+            firefoxExtensionOptionsTitle != null,
+    )
+    val tabletState = rememberBrowserTabletChromeState(chromeLayout.windowSizeClass)
+    val viewportHeightPx = tabletState.viewportHeightPx(chromeLayout, browserHeightPx)
     val pageFrames = rememberBrowserPageFrames(
         controller = controller,
         selectedTab = selectedTab,
@@ -1180,8 +1151,22 @@ internal fun BrowserScreen(
             firefoxExtensionOptionsTitle == null,
         addressBarDocked = addressBarDocked,
         addressBarCompactShown = addressBarCompactShown,
-        browserHeightPx = browserHeightPx,
+        browserHeightPx = viewportHeightPx,
+        tabletChromeVisible = chromeLayout.tabletChromeVisible,
+        compactBarAtTop = chromeLayout.compactBarAtTop,
     )
+    val onTabsAction: () -> Unit = {
+        if (addressEditorVisible) {
+            addressEditorVisible = false
+            overviewGestureScope.launch {
+                withFrameNanos { }
+                withFrameNanos { }
+                openTabOverview()
+            }
+        } else {
+            openTabOverview()
+        }
+    }
     val contentFramed = pageFrames.framed
     val contentFrame = pageFrames.primary
     val framedBottomBarTopPx = remember { mutableFloatStateOf(Float.NaN) }
@@ -1189,6 +1174,7 @@ internal fun BrowserScreen(
         context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.height()
     }
 
+    ProvideV5WindowSizeClass(chromeLayout.windowSizeClass) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1196,95 +1182,83 @@ internal fun BrowserScreen(
                 browserWidthPx = it.width.toFloat()
                 browserHeightPx = it.height.toFloat()
             }
-            .onGloballyPositioned { coordinates ->
-                browserRootBottomInWindowPx = coordinates.boundsInWindow().bottom.roundToInt()
-            }
-            .background(VolaTheme.auraBrush)
+            .onGloballyPositioned { browserRootBottomInWindowPx = it.boundsInWindow().bottom.roundToInt() }
+            .background(V5Theme.colors.background)
             .hiddenUnderModal(controller.contentActions.isLinkPeekVisible || LocalBrowserUnderFirstRun.current).linkGlancePageScale(),
     ) {
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
             Column(modifier = Modifier.fillMaxSize().hiddenUnderModal(settingsVisible || tabOverviewVisible || snoozedTabsVisible || (addressEditorVisible && !showInteractiveBlankStart))) {
                 if (showFirefoxExtensionOptionsChrome) {
-                    FirefoxExtensionOptionsTopBar(
-                        title = requireNotNull(firefoxExtensionOptionsTitle),
-                        onBack = controller::goBack,
-                    )
+                    FirefoxExtensionOptionsTopBar(title = requireNotNull(firefoxExtensionOptionsTitle), onBack = controller::goBack)
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(
-                            if (fullscreenVideoGestureState != null) {
-                                Color.Black
-                            } else {
-                                Color.Transparent
-                            },
-                        )
-                        .contentFramePadding(contentFrame),
-                ) {
-                    StartupComposition("Viewport") { BrowserViewport(
-                        controller = controller,
-                        fullscreenVideoGestureState = fullscreenVideoGestureState,
-                        webViewVideoOnlyPresentation = webViewVideoOnlyPresentation,
-                        videoOnlyPresentation = hideBrowserChrome,
-                        selectedTab = selectedTab,
-                        dragOffset = browserDragOffset,
-                        travelDistance = tabSwitchTravelPx,
-                        rootHeightPx = if (contentFramed) {
-                            (browserHeightPx - contentFrame.topPx - contentFrame.bottomPx)
-                                .coerceAtLeast(0f)
-                        } else {
-                            browserHeightPx
-                        },
-                        // Inside the card nothing overlaps the page from below.
-                        bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
-                        contentFramed = contentFramed,
-                        handoff = tabHandoff,
-                        handoffAlpha = tabHandoffAlpha.value,
-                        liveFrameTabId = liveFrameTabId,
-                        tabOverviewVisible = tabOverviewVisible,
-                        onLiveFrame = reportLiveFrame,
-                        onFavorite = { url ->
-                            addressEditorVisible = false
-                            controller.submitAddress(url)
-                        },
-                        onRetry = controller::retryFailedPage,
-                        onBlurTargetAttached = { target -> browserContentBlurTarget = target },
-                        onBlurTargetReleased = { target ->
-                            if (browserContentBlurTarget === target) browserContentBlurTarget = null
-                        },
-                    ) }
-                }
-            }
-        }
-        pageFrames.split?.let { split ->
-            if (!tabOverviewVisible) {
-                SplitCompanionPane(
+                BrowserTabletWorkspace(
                     controller = controller,
-                    layout = split,
-                    onActivate = controller::activateSplitCompanion,
-                )
+                    selectedTab = selectedTab,
+                    chromeLayout = chromeLayout,
+                    tabletState = tabletState,
+                    commandFeedback = commandFeedback,
+                    onAddress = openAddressEditor,
+                    onTabs = onTabsAction,
+                    onNewTab = { openNewTabAndEdit() },
+                    onNewPrivateTab = { openNewTabAndEdit(isIncognito = true) },
+                    onDownloads = onOpenDownloads,
+                    onPrivacyXRay = { privacyXRayTabId = selectedTab.id; permissionRadarOrigin = null },
+                    onReaderStudio = ::openReaderStudio,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .background(if (fullscreenVideoGestureState != null) Color.Black else Color.Transparent) // token-exempt: the video letterbox, moved here unchanged
+                            .contentFramePadding(contentFrame),
+                    ) {
+                        StartupComposition("Viewport") { BrowserViewport(
+                            controller = controller, fullscreenVideoGestureState = fullscreenVideoGestureState,
+                            webViewVideoOnlyPresentation = webViewVideoOnlyPresentation, videoOnlyPresentation = hideBrowserChrome,
+                            selectedTab = selectedTab, dragOffset = browserDragOffset, travelDistance = tabSwitchTravelPx,
+                            rootHeightPx = if (contentFramed) (viewportHeightPx - contentFrame.topPx - contentFrame.bottomPx).coerceAtLeast(0f) else viewportHeightPx,
+                            // Inside the card nothing overlaps the page from below.
+                            bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
+                            contentFramed = contentFramed, handoff = tabHandoff, handoffAlpha = tabHandoffAlpha.value,
+                            liveFrameTabId = liveFrameTabId, tabOverviewVisible = tabOverviewVisible, onLiveFrame = reportLiveFrame,
+                            onFavorite = { url -> addressEditorVisible = false; controller.submitAddress(url) },
+                            onRetry = controller::retryFailedPage,
+                            onBlurTargetAttached = { browserContentBlurTarget = it },
+                            onBlurTargetReleased = { if (browserContentBlurTarget === it) browserContentBlurTarget = null },
+                            topChromeCoversStatusBar = chromeLayout.topChromeCoversStatusBar,
+                            newTabTopInsetOverride = rememberBrowserNewTabTopInsetOverride(chromeLayout),
+                            overviewGestureProgress = overviewGestureProgress,
+                        ) }
+                    }
+                    pageFrames.split?.let { split ->
+                        if (!tabOverviewVisible) {
+                            SplitCompanionPane(
+                                controller = controller,
+                                layout = split,
+                                onActivate = controller::activateSplitCompanion,
+                            )
+                        }
+                    }
+                    if (contentFramed) {
+                        BrowserCardsMask(
+                            frames = pageFrames.split?.frames?.let { listOf(it.top, it.bottom) }
+                                ?: listOf(contentFrame),
+                            highlighted = pageFrames.split?.state?.activePane?.ordinal,
+                            coveredBottomPx = pageFrames.coveredBottomPx,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    pageFrames.split?.takeIf { !tabOverviewVisible }?.let { split ->
+                        SplitViewDivider(
+                            layout = split,
+                            heightPx = viewportHeightPx,
+                            onRatioChange = controller.splitView::updateRatio,
+                            onSwap = controller.splitView::swap,
+                            onClose = controller.splitView::close,
+                        )
+                    }
+                }
             }
         }
-        if (contentFramed) {
-            BrowserCardsMask(
-                frames = pageFrames.split?.frames?.let { listOf(it.top, it.bottom) }
-                    ?: listOf(contentFrame),
-                highlighted = pageFrames.split?.state?.activePane?.ordinal,
-                coveredBottomPx = pageFrames.coveredBottomPx,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        pageFrames.split?.takeIf { !tabOverviewVisible }?.let { split ->
-            SplitViewDivider(
-                layout = split,
-                heightPx = browserHeightPx,
-                onRatioChange = controller.splitView::updateRatio,
-                onSwap = controller.splitView::swap,
-                onClose = controller.splitView::close,
-            )
-        }
-
         controller.findInPageState
             ?.takeIf { firefoxExtensionOptionsTitle == null && !hideBrowserChrome }
             ?.let { findState ->
@@ -1337,18 +1311,7 @@ internal fun BrowserScreen(
             submitAddressOrCommand = ::submitAddressOrCommand,
             onLiveFrameCleared = { liveFrameTabId = null },
             onTabHandoffChanged = { tabHandoff = it },
-            onTabs = {
-                if (addressEditorVisible) {
-                    addressEditorVisible = false
-                    overviewGestureScope.launch {
-                        withFrameNanos { }
-                        withFrameNanos { }
-                        openTabOverview()
-                    }
-                } else {
-                    openTabOverview()
-                }
-            },
+            onTabs = onTabsAction,
             onOverviewGestureStarted = { overviewGestureSettleJob?.cancel() },
             onOverviewGestureCancelled = settleOverviewGesture,
             openNewTabAndEdit = { openNewTabAndEdit() },
@@ -1358,59 +1321,61 @@ internal fun BrowserScreen(
             onOpenDownloads = onOpenDownloads,
             onOpenHistory = onOpenHistory,
             onSettings = { openSettings(SettingsDestination.Home) },
-            onPrivacyXRay = {
-                privacyXRayTabId = selectedTab.id
-                permissionRadarOrigin = null
-            },
+            onPrivacyXRay = { privacyXRayTabId = selectedTab.id; permissionRadarOrigin = null },
             onReaderStudio = ::openReaderStudio,
+            chromeLayout = chromeLayout,
+            tabletState = tabletState,
+            addressEditorModifier = Modifier.predictiveBackSurface(predictiveBackState.addressEditor),
             ) }
         }
 
         readerStudioSession?.let { session ->
-            ReaderStudioScreen(
-                result = readerStudioResult,
-                sourceUrl = session.sourceUrl,
-                isPrivate = session.isPrivate,
-                repository = readerLibraryRepository,
-                initialSnapshot = readerStudioInitialSnapshot,
-                onRetry = {
-                    readerStudioInitialSnapshot = null
-                    readerStudioResult = null
-                    val requestId = ++readerStudioRequestId
-                    readerStudioSession = session.copy(requestId = requestId)
-                    controller.extractSelectedPageForReader { result ->
-                        if (ReaderStudioSessionRules.acceptsResult(
-                                readerStudioSession,
-                                requestId,
-                            )
-                        ) {
-                            readerStudioResult = result
+            Box(Modifier.fillMaxSize().predictiveBackSurface(predictiveBackState.readerStudio)) {
+                ReaderStudioScreen(
+                    result = readerStudioResult,
+                    sourceUrl = session.sourceUrl,
+                    isPrivate = session.isPrivate,
+                    repository = readerLibraryRepository,
+                    initialSnapshot = readerStudioInitialSnapshot,
+                    onRetry = {
+                        readerStudioInitialSnapshot = null
+                        readerStudioResult = null
+                        val requestId = ++readerStudioRequestId
+                        readerStudioSession = session.copy(requestId = requestId)
+                        controller.extractSelectedPageForReader { result ->
+                            if (ReaderStudioSessionRules.acceptsResult(
+                                    readerStudioSession,
+                                    requestId,
+                                )
+                            ) {
+                                readerStudioResult = result
+                            }
                         }
-                    }
-                },
-                onDismiss = {
-                    readerStudioSession = null
-                    readerStudioInitialSnapshot = null
-                },
-                onOpenOriginal = { url ->
-                    readerStudioSession = null
-                    readerStudioInitialSnapshot = null
-                    if (selectedTab.isIncognito && !session.isPrivate) {
-                        controller.createTab(initialUrl = url, isIncognito = false)
-                    } else if (url != selectedTab.url) {
-                        controller.openUrl(url)
-                    }
-                },
-                onOpenLink = { url ->
-                    readerStudioSession = null
-                    readerStudioInitialSnapshot = null
-                    if (selectedTab.isIncognito && !session.isPrivate) {
-                        controller.createTab(initialUrl = url, isIncognito = false)
-                    } else {
-                        controller.openUrl(url)
-                    }
-                },
-            )
+                    },
+                    onDismiss = {
+                        readerStudioSession = null
+                        readerStudioInitialSnapshot = null
+                    },
+                    onOpenOriginal = { url ->
+                        readerStudioSession = null
+                        readerStudioInitialSnapshot = null
+                        if (selectedTab.isIncognito && !session.isPrivate) {
+                            controller.createTab(initialUrl = url, isIncognito = false)
+                        } else if (url != selectedTab.url) {
+                            controller.openUrl(url)
+                        }
+                    },
+                    onOpenLink = { url ->
+                        readerStudioSession = null
+                        readerStudioInitialSnapshot = null
+                        if (selectedTab.isIncognito && !session.isPrivate) {
+                            controller.createTab(initialUrl = url, isIncognito = false)
+                        } else {
+                            controller.openUrl(url)
+                        }
+                    },
+                )
+            }
         }
 
         fun selectOverviewTab(tabId: String) {
@@ -1430,12 +1395,9 @@ internal fun BrowserScreen(
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
             if (afterFirstFrame || tabOverviewVisible) StartupComposition("TabOverview") { TabOverview(
                 controller = controller,
-                backgroundWallpaper = tabSwitcherWallpaperRuntime,
                 visible = tabOverviewVisible,
-                bottomBarTopPx = bottomBarTopPx,
                 onClose = closeTabOverview,
                 onSelect = ::selectOverviewTab,
-                onSelectDismissAnchor = ::selectOverviewTab,
                 onNewTab = {
                     val previousTabId = controller.selectedTabId
                     openNewTabAndEdit()
@@ -1446,17 +1408,6 @@ internal fun BrowserScreen(
                     openNewTabAndEdit(isIncognito = true)
                     if (controller.selectedTabId != previousTabId) closeTabOverview()
                 },
-                onOpenSettings = { openSettings(SettingsDestination.Home) },
-                onOpenSyncSettings = { openSettings(SettingsDestination.Sync) },
-                onEditProfileWallpaper = ::openProfileWallpaperEditor,
-                onConfigureCreatedProfile = { profileId, options ->
-                    configureProfile(
-                        profileId = profileId,
-                        wallpaperTargets = options.wallpaperTargets.toList(),
-                        protection = options.protection,
-                    )
-                },
-                destinationChromeVisible = overviewDestinationChromeVisible,
                 onEntryHeroStarted = { animated ->
                     overviewMorphJob?.cancel()
                     overviewMorphProgress.floatValue = 0f
@@ -1474,9 +1425,7 @@ internal fun BrowserScreen(
                     }
                 },
                 onEntryHeroCompleted = { overviewEntryHeroCompleted = true },
-                onExitHeroVisibilityChanged = { overviewExitHeroVisible = it },
-                onToggleFavoriteTab = toggleFavoriteWithFeedback,
-                onSnoozeTab = { tabId -> snoozeTabId = tabId },
+                modifier = Modifier.predictiveBackSurface(predictiveBackState.tabOverview),
             ) }
         }
 
@@ -1552,9 +1501,9 @@ internal fun BrowserScreen(
             controller = controller,
             visible = settingsVisible,
             destination = settingsDestination,
-            predictiveBackCommitted = settingsPredictiveBackCommitted,
-            predictiveBackProgress = settingsBackProgress.value,
-            predictiveBackEdgeSign = settingsBackEdgeSign,
+            predictiveBackCommitted = predictiveBackState.settings.committed,
+            predictiveBackProgress = predictiveBackState.settings.progress.value,
+            predictiveBackEdgeSign = predictiveBackState.settings.edgeSign,
             selectedTab = selectedTab,
             onDestinationChanged = { settingsDestination = it },
             onOpenPrivacyXRay = {
@@ -1622,6 +1571,7 @@ internal fun BrowserScreen(
             },
             onSnoozedTabsDismiss = { snoozedTabsVisible = false },
         ) }
+    }
     }
 
     if (afterFirstFrame) StartupComposition("TransientOverlays") { BrowserTransientOverlays(

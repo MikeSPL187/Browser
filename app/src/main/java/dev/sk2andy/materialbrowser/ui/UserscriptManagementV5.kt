@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -39,7 +37,6 @@ import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
-import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -85,109 +82,106 @@ internal fun UserscriptManagementV5(
         busy = false
         actionError = error
     }
-    val dark = MaterialTheme.colorScheme.background.luminance() < USERSCRIPT_DARK_SHELL_LUMINANCE
-    VolaV5Theme(dark = dark) {
-        val colors = V5Theme.colors
+    val colors = V5Theme.colors
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag(UserscriptManagementTestTags.Screen),
+    ) {
+        V5PageBar(
+            title = open?.name ?: stringResource(R.string.userscript_title),
+            onBack = { if (open != null) openId = null else onDismiss() },
+        )
         Column(
-            modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .testTag(UserscriptManagementTestTags.Screen),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = V5Spacing.space4, bottom = V5Spacing.space8)
+                .testTag(UserscriptManagementTestTags.List),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
-            V5PageBar(
-                title = open?.name ?: stringResource(R.string.userscript_title),
-                onBack = { if (open != null) openId = null else onDismiss() },
-            )
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = V5Spacing.space4, bottom = V5Spacing.space8)
-                    .testTag(UserscriptManagementTestTags.List),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
-            ) {
-                UserscriptManagementV5Rules.notices(isRuntimeSupported, actionError).forEach { notice ->
-                    Text(
-                        notice.text ?: stringResource(R.string.userscript_runtime_unsupported),
-                        style = V5Theme.type.footnote,
-                        color = colors.danger,
-                        modifier = Modifier
-                            .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
-                            .testTag(
-                                if (notice.text != null) {
-                                    UserscriptManagementTestTags.ActionError
-                                } else {
-                                    UserscriptManagementTestTags.RuntimeUnsupported
-                                },
-                            ),
-                    )
-                }
-                if (open == null) {
-                    UserscriptList(
-                        scripts = scripts,
-                        onDiscover = onDiscover,
-                        onAdd = {
-                            actionError = null
-                            editor = UserscriptEditorRequest(null, userscriptTemplate(newScriptName))
-                        },
-                        onImport = onImport,
-                        onOpen = {
-                            actionError = null
-                            openId = it.id
-                        },
-                    )
-                } else {
-                    UserscriptPage(
-                        script = open,
-                        busy = busy,
-                        onToggle = { enabled ->
-                            busy = true
-                            actionError = null
-                            onToggle(open.id, enabled, finish)
-                        },
-                        onSetFrameScope = { scope ->
-                            busy = true
-                            actionError = null
-                            onSetFrameScope(open.id, scope, finish)
-                        },
-                        onEdit = {
-                            actionError = null
-                            editor = UserscriptEditorRequest(open.id, open.source)
-                        },
-                        onDelete = {
-                            actionError = null
-                            pendingDelete = open
-                        },
-                    )
-                }
+            UserscriptManagementV5Rules.notices(isRuntimeSupported, actionError).forEach { notice ->
+                Text(
+                    notice.text ?: stringResource(R.string.userscript_runtime_unsupported),
+                    style = V5Theme.type.footnote,
+                    color = colors.danger,
+                    modifier = Modifier
+                        .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                        .testTag(
+                            if (notice.text != null) {
+                                UserscriptManagementTestTags.ActionError
+                            } else {
+                                UserscriptManagementTestTags.RuntimeUnsupported
+                            },
+                        ),
+                )
+            }
+            if (open == null) {
+                UserscriptList(
+                    scripts = scripts,
+                    onDiscover = onDiscover,
+                    onAdd = {
+                        actionError = null
+                        editor = UserscriptEditorRequest(null, userscriptTemplate(newScriptName))
+                    },
+                    onImport = onImport,
+                    onOpen = {
+                        actionError = null
+                        openId = it.id
+                    },
+                )
+            } else {
+                UserscriptPage(
+                    script = open,
+                    busy = busy,
+                    onToggle = { enabled ->
+                        busy = true
+                        actionError = null
+                        onToggle(open.id, enabled, finish)
+                    },
+                    onSetFrameScope = { scope ->
+                        busy = true
+                        actionError = null
+                        onSetFrameScope(open.id, scope, finish)
+                    },
+                    onEdit = {
+                        actionError = null
+                        editor = UserscriptEditorRequest(open.id, open.source)
+                    },
+                    onDelete = {
+                        actionError = null
+                        pendingDelete = open
+                    },
+                )
             }
         }
-        UserscriptEditorSheet(
-            request = editor,
-            onDismiss = { editor = null },
-            onSave = { request, source, onResult ->
-                onSave(request.id, source) { error ->
-                    if (error == null) editor = null
-                    onResult(error)
-                }
-            },
-        )
-        UserscriptDeleteSheet(
-            script = pendingDelete,
-            onDismiss = { pendingDelete = null },
-            onDelete = { script, onResult ->
-                onDelete(script.id) { error ->
-                    if (error == null) {
-                        pendingDelete = null
-                        openId = null
-                    }
-                    onResult(error)
-                }
-            },
-        )
     }
+    UserscriptEditorSheet(
+        request = editor,
+        onDismiss = { editor = null },
+        onSave = { request, source, onResult ->
+            onSave(request.id, source) { error ->
+                if (error == null) editor = null
+                onResult(error)
+            }
+        },
+    )
+    UserscriptDeleteSheet(
+        script = pendingDelete,
+        onDismiss = { pendingDelete = null },
+        onDelete = { script, onResult ->
+            onDelete(script.id) { error ->
+                if (error == null) {
+                    pendingDelete = null
+                    openId = null
+                }
+                onResult(error)
+            }
+        },
+    )
 }
 
 /** What the editor opens with: the script to replace ([id], none for a new one) and its source. */
@@ -523,5 +517,3 @@ internal object UserscriptManagementV5Rules {
         actionError?.let(::UserscriptNotice),
     )
 }
-
-private const val USERSCRIPT_DARK_SHELL_LUMINANCE = 0.5f

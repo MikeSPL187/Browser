@@ -6,7 +6,6 @@
 
 package dev.sk2andy.materialbrowser.ui
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -56,6 +55,9 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.VolaIsland
 import dev.sk2andy.materialbrowser.ui.theme.VolaSpacing
 import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.LocalV5Haptics
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 
 internal object AddressBarDockTestTags {
     const val EdgeTab = "address_bar_edge_tab"
@@ -215,6 +217,7 @@ internal fun AddressCommandFeedback.localizedText(): String = when (message) {
 @Composable
 internal fun Modifier.addressBarVerticalGesture(
     enabled: Boolean = true,
+    swipeDown: Boolean = false,
     initialProgress: FloatState? = null,
     onProgress: (Float) -> Unit = {},
     onStarted: () -> Unit = {},
@@ -226,11 +229,15 @@ internal fun Modifier.addressBarVerticalGesture(
     val currentOnStarted by rememberUpdatedState(onStarted)
     val currentOnCancelled by rememberUpdatedState(onCancelled)
     val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentHaptics by rememberUpdatedState(LocalV5Haptics.current)
     val gestureView = LocalView.current
     val touchSlop = LocalViewConfiguration.current.touchSlop
     if (!enabled) return this
-    return pointerInput(enabled, touchSlop) {
+    return pointerInput(enabled, touchSlop, swipeDown) {
         val threshold = AddressBarGestureRules.OPEN_TABS_THRESHOLD_DP.dp.toPx()
+        fun emitHaptic(haptic: V5Haptic) {
+            currentHaptics?.perform(haptic) ?: gestureView.performV5Haptic(haptic)
+        }
         awaitEachGesture {
             val down = awaitFirstDown(
                 requireUnconsumed = false,
@@ -243,7 +250,9 @@ internal fun Modifier.addressBarVerticalGesture(
             var state = AddressBarOverviewGestureRules.stateForProgress(
                 progress = currentInitialProgress?.floatValue ?: 0f,
                 threshold = threshold,
+                swipeDown = swipeDown,
             )
+            var thresholdReached = state.thresholdCrossed
             var committed = false
             try {
                 while (true) {
@@ -258,6 +267,7 @@ internal fun Modifier.addressBarVerticalGesture(
                                 dragX = accumulatedX,
                                 dragY = accumulatedY,
                                 touchSlop = touchSlop,
+                                swipeDown = swipeDown,
                             )
                         ) {
                             AddressBarOverviewGestureDirection.Pending -> {
@@ -277,8 +287,13 @@ internal fun Modifier.addressBarVerticalGesture(
                         state = state,
                         deltaY = change.position.y - lastY,
                         threshold = threshold,
+                        swipeDown = swipeDown,
                     )
                     state = update.state
+                    if (state.thresholdCrossed != thresholdReached) {
+                        thresholdReached = state.thresholdCrossed
+                        emitHaptic(if (thresholdReached) V5Haptic.ThresholdReached else V5Haptic.ThresholdLeft)
+                    }
                     lastY = change.position.y
                     change.consume()
                     currentOnProgress(update.progress)
@@ -287,9 +302,7 @@ internal fun Modifier.addressBarVerticalGesture(
                         if (release.shouldCommit) {
                             committed = true
                             currentOnProgress(release.progress)
-                            gestureView.performHapticFeedback(
-                                HapticFeedbackConstants.VIRTUAL_KEY,
-                            )
+                            emitHaptic(V5Haptic.Confirm)
                             currentOnSwipeUp()
                         }
                         break

@@ -2443,6 +2443,24 @@
     <string name="download_service_fallback_title">Downloads in progress</string>
     <string name="download_service_active_summary">Tap to view downloads</string>
 
+    <!-- Wave 4 PR-W4.3 -->
+    <string name="settings_v5_bar_position_title">Address bar position</string>
+    <string name="settings_v5_bar_position_bottom">Bottom</string>
+    <string name="settings_v5_bar_position_bottom_summary">Easy to reach with one hand on phones</string>
+    <string name="settings_v5_bar_position_top">Top</string>
+    <string name="settings_v5_bar_position_top_summary">Classic layout at the top of the screen</string>
+    <string name="v5_tablet_sidebar_show">Show sidebar</string>
+    <string name="v5_tablet_sidebar_hide">Hide sidebar</string>
+    <string name="v5_tablet_sidebar_title">Sidebar</string>
+    <string name="v5_tablet_sidebar_profiles">Profiles</string>
+    <string name="v5_tablet_sidebar_groups">Tab groups</string>
+    <string name="v5_tablet_sidebar_tabs">Open tabs</string>
+    <string name="v5_tablet_sidebar_pinned">Pinned</string>
+    <string name="v5_tablet_sidebar_manage_profiles">Manage profiles</string>
+    <string name="v5_tablet_tab_strip_cd">Open tabs strip</string>
+    <string name="v5_tablet_tab_pinned_cd">Pinned tab: %1$s</string>
+    <string name="v5_tablet_tab_group_cd">%1$s, group %2$s</string>
+
     <!-- Wave 4 PR-W4.4 -->
     <string name="v5_favorites_row_options">Options</string>
     <string name="v5_favorites_edit">Edit</string>

@@ -213,6 +213,16 @@ class V5TabOverviewRulesTest {
     }
 
     @Test
+    fun `narrow screens at 180 percent font scale drop to a single column`() {
+        assertEquals(1, V5TabOverviewRules.columns(widthDp = 320f, fontScale = 1.8f))
+        assertEquals(1, V5TabOverviewRules.columns(widthDp = 359f, fontScale = 2.0f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 360f, fontScale = 1.8f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 320f, fontScale = 1.5f))
+        assertEquals(2, V5TabOverviewRules.columns(widthDp = 320f))
+        assertEquals(4, V5TabOverviewRules.columns(widthDp = 768f, fontScale = 2.0f))
+    }
+
+    @Test
     fun `cross-profile search includes unlocked profiles only and prioritizes active profile`() {
         val activeMatch = V5OverviewTab("a1", "Kotlin Docs", "https://kotlinlang.org", false, "p1", "Personal")
         val workMatch = V5OverviewTab("w1", "Kotlin Roadmap", "https://work.example/kotlin", false, "p2", "Work")

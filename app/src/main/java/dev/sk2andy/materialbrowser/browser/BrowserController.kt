@@ -6650,12 +6650,12 @@ class BrowserController(
         val normalized = settings.normalized()
         if (appearanceSettings == normalized) return
         val animationsChanged = appearanceSettings.animationsEnabled != normalized.animationsEnabled
-        val fontSizeChanged =
-            appearanceSettings.webContentFontSizePercent != normalized.webContentFontSizePercent
+        val fontSizeChanged = appearanceSettings.webContentFontSizePercent != normalized.webContentFontSizePercent
         val webContentAppearanceChanged =
             appearanceSettings.appearanceMode != normalized.appearanceMode ||
                 appearanceSettings.forceDarkWebsites != normalized.forceDarkWebsites
         if (animationsChanged) {
+            dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion.preferenceAnimationsEnabled = normalized.animationsEnabled
             privacyCoordinator.bumpAnimationPolicyRevision()
         }
         appearanceSettings = normalized

@@ -117,4 +117,17 @@ class V5NewTabRulesTest {
         assertEquals(0 to 0, V5NewTabRules.pinnedBlurredSize(64, 0))
         assertEquals(0 to 0, V5NewTabRules.pinnedBlurredSize(-4, 16))
     }
+
+    @Test
+    fun `narrow screens at 180 percent font scale drop pinned grid from four to three columns`() {
+        assertEquals(3, V5NewTabRules.columns(widthDp = 320f, fontScale = 1.8f))
+        assertEquals(3, V5NewTabRules.columns(widthDp = 359f, fontScale = 2.0f))
+        assertEquals(4, V5NewTabRules.columns(widthDp = 360f, fontScale = 1.8f))
+        assertEquals(4, V5NewTabRules.columns(widthDp = 320f, fontScale = 1.5f))
+        assertEquals(4, V5NewTabRules.columns(widthDp = 412f))
+        assertEquals(
+            listOf(3, 3),
+            V5NewTabRules.rows(count = 5, canAdd = true, columns = V5NewTabRules.columns(320f, 1.8f)).map { it.size },
+        )
+    }
 }

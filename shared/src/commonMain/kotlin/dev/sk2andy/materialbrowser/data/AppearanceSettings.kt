@@ -21,6 +21,7 @@ data class AppearanceSettings(
     val frostedAddressBarTransparencyPercent: Int =
         DEFAULT_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT,
     val frostedBlurPercent: Int = DEFAULT_FROSTED_BLUR_PERCENT,
+    val v5BarPosition: V5BarPosition = V5BarPosition.Bottom,
 ) {
     fun usesDarkColors(systemDark: Boolean): Boolean = when (appearanceMode) {
         BrowserAppearanceMode.System -> systemDark
@@ -192,6 +193,17 @@ enum class BrowserAddressBarColorPreset(val stableId: String) {
     companion object {
         fun fromStableId(value: String?): BrowserAddressBarColorPreset =
             entries.firstOrNull { it.stableId == value } ?: Theme
+    }
+}
+
+/** Where the compact v5 address bar sits on phones (system-v5.md). */
+enum class V5BarPosition(val stableId: String) {
+    Bottom("bottom"),
+    Top("top");
+
+    companion object {
+        fun fromStableId(value: String?): V5BarPosition =
+            entries.firstOrNull { it.stableId == value } ?: Bottom
     }
 }
 

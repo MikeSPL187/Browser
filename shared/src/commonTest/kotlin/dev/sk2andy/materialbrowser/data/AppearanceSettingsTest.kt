@@ -26,6 +26,7 @@ class AppearanceSettingsTest {
         assertEquals(40, settings.frostedTransparencyPercent)
         assertEquals(40, settings.frostedAddressBarTransparencyPercent)
         assertEquals(60, settings.frostedBlurPercent)
+        assertEquals(V5BarPosition.Bottom, settings.v5BarPosition)
     }
 
     @Test
@@ -54,6 +55,9 @@ class AppearanceSettingsTest {
         BrowserAddressBarColorPreset.entries.forEach { preset ->
             assertEquals(preset, BrowserAddressBarColorPreset.fromStableId(preset.stableId))
         }
+        V5BarPosition.entries.forEach { position ->
+            assertEquals(position, V5BarPosition.fromStableId(position.stableId))
+        }
 
         assertEquals(BrowserAppearanceMode.System, BrowserAppearanceMode.fromStableId("unknown"))
         assertEquals(BrowserColorPalette.Vola, BrowserColorPalette.fromStableId("unknown"))
@@ -69,6 +73,14 @@ class AppearanceSettingsTest {
         assertEquals(
             BrowserAddressBarColorPreset.Theme,
             BrowserAddressBarColorPreset.fromStableId("unknown"),
+        )
+        assertEquals(
+            V5BarPosition.Bottom,
+            V5BarPosition.fromStableId("unknown"),
+        )
+        assertEquals(
+            V5BarPosition.Bottom,
+            V5BarPosition.fromStableId(null),
         )
     }
 
@@ -149,5 +161,17 @@ class AppearanceSettingsTest {
 
         assertEquals(BrowserAddressBarColorPreset.Theme, normalized.addressBarColorPreset)
         assertEquals("", normalized.addressBarCustomColorHex)
+    }
+
+    @Test
+    fun `normalization preserves v5 bar position`() {
+        assertEquals(
+            V5BarPosition.Top,
+            AppearanceSettings(v5BarPosition = V5BarPosition.Top).normalized().v5BarPosition,
+        )
+        assertEquals(
+            V5BarPosition.Bottom,
+            AppearanceSettings(v5BarPosition = V5BarPosition.Bottom).normalized().v5BarPosition,
+        )
     }
 }

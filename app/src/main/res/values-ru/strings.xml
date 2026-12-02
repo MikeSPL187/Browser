@@ -2559,6 +2559,24 @@
     <string name="download_service_fallback_title">Идут загрузки</string>
     <string name="download_service_active_summary">Коснитесь, чтобы открыть загрузки</string>
 
+    <!-- Wave 4 PR-W4.3 -->
+    <string name="settings_v5_bar_position_title">Положение адресной строки</string>
+    <string name="settings_v5_bar_position_bottom">Внизу</string>
+    <string name="settings_v5_bar_position_bottom_summary">Удобно тянуться одной рукой на телефоне</string>
+    <string name="settings_v5_bar_position_top">Сверху</string>
+    <string name="settings_v5_bar_position_top_summary">Классическое расположение вверху экрана</string>
+    <string name="v5_tablet_sidebar_show">Показать боковую панель</string>
+    <string name="v5_tablet_sidebar_hide">Скрыть боковую панель</string>
+    <string name="v5_tablet_sidebar_title">Боковая панель</string>
+    <string name="v5_tablet_sidebar_profiles">Профили</string>
+    <string name="v5_tablet_sidebar_groups">Группы вкладок</string>
+    <string name="v5_tablet_sidebar_tabs">Открытые вкладки</string>
+    <string name="v5_tablet_sidebar_pinned">Закреплённые</string>
+    <string name="v5_tablet_sidebar_manage_profiles">Управление профилями</string>
+    <string name="v5_tablet_tab_strip_cd">Полоса открытых вкладок</string>
+    <string name="v5_tablet_tab_pinned_cd">Закреплённая вкладка: %1$s</string>
+    <string name="v5_tablet_tab_group_cd">%1$s, группа «%2$s»</string>
+
     <!-- Wave 4 PR-W4.4 -->
     <string name="v5_favorites_row_options">Действия</string>
     <string name="v5_favorites_edit">Изменить</string>

@@ -78,4 +78,26 @@ class PredictiveBackMotionTest {
         assertEquals(110, PredictiveBackMotion.remainingDurationMillis(progress = 0.5f))
         assertEquals(0, PredictiveBackMotion.remainingDurationMillis(progress = 2f))
     }
+
+    @Test
+    fun `overlay targets clamp progress and track swipe edge direction`() {
+        assertEquals(0f, PredictiveBackMotionRules.clampedProgress(-0.25f))
+        assertEquals(0.6f, PredictiveBackMotionRules.clampedProgress(0.6f))
+        assertEquals(1f, PredictiveBackMotionRules.clampedProgress(1.5f))
+
+        assertEquals(1, PredictiveBackMotionRules.edgeSign(swipeEdge = 0))
+        assertEquals(-1, PredictiveBackMotionRules.edgeSign(swipeEdge = 1))
+
+        assertEquals(0f, PredictiveBackMotionRules.cancelTargetProgress())
+        assertEquals(1f, PredictiveBackMotionRules.commitTargetProgress())
+
+        for (target in listOf(
+            PredictiveBackOverlayTarget.TabOverview,
+            PredictiveBackOverlayTarget.AddressEditor,
+            PredictiveBackOverlayTarget.ReaderStudio,
+            PredictiveBackOverlayTarget.Settings,
+        )) {
+            assertEquals(true, PredictiveBackMotionRules.isTracked(target))
+        }
+    }
 }

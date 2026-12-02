@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionResult
@@ -24,8 +25,8 @@ import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioLabel
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioResources
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioStyle
 import dev.sk2andy.materialbrowser.ui.theme.LiterataFontFamily
-import dev.sk2andy.materialbrowser.ui.theme.ManropeFontFamily
 import dev.sk2andy.materialbrowser.ui.theme.VolaReader
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioScreen as SharedReaderStudioScreen
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioTestTags as SharedReaderStudioTestTags
 
@@ -148,7 +149,8 @@ internal fun rememberReaderStudioStyle(): ReaderStudioStyle {
     val onPageAccent = if (browserDark) scheme.onPrimaryContainer else scheme.onPrimary
     val darkAccent = if (browserDark) scheme.primary else scheme.inversePrimary
     val onDarkAccent = if (browserDark) scheme.onPrimary else scheme.onPrimaryContainer
-    return remember(scheme) {
+    val sansFontFamily = V5Theme.type.body.fontFamily ?: FontFamily.SansSerif
+    return remember(scheme, sansFontFamily) {
         ReaderStudioStyle(
             light = ReaderPalette(
                 background = VolaReader.lightBackground,
@@ -175,7 +177,7 @@ internal fun rememberReaderStudioStyle(): ReaderStudioStyle {
                 onAccent = onDarkAccent,
             ),
             serifFontFamily = LiterataFontFamily,
-            sansFontFamily = ManropeFontFamily,
+            sansFontFamily = sansFontFamily,
             monoFontFamily = VolaReader.monoFontFamily,
             titleFontSize = VolaReader.titleFontSize,
             titleLineHeight = VolaReader.titleLineHeight,

@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.AppUpdateDialog
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.R
@@ -118,7 +119,7 @@ internal fun V5DiagnosticsSection(
                 V5ListGroup(
                     header = stringResource(R.string.v5_diagnostics_updates_header),
                     footer = stringResource(R.string.v5_diagnostics_updates_footer),
-                    horizontalInset = false,
+                    horizontalPadding = 0.dp,
                 ) {
                     V5ListRow(
                         title = stringResource(R.string.v5_diagnostics_auto_updates_title),
@@ -169,7 +170,7 @@ internal fun V5DiagnosticsSection(
             V5ListGroup(
                 header = stringResource(R.string.v5_diagnostics_crashes_header),
                 footer = stringResource(R.string.v5_diagnostics_crashes_footer),
-                horizontalInset = false,
+                horizontalPadding = 0.dp,
             ) {
                 V5ListRow(
                     title = stringResource(R.string.v5_diagnostics_crash_reports_title),
@@ -200,36 +201,36 @@ internal fun V5DiagnosticsSection(
             },
             onDismiss = { crashViewerVisible = false },
         )
-    }
 
-    val pendingUpdate = foundUpdate
-    if (pendingUpdate != null) {
-        AppUpdateDialog(
-            update = pendingUpdate,
-            onDismiss = { foundUpdate = null },
-            onOpenReleaseNotes = {
-                foundUpdate = null
-                onOpenUrl(pendingUpdate.releaseNotesUrl)
-            },
-            onDownload = {
-                val result = downloadManager.enqueue(
-                    BrowserDownloadRequest(
-                        url = pendingUpdate.downloadUrl,
-                        fileName = pendingUpdate.fileName,
-                        mimeType = AvailableAppUpdate.APK_MIME_TYPE,
-                    ),
-                )
-                val message = when (result) {
-                    is DownloadActionResult.Enqueued ->
-                        resources.getString(R.string.toast_download_started, result.fileName)
-                    is DownloadActionResult.HandedOff ->
-                        resources.getString(R.string.toast_download_handed_off, result.appName)
-                    is DownloadActionResult.Failed -> result.message
-                }
-                V5Feedback.show(context, message)
-                if (result is DownloadActionResult.Enqueued) foundUpdate = null
-            },
-        )
+        val pendingUpdate = foundUpdate
+        if (pendingUpdate != null) {
+            AppUpdateDialog(
+                update = pendingUpdate,
+                onDismiss = { foundUpdate = null },
+                onOpenReleaseNotes = {
+                    foundUpdate = null
+                    onOpenUrl(pendingUpdate.releaseNotesUrl)
+                },
+                onDownload = {
+                    val result = downloadManager.enqueue(
+                        BrowserDownloadRequest(
+                            url = pendingUpdate.downloadUrl,
+                            fileName = pendingUpdate.fileName,
+                            mimeType = AvailableAppUpdate.APK_MIME_TYPE,
+                        ),
+                    )
+                    val message = when (result) {
+                        is DownloadActionResult.Enqueued ->
+                            resources.getString(R.string.toast_download_started, result.fileName)
+                        is DownloadActionResult.HandedOff ->
+                            resources.getString(R.string.toast_download_handed_off, result.appName)
+                        is DownloadActionResult.Failed -> result.message
+                    }
+                    V5Feedback.show(context, message)
+                    if (result is DownloadActionResult.Enqueued) foundUpdate = null
+                },
+            )
+        }
     }
 }
 

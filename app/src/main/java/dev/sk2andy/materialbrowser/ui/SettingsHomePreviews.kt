@@ -5,12 +5,12 @@ import dev.sk2andy.materialbrowser.blocking.BlockerSettings
 import dev.sk2andy.materialbrowser.browser.HttpsOnlyMode
 import dev.sk2andy.materialbrowser.browser.SearchEngine
 import dev.sk2andy.materialbrowser.data.AppearanceSettings
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 @Composable
 private fun SettingsHomePreview(isDefaultBrowser: Boolean) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         SettingsHomePage(
             state = SettingsHomeState(
                 appearance = AppearanceSettings(),

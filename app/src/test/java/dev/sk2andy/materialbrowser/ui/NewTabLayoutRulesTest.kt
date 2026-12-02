@@ -29,4 +29,16 @@ class NewTabLayoutRulesTest {
             NewTabLayoutRules.bottomContentPadding(addressBarDocked = false, addressBarHeight = 0.dp),
         )
     }
+
+    @Test
+    fun aTopBarLeavesThePlainBottomGap() {
+        assertEquals(
+            VolaSpacing.x12,
+            NewTabLayoutRules.bottomContentPadding(
+                addressBarDocked = false,
+                addressBarHeight = 56.dp,
+                bottomBarPresent = false,
+            ),
+        )
+    }
 }
