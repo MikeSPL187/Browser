@@ -15,7 +15,7 @@ internal object GeckoWebPromptMapper {
     const val MAX_CHOICE_DEPTH = 4
     const val MAX_TOTAL_CHOICES = 200
 
-    fun flattenChoices(choices: Array<ChoicePrompt.Choice>?): List<BrowserWebPromptChoice> {
+    fun flattenChoices(choices: Array<out ChoicePrompt.Choice>?): List<BrowserWebPromptChoice> {
         if (choices.isNullOrEmpty()) return emptyList()
         val result = ArrayList<BrowserWebPromptChoice>(choices.size.coerceAtMost(MAX_TOTAL_CHOICES))
         flattenInto(
@@ -29,7 +29,7 @@ internal object GeckoWebPromptMapper {
     }
 
     private fun flattenInto(
-        choices: Array<ChoicePrompt.Choice>,
+        choices: Array<out ChoicePrompt.Choice>,
         depth: Int,
         parentDisabled: Boolean,
         prefix: String,
@@ -80,12 +80,12 @@ internal object GeckoWebPromptMapper {
     }
 
     fun findChoiceById(
-        choices: Array<ChoicePrompt.Choice>?,
+        choices: Array<out ChoicePrompt.Choice>?,
         targetId: String,
     ): ChoicePrompt.Choice? = findChoiceById(choices, targetId, depth = 0)
 
     private fun findChoiceById(
-        choices: Array<ChoicePrompt.Choice>?,
+        choices: Array<out ChoicePrompt.Choice>?,
         targetId: String,
         depth: Int,
     ): ChoicePrompt.Choice? {
