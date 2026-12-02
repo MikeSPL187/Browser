@@ -86,6 +86,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
@@ -155,6 +156,9 @@ fun V5NewTab(
     onMoveTabs: () -> Unit = {},
 ) {
     val colors = V5Theme.colors
+    val windowSizeClass = currentV5WindowSizeClass()
+    val horizontalMargin = windowSizeClass.horizontalMargin
+    val pinnedColumns = V5NewTabRules.columnsForWindow(windowSizeClass.widthDp)
     var editing by rememberSaveable { mutableStateOf(false) }
     val nothingPinned = state.pinned.isEmpty()
     LaunchedEffect(nothingPinned) { if (nothingPinned) editing = false }
@@ -180,13 +184,14 @@ fun V5NewTab(
                 .widthIn(max = V5Sizes.wideColumnMax)
                 .padding(contentPadding)
                 .windowInsetsPadding(V5SafeSides)
-                .padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space4),
+                .padding(horizontal = horizontalMargin, vertical = V5Spacing.space4),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
         ) {
             state.profileLabel?.let { ProfileChip(it, state.profileIcon) }
             state.fresh?.let { V5FreshTitle(it) }
             Pinned(
                 state = state,
+                columns = pinnedColumns,
                 editing = editing,
                 onEditingChange = { editing = it },
                 onOpen = onOpenPinned,
@@ -289,6 +294,7 @@ private fun SectionHeader(
 @Composable
 private fun Pinned(
     state: V5NewTabState,
+    columns: Int,
     editing: Boolean,
     onEditingChange: (Boolean) -> Unit,
     onOpen: (String) -> Unit,
@@ -404,7 +410,7 @@ private fun Pinned(
                 modifier = Modifier.testTag(V5NewTabTestTags.PinnedNote),
             )
         }
-        V5NewTabRules.rows(shown.size, canAdd = state.canAdd && !editing).forEach { row ->
+        V5NewTabRules.rows(shown.size, canAdd = state.canAdd && !editing, columns = columns).forEach { row ->
             val lifted = row.any { it is V5NewTabRules.Cell.Site && shown[it.index] == dragId }
             Row(Modifier.fillMaxWidth().zIndex(if (lifted) 1f else 0f)) {
                 row.forEach { cell ->
@@ -498,7 +504,7 @@ private fun Pinned(
                         V5NewTabRules.Cell.Add -> AddTile(onAdd, cellModifier, inviting = state.fresh != null)
                     }
                 }
-                repeat(V5Sizes.PINNED_COLUMNS - row.size) {
+                repeat((columns - row.size).coerceAtLeast(0)) {
                     if (state.fresh != null) V5FreshSlot(Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
                 }
             }

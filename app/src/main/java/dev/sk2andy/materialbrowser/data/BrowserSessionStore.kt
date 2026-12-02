@@ -1784,6 +1784,9 @@ class BrowserSessionStore internal constructor(
                     range = AppearanceSettings.MIN_FROSTED_BLUR_PERCENT..
                         AppearanceSettings.MAX_FROSTED_BLUR_PERCENT,
                 ),
+                v5BarPosition = V5BarPosition.fromStableId(
+                    preferences.getString(KEY_V5_BAR_POSITION, null),
+                ),
             ).normalized()
         }
     }
@@ -1815,6 +1818,7 @@ class BrowserSessionStore internal constructor(
                         normalized.frostedAddressBarTransparencyPercent,
                     )
                     .putInt(KEY_FROSTED_BLUR_PERCENT, normalized.frostedBlurPercent)
+                    .putString(KEY_V5_BAR_POSITION, normalized.v5BarPosition.stableId)
                     .apply()
             }
         }
@@ -2066,6 +2070,7 @@ class BrowserSessionStore internal constructor(
         const val KEY_FROSTED_ADDRESS_BAR_TRANSPARENCY_PERCENT =
             "frosted_address_bar_transparency_percent"
         const val KEY_FROSTED_BLUR_PERCENT = "frosted_blur_percent"
+        const val KEY_V5_BAR_POSITION = "v5_bar_position"
         const val KEY_DOWNLOAD_MANAGER_MODE = "download_manager_mode"
         const val KEY_EXTERNAL_DOWNLOAD_MANAGER_ID = "external_download_manager_id"
         const val KEY_DOWNLOAD_SUBDIRECTORY = "download_subdirectory"

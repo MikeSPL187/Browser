@@ -91,6 +91,8 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5WindowSizeClass
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
@@ -188,6 +190,8 @@ fun V5TabOverview(
     onProfileStep: ((Int) -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
+    val windowSizeClass = currentV5WindowSizeClass()
+    val margin = windowSizeClass.horizontalMargin
     val items = remember(state.cards, state.groups, state.query) {
         V5OverviewGroupRules.items(state.cards.map { it.id }, state.groups, searching = state.query.isNotBlank())
     }
@@ -206,8 +210,8 @@ fun V5TabOverview(
             val lock = state.privateLock?.takeIf { state.privateSegment }
             // Behind the lock a new private tab would open out of sight: «+» waits for the unlock.
             val canAddTab = lock == null && V5TabOverviewRules.canAddTab(state.privateSegment, state.canOpenPrivate)
-            Header(state.query, onQueryChange, onCloseAll, canCloseAll = state.cards.any(V5TabCard::closable))
-            Segments(state.privateSegment, state.counts, onSegmentChange)
+            Header(state.query, onQueryChange, onCloseAll, canCloseAll = state.cards.any(V5TabCard::closable), margin = margin)
+            Segments(state.privateSegment, state.counts, onSegmentChange, margin = margin)
             // Another profile's tabs come in from the side they were paged from.
             Box(Modifier.weight(1f).fillMaxWidth().v5ProfileSlide(state.profileDots?.active)) {
                 if (lock != null) {
@@ -226,7 +230,7 @@ fun V5TabOverview(
                     val openedAt = remember { SystemClock.uptimeMillis() }
                     val selectedIndex = items.indexOfFirst { item -> item is V5OverviewItem.Card && cardsById[item.id]?.selected == true }
                     LazyVerticalGrid(
-                        columns = V5OverviewColumns,
+                        columns = remember(windowSizeClass) { V5OverviewColumns(windowSizeClass) },
                         // The grid opens on the selected card, so the page's card is on screen for the hero.
                         state = rememberLazyGridState(
                             initialFirstVisibleItemIndex = V5OverviewGroupRules.indexOf(
@@ -236,8 +240,8 @@ fun V5TabOverview(
                         ),
                         modifier = Modifier.fillMaxSize().v5GroupFrames(frames),
                         contentPadding = PaddingValues(
-                            start = V5Spacing.marginPhone,
-                            end = V5Spacing.marginPhone,
+                            start = margin,
+                            end = margin,
                             top = V5Spacing.space3,
                             bottom = V5Spacing.space3,
                         ),
@@ -379,13 +383,19 @@ private fun Empty(empty: V5OverviewEmpty, query: String, onNewTab: () -> Unit, m
 }
 
 @Composable
-private fun Header(query: String, onQueryChange: (String) -> Unit, onCloseAll: () -> Unit, canCloseAll: Boolean) {
+private fun Header(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onCloseAll: () -> Unit,
+    canCloseAll: Boolean,
+    margin: Dp = V5Spacing.marginPhone,
+) {
     val colors = V5Theme.colors
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = V5Spacing.marginPhone, end = V5Spacing.space2, top = V5Spacing.space2),
+            .padding(start = margin, end = V5Spacing.space2, top = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
@@ -425,12 +435,17 @@ private fun Header(query: String, onQueryChange: (String) -> Unit, onCloseAll: (
 }
 
 @Composable
-private fun Segments(privateSegment: Boolean, counts: V5OverviewCounts, onChange: (Boolean) -> Unit) {
+private fun Segments(
+    privateSegment: Boolean,
+    counts: V5OverviewCounts,
+    onChange: (Boolean) -> Unit,
+    margin: Dp = V5Spacing.marginPhone,
+) {
     val colors = V5Theme.colors
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = V5Spacing.marginPhone, end = V5Spacing.marginPhone, top = V5Spacing.space3)
+            .padding(start = margin, end = margin, top = V5Spacing.space3)
             .clip(V5Theme.shapes.full)
             .background(colors.fill)
             .padding(V5Spacing.space1)
@@ -811,10 +826,17 @@ private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Flo
     return entrance
 }
 
-/** Two cards a row on a phone, more on a wider window ([V5TabOverviewRules.columns]); cells share the rest. */
-private object V5OverviewColumns : GridCells {
+/** Two cards a row on a phone, more on Medium/Expanded ([V5TabOverviewRules.columnsForWindow]). */
+private data class V5OverviewColumns(
+    private val windowSizeClass: V5WindowSizeClass,
+) : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = V5TabOverviewRules.columns(availableSize, V5Sizes.tabCardMinWidth.roundToPx(), spacing)
+        val count = V5TabOverviewRules.columnsForWindow(
+            availableWidthDp = availableSize.toDp().value,
+            windowWidthDp = windowSizeClass.widthDp,
+            minCardWidthDp = V5Sizes.tabCardMinWidth.value,
+            gapDp = spacing.toDp().value,
+        )
         val cells = availableSize - spacing * (count - 1)
         return List(count) { index -> cells / count + if (index < cells % count) 1 else 0 }
     }

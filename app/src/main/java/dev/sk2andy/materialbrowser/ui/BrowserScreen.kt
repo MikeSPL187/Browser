@@ -103,6 +103,7 @@ import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
 import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
 import dev.sk2andy.materialbrowser.ui.theme.auraBrush
+import dev.sk2andy.materialbrowser.ui.theme.v5.ProvideV5WindowSizeClass
 import eightbitlab.com.blurview.BlurTarget
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -1172,6 +1173,13 @@ internal fun BrowserScreen(
         !linkPeekAddressBarExpanded &&
         commandFeedback == null &&
         !tabOverviewVisible
+    val chromeLayout = rememberBrowserChromeLayoutState(
+        controller = controller,
+        hideBrowserChrome = hideBrowserChrome ||
+            fullscreenVideoGestureState != null ||
+            firefoxExtensionOptionsTitle != null,
+    )
+    val tabletState = rememberBrowserTabletChromeState(chromeLayout.windowSizeClass)
     val pageFrames = rememberBrowserPageFrames(
         controller = controller,
         selectedTab = selectedTab,
@@ -1181,7 +1189,21 @@ internal fun BrowserScreen(
         addressBarDocked = addressBarDocked,
         addressBarCompactShown = addressBarCompactShown,
         browserHeightPx = browserHeightPx,
+        tabletChromeVisible = chromeLayout.tabletChromeVisible,
+        compactBarAtTop = chromeLayout.compactBarAtTop,
     )
+    val onTabsAction: () -> Unit = {
+        if (addressEditorVisible) {
+            addressEditorVisible = false
+            overviewGestureScope.launch {
+                withFrameNanos { }
+                withFrameNanos { }
+                openTabOverview()
+            }
+        } else {
+            openTabOverview()
+        }
+    }
     val contentFramed = pageFrames.framed
     val contentFrame = pageFrames.primary
     val framedBottomBarTopPx = remember { mutableFloatStateOf(Float.NaN) }
@@ -1189,6 +1211,7 @@ internal fun BrowserScreen(
         context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds.height()
     }
 
+    ProvideV5WindowSizeClass(chromeLayout.windowSizeClass) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1196,64 +1219,52 @@ internal fun BrowserScreen(
                 browserWidthPx = it.width.toFloat()
                 browserHeightPx = it.height.toFloat()
             }
-            .onGloballyPositioned { coordinates ->
-                browserRootBottomInWindowPx = coordinates.boundsInWindow().bottom.roundToInt()
-            }
+            .onGloballyPositioned { browserRootBottomInWindowPx = it.boundsInWindow().bottom.roundToInt() }
             .background(VolaTheme.auraBrush)
             .hiddenUnderModal(controller.contentActions.isLinkPeekVisible || LocalBrowserUnderFirstRun.current).linkGlancePageScale(),
     ) {
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
             Column(modifier = Modifier.fillMaxSize().hiddenUnderModal(settingsVisible || tabOverviewVisible || snoozedTabsVisible || (addressEditorVisible && !showInteractiveBlankStart))) {
                 if (showFirefoxExtensionOptionsChrome) {
-                    FirefoxExtensionOptionsTopBar(
-                        title = requireNotNull(firefoxExtensionOptionsTitle),
-                        onBack = controller::goBack,
-                    )
+                    FirefoxExtensionOptionsTopBar(title = requireNotNull(firefoxExtensionOptionsTitle), onBack = controller::goBack)
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(
-                            if (fullscreenVideoGestureState != null) {
-                                Color.Black
-                            } else {
-                                Color.Transparent
-                            },
-                        )
-                        .contentFramePadding(contentFrame),
+                BrowserTabletWorkspace(
+                    controller = controller,
+                    selectedTab = selectedTab,
+                    chromeLayout = chromeLayout,
+                    tabletState = tabletState,
+                    commandFeedback = commandFeedback,
+                    onAddress = openAddressEditor,
+                    onTabs = onTabsAction,
+                    onNewTab = { openNewTabAndEdit() },
+                    onNewPrivateTab = { openNewTabAndEdit(isIncognito = true) },
+                    onDownloads = onOpenDownloads,
+                    onPrivacyXRay = { privacyXRayTabId = selectedTab.id; permissionRadarOrigin = null },
+                    onReaderStudio = ::openReaderStudio,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    StartupComposition("Viewport") { BrowserViewport(
-                        controller = controller,
-                        fullscreenVideoGestureState = fullscreenVideoGestureState,
-                        webViewVideoOnlyPresentation = webViewVideoOnlyPresentation,
-                        videoOnlyPresentation = hideBrowserChrome,
-                        selectedTab = selectedTab,
-                        dragOffset = browserDragOffset,
-                        travelDistance = tabSwitchTravelPx,
-                        rootHeightPx = if (contentFramed) {
-                            (browserHeightPx - contentFrame.topPx - contentFrame.bottomPx)
-                                .coerceAtLeast(0f)
-                        } else {
-                            browserHeightPx
-                        },
-                        // Inside the card nothing overlaps the page from below.
-                        bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
-                        contentFramed = contentFramed,
-                        handoff = tabHandoff,
-                        handoffAlpha = tabHandoffAlpha.value,
-                        liveFrameTabId = liveFrameTabId,
-                        tabOverviewVisible = tabOverviewVisible,
-                        onLiveFrame = reportLiveFrame,
-                        onFavorite = { url ->
-                            addressEditorVisible = false
-                            controller.submitAddress(url)
-                        },
-                        onRetry = controller::retryFailedPage,
-                        onBlurTargetAttached = { target -> browserContentBlurTarget = target },
-                        onBlurTargetReleased = { target ->
-                            if (browserContentBlurTarget === target) browserContentBlurTarget = null
-                        },
-                    ) }
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .background(if (fullscreenVideoGestureState != null) Color.Black else Color.Transparent) // token-exempt: the video letterbox, moved here unchanged
+                            .contentFramePadding(contentFrame),
+                    ) {
+                        StartupComposition("Viewport") { BrowserViewport(
+                            controller = controller, fullscreenVideoGestureState = fullscreenVideoGestureState,
+                            webViewVideoOnlyPresentation = webViewVideoOnlyPresentation, videoOnlyPresentation = hideBrowserChrome,
+                            selectedTab = selectedTab, dragOffset = browserDragOffset, travelDistance = tabSwitchTravelPx,
+                            rootHeightPx = if (contentFramed) (browserHeightPx - contentFrame.topPx - contentFrame.bottomPx).coerceAtLeast(0f) else browserHeightPx,
+                            // Inside the card nothing overlaps the page from below.
+                            bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
+                            contentFramed = contentFramed, handoff = tabHandoff, handoffAlpha = tabHandoffAlpha.value,
+                            liveFrameTabId = liveFrameTabId, tabOverviewVisible = tabOverviewVisible, onLiveFrame = reportLiveFrame,
+                            onFavorite = { url -> addressEditorVisible = false; controller.submitAddress(url) },
+                            onRetry = controller::retryFailedPage,
+                            onBlurTargetAttached = { browserContentBlurTarget = it },
+                            onBlurTargetReleased = { if (browserContentBlurTarget === it) browserContentBlurTarget = null },
+                            topChromeCoversStatusBar = chromeLayout.topChromeCoversStatusBar,
+                            newTabTopInsetOverride = rememberBrowserNewTabTopInsetOverride(chromeLayout),
+                        ) }
+                    }
                 }
             }
         }
@@ -1337,18 +1348,7 @@ internal fun BrowserScreen(
             submitAddressOrCommand = ::submitAddressOrCommand,
             onLiveFrameCleared = { liveFrameTabId = null },
             onTabHandoffChanged = { tabHandoff = it },
-            onTabs = {
-                if (addressEditorVisible) {
-                    addressEditorVisible = false
-                    overviewGestureScope.launch {
-                        withFrameNanos { }
-                        withFrameNanos { }
-                        openTabOverview()
-                    }
-                } else {
-                    openTabOverview()
-                }
-            },
+            onTabs = onTabsAction,
             onOverviewGestureStarted = { overviewGestureSettleJob?.cancel() },
             onOverviewGestureCancelled = settleOverviewGesture,
             openNewTabAndEdit = { openNewTabAndEdit() },
@@ -1358,11 +1358,10 @@ internal fun BrowserScreen(
             onOpenDownloads = onOpenDownloads,
             onOpenHistory = onOpenHistory,
             onSettings = { openSettings(SettingsDestination.Home) },
-            onPrivacyXRay = {
-                privacyXRayTabId = selectedTab.id
-                permissionRadarOrigin = null
-            },
+            onPrivacyXRay = { privacyXRayTabId = selectedTab.id; permissionRadarOrigin = null },
             onReaderStudio = ::openReaderStudio,
+            chromeLayout = chromeLayout,
+            tabletState = tabletState,
             ) }
         }
 
@@ -1622,6 +1621,7 @@ internal fun BrowserScreen(
             },
             onSnoozedTabsDismiss = { snoozedTabsVisible = false },
         ) }
+    }
     }
 
     if (afterFirstFrame) StartupComposition("TransientOverlays") { BrowserTransientOverlays(

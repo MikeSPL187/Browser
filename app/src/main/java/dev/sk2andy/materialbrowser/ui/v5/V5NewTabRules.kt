@@ -29,6 +29,9 @@ object V5NewTabRules {
         return cells.chunked(columns.coerceAtLeast(1))
     }
 
+    /** Pinned grid columns adapting to window width across Compact/Medium/Expanded. */
+    fun columnsForWindow(widthDp: Float): Int = V5TabletLayoutRules.newTabPinnedColumns(widthDp)
+
     /** A line under «Pinned» that says what the grid alone does not. */
     enum class PinnedNote {
         /** Nothing pinned yet: what pinning is for (Н-4). */

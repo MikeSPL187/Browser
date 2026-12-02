@@ -65,6 +65,8 @@ internal fun rememberBrowserPageFrames(
     addressBarDocked: Boolean,
     addressBarCompactShown: Boolean,
     browserHeightPx: Float,
+    tabletChromeVisible: Boolean = false,
+    compactBarAtTop: Boolean = false,
 ): BrowserPageFrames {
     val density = LocalDensity.current
     val splitState = controller.splitView.state
@@ -92,19 +94,42 @@ internal fun rememberBrowserPageFrames(
     } else {
         WindowInsets.systemBars.union(WindowInsets.displayCutout)
     }
+    val topChromeCoversStatusBar = tabletChromeVisible || compactBarAtTop
+    val topBarExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
+        V5Sizes.barLargeFont
+    } else {
+        V5Sizes.bar
+    }
+    val compactTopReservePx = if (compactBarAtTop) {
+        val barDp = if (addressBarCompactShown) V5Sizes.barCollapsed else topBarExpandedDp
+        frameSafeInsets.getTop(density) +
+            with(density) { (barDp + V5Spacing.hairline + V5Sizes.barProgress).roundToPx() }
+    } else {
+        0
+    }
     val unframedGeckoPage = !contentFramed && chromeVisible && controller.usesGeckoEngine &&
         selectedTab.url != BLANK_URL
-    fun framedContent(addressBarHeight: Dp): BrowserContentFrame = if (unframedGeckoPage) {
-        BrowserContentFrameRules.belowStatusBar(frameSafeInsets.getTop(density))
-    } else BrowserContentFrameRules.resolve(
+    fun framedContent(addressBarHeight: Dp): BrowserContentFrame = when {
+        !contentFramed && chromeVisible && compactBarAtTop && selectedTab.url != BLANK_URL ->
+            BrowserContentFrameRules.belowStatusBar(compactTopReservePx)
+        unframedGeckoPage -> if (tabletChromeVisible) {
+            BrowserContentFrame.None
+        } else {
+            BrowserContentFrameRules.belowStatusBar(frameSafeInsets.getTop(density))
+        }
+        else -> BrowserContentFrameRules.resolve(
         framed = contentFramed,
         safeLeftPx = frameSafeInsets.getLeft(density, LayoutDirection.Ltr),
-        safeTopPx = frameSafeInsets.getTop(density),
+        safeTopPx = when {
+            tabletChromeVisible -> 0
+            compactBarAtTop -> compactTopReservePx
+            else -> frameSafeInsets.getTop(density)
+        },
         safeRightPx = frameSafeInsets.getRight(density, LayoutDirection.Ltr),
         safeBottomPx = frameSafeInsets.getBottom(density),
         sideGutterPx = with(density) { VolaFrame.sideGutter.toPx() },
         barGapPx = with(density) { VolaFrame.barGap.toPx() },
-        addressBarReservePx = if (addressBarDocked) {
+        addressBarReservePx = if (addressBarDocked || topChromeCoversStatusBar) {
             0f
         } else {
             with(density) { (addressBarHeight + ADDRESS_BAR_VERTICAL_MARGIN).toPx() }
@@ -117,6 +142,7 @@ internal fun rememberBrowserPageFrames(
         unframedGeckoPage = unframedGeckoPage,
         addressBarDocked = addressBarDocked,
         supportsDynamicContentFrame = controller.supportsDynamicContentFrame,
+        bottomBarPresent = !topChromeCoversStatusBar,
     )
     val barExpandedDp = if (density.fontScale >= V5Type.LARGE_FONT_SCALE) {
         V5Sizes.barLargeFont

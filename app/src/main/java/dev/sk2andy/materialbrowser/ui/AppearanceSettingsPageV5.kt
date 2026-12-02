@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.data.BrowserAppearanceMode
+import dev.sk2andy.materialbrowser.data.V5BarPosition
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsCard
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsCardChoiceRow
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsCardHeader
@@ -28,6 +29,7 @@ object AppearanceSettingsV5TestTags {
     const val Animations = "appearance_v5_animations"
 
     fun mode(mode: BrowserAppearanceMode) = "appearance_v5_mode:${mode.stableId}"
+    fun barPosition(position: V5BarPosition) = "appearance_v5_bar_position:${position.stableId}"
 }
 
 /**
@@ -104,6 +106,26 @@ internal fun AppearanceSettingsPageV5(
                 )
             }
         }
+        SettingsCardHeader(stringResource(R.string.settings_v5_bar_position_title))
+        SettingsCard(containerColor = container) {
+            AppearanceV5Rules.BAR_POSITIONS.forEachIndexed { index, position ->
+                val (titleRes, summaryRes) = when (position) {
+                    V5BarPosition.Bottom -> R.string.settings_v5_bar_position_bottom to
+                        R.string.settings_v5_bar_position_bottom_summary
+                    V5BarPosition.Top -> R.string.settings_v5_bar_position_top to
+                        R.string.settings_v5_bar_position_top_summary
+                }
+                SettingsCardChoiceRow(
+                    title = stringResource(titleRes),
+                    summary = stringResource(summaryRes),
+                    selected = settings.v5BarPosition == position,
+                    dividerColor = separator,
+                    onClick = { onSettingsChanged(settings.copy(v5BarPosition = position)) },
+                    modifier = Modifier.testTag(AppearanceSettingsV5TestTags.barPosition(position)),
+                    divider = index < AppearanceV5Rules.BAR_POSITIONS.lastIndex,
+                )
+            }
+        }
         Spacer(Modifier.height(V5Spacing.space6))
         SettingsCard(containerColor = container) {
             SettingsCardSwitchRow(
@@ -122,4 +144,5 @@ internal fun AppearanceSettingsPageV5(
 internal object AppearanceV5Rules {
     /** Auto first, as Safari and the system settings list it. */
     val MODES = listOf(BrowserAppearanceMode.System, BrowserAppearanceMode.Light, BrowserAppearanceMode.Dark)
+    val BAR_POSITIONS = listOf(V5BarPosition.Bottom, V5BarPosition.Top)
 }

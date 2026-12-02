@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,6 +88,8 @@ internal fun BrowserV5Bar(
     modifier: Modifier = Modifier,
     /** What an address bar command just answered, shown above the bar (V28, B6b). */
     commandFeedback: AddressCommandFeedback? = null,
+    /** When true, docks the compact bar at the top of the screen. */
+    dockAtTop: Boolean = false,
 ) {
     val tab = selectedTab
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
@@ -140,6 +143,7 @@ internal fun BrowserV5Bar(
                 },
                 onTabs = onTabs,
                 onBarPositioned = onBarPositioned,
+                dockAtTop = dockAtTop,
                 accessory = {
                     Column {
                         V5CommandNoticeAccessory(
@@ -191,7 +195,9 @@ internal fun BrowserV5Bar(
                 onUndo = distractions::undoLastHide,
                 onShowHidden = { distractions.showAll(tab) },
                 onDone = distractions::stopPicking,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(if (dockAtTop) Alignment.BottomCenter else Alignment.TopCenter)
+                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
             )
             // A tap outlined a block: the card above the bar hides it, takes a larger one or lets go.
             V5DistractionChoice(
@@ -200,10 +206,18 @@ internal fun BrowserV5Bar(
                 onHide = { distractions.act(DistractionAction.Hide) },
                 onLarger = { distractions.act(DistractionAction.Larger) },
                 onCancel = { distractions.act(DistractionAction.Cancel) },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
             )
             // Vola's offer to translate the page, above the bar (canvas «Translate»).
-            BrowserTranslateOfferV5(controller = controller, tab = tab, modifier = Modifier.align(Alignment.BottomCenter))
+            BrowserTranslateOfferV5(
+                controller = controller,
+                tab = tab,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(if (dockAtTop) Modifier.navigationBarsPadding() else Modifier),
+            )
         }
     }
 }
@@ -239,6 +253,8 @@ internal fun BrowserV5AddressEditor(
     searchEngine: String? = null,
     /** A snapshot of the page under the editor, for its glass. */
     backdrop: Bitmap? = null,
+    /** When true, anchors the editor field at the top with suggestions below. */
+    dockAtTop: Boolean = false,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val highlighted = suggestionItems.getOrNull(highlightedIndex)
@@ -278,6 +294,7 @@ internal fun BrowserV5AddressEditor(
             onCancel = onCancel,
             onHighlight = { item -> onHighlightChange(suggestionItems.indexOf(item)) },
             onFindOnPage = onFindOnPage,
+            dockAtTop = dockAtTop,
             notice = commandFeedback?.let { feedback ->
                 V5CommandNotice(
                     text = feedback.localizedText(),

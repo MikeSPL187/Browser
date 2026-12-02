@@ -45,6 +45,19 @@ object V5TabOverviewRules {
     fun columns(availableWidthPx: Int, minCardPx: Int, gapPx: Int): Int =
         maxOf(V5Sizes.TAB_COLUMNS_PHONE, (availableWidthPx + gapPx) / (minCardPx + gapPx).coerceAtLeast(1))
 
+    /** Tablet & foldable-aware grid column count adapting cleanly across Compact/Medium/Expanded. */
+    fun columnsForWindow(
+        availableWidthDp: Float,
+        windowWidthDp: Float,
+        minCardWidthDp: Float,
+        gapDp: Float,
+    ): Int = V5TabletLayoutRules.overviewColumns(
+        availableWidthDp = availableWidthDp,
+        windowWidthDp = windowWidthDp,
+        minCardWidthDp = minCardWidthDp,
+        gapDp = gapDp,
+    )
+
     /**
      * How many stagger steps a card at [index] waits on entering the overview (canvas
      * «MotionOverview»): its distance from the page's card at [selectedIndex], which the page itself

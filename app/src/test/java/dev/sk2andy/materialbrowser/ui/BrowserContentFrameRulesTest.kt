@@ -99,6 +99,14 @@ class BrowserContentFrameRulesTest {
                 supportsDynamicContentFrame = false,
             ),
         )
+        assertFalse(
+            DynamicContentFrameRules.isEnabled(
+                unframedGeckoPage = true,
+                addressBarDocked = false,
+                supportsDynamicContentFrame = true,
+                bottomBarPresent = false,
+            ),
+        )
     }
 
     @Test

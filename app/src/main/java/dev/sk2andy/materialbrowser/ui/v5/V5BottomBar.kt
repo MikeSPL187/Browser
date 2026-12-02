@@ -31,10 +31,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -168,6 +170,8 @@ internal fun BoxScope.V5BottomBar(
      * the page ends above it, and it folds away with the bar while scrolling.
      */
     accessory: (@Composable () -> Unit)? = null,
+    /** When true, docks the bar at the top edge under the status bar instead of the bottom. */
+    dockAtTop: Boolean = false,
 ) {
     val colors = V5Theme.colors
     // The site's color follows navigation on the effects spring; text and icons switch at once,
@@ -195,16 +199,28 @@ internal fun BoxScope.V5BottomBar(
     val tabsLabel = stringResource(R.string.v5_bar_open_tabs)
     Column(
         modifier
-            .align(Alignment.BottomCenter)
+            .align(if (dockAtTop) Alignment.TopCenter else Alignment.BottomCenter)
             .fillMaxWidth()
+            .then(
+                if (dockAtTop) {
+                    Modifier.onGloballyPositioned { coordinates ->
+                        onBarPositioned(
+                            coordinates.boundsInRoot(),
+                            coordinates.boundsInWindow().bottom.roundToInt(),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .background(barColors.container)
             .then(
                 // Collapsed, the strip and the navigation area under it are one target.
                 if (collapsed) {
                     Modifier
-                        .v5BarGestures(gestures, onTabs)
+                        .v5BarGestures(gestures, onTabs, swipeDown = dockAtTop)
                         .clickable(role = Role.Button, onClickLabel = showBarLabel, onClick = onExpand)
-                        // The swipe up has a TalkBack action too: tabs without showing the bar first (П-8).
+                        // The swipe up/down has a TalkBack action too: tabs without showing the bar first (П-8).
                         .semantics { customActions = listOf(CustomAccessibilityAction(tabsLabel) { onTabs(); true }) }
                 } else {
                     Modifier
@@ -212,36 +228,49 @@ internal fun BoxScope.V5BottomBar(
             ),
     ) {
         CompositionLocalProvider(LocalV5BarColors provides barColors, LocalContentColor provides barColors.onTint) {
-            Box(Modifier.fillMaxWidth().height(V5Spacing.hairline).background(colors.edge))
-            LoadingLine(visible = state.isLoading, progress = state.progress)
-            // The bar's top, which the page ends at, is the accessory's when there is one.
+            if (dockAtTop) {
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            } else {
+                Box(Modifier.fillMaxWidth().height(V5Spacing.hairline).background(colors.edge))
+                LoadingLine(visible = state.isLoading, progress = state.progress)
+            }
+            // The bar's inner edge, which the page ends at, includes any accessory row.
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .onGloballyPositioned { coordinates ->
-                        onBarPositioned(
-                            coordinates.boundsInRoot(),
-                            coordinates.boundsInWindow().top.roundToInt(),
-                        )
-                    }
+                    .then(
+                        if (!dockAtTop) {
+                            Modifier.onGloballyPositioned { coordinates ->
+                                onBarPositioned(
+                                    coordinates.boundsInRoot(),
+                                    coordinates.boundsInWindow().top.roundToInt(),
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .windowInsetsPadding(V5SafeSides),
             ) {
-                if (accessory != null && expanded > 0f) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clipToBounds()
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, (placeable.height * expanded).roundToInt()) {
-                                    placeable.place(0, 0)
+                val accessorySlot: @Composable () -> Unit = {
+                    if (accessory != null && expanded > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, (placeable.height * expanded).roundToInt()) {
+                                        placeable.place(0, 0)
+                                    }
                                 }
-                            }
-                            .graphicsLayer { alpha = expanded },
-                    ) {
-                        accessory()
+                                .graphicsLayer { alpha = expanded },
+                        ) {
+                            accessory()
+                        }
                     }
                 }
+                if (!dockAtTop) accessorySlot()
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -271,6 +300,7 @@ internal fun BoxScope.V5BottomBar(
                                 onRead = onRead,
                                 onHidden = onHidden,
                                 onTabs = onTabs,
+                                dockAtTop = dockAtTop,
                                 modifier = Modifier.weight(1f),
                             )
                             TabsButton(tabCount = state.tabCount, onClick = onTabs)
@@ -307,9 +337,15 @@ internal fun BoxScope.V5BottomBar(
                         }
                     }
                 }
+                if (dockAtTop) accessorySlot()
             }
-            // The strip runs on under the system navigation (edge to edge).
-            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+            if (dockAtTop) {
+                LoadingLine(visible = state.isLoading, progress = state.progress)
+                Box(Modifier.fillMaxWidth().height(V5Spacing.hairline).background(colors.edge))
+            } else {
+                // The strip runs on under the system navigation (edge to edge).
+                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+            }
         }
     }
 }
@@ -322,13 +358,18 @@ private fun stripLock(state: V5BarState) = when {
     else -> null
 }
 
-/** Swipe along the bar switches tabs, swipe up opens the overview: the same on both bar heights. */
+/** Swipe along the bar switches tabs, swipe up (or down when docked at top) opens the overview. */
 @Composable
-private fun Modifier.v5BarGestures(gestures: V5BarGestures, onTabs: () -> Unit): Modifier {
+private fun Modifier.v5BarGestures(
+    gestures: V5BarGestures,
+    onTabs: () -> Unit,
+    swipeDown: Boolean = false,
+): Modifier {
     val tabDrag = rememberDraggableState(gestures.onTabDrag)
     return this
         .addressBarVerticalGesture(
             enabled = gestures.overviewEnabled,
+            swipeDown = swipeDown,
             initialProgress = gestures.overviewProgress,
             onProgress = gestures.onOverviewProgress,
             onStarted = gestures.onOverviewStarted,
@@ -357,6 +398,7 @@ private fun AddressCapsule(
     onRead: () -> Unit,
     onHidden: () -> Unit,
     onTabs: () -> Unit,
+    dockAtTop: Boolean,
     modifier: Modifier,
 ) {
     val bar = LocalV5BarColors.current
@@ -381,7 +423,7 @@ private fun AddressCapsule(
             .clip(V5Theme.shapes.full)
             .background(LocalV5BarColors.current.field)
             .testTag(AddressBarTestTags.PrimaryField)
-            .v5BarGestures(gestures, onTabs)
+            .v5BarGestures(gestures, onTabs, swipeDown = dockAtTop)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

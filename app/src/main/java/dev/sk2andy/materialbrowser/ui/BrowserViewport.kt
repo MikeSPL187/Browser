@@ -311,6 +311,8 @@ internal fun BrowserViewport(
     onRetry: () -> Boolean,
     onBlurTargetAttached: (BlurTarget) -> Unit,
     onBlurTargetReleased: (BlurTarget) -> Unit,
+    topChromeCoversStatusBar: Boolean = false,
+    newTabTopInsetOverride: androidx.compose.ui.unit.Dp? = null,
 ) {
     val density = LocalDensity.current
     val hapticView = LocalView.current
@@ -461,8 +463,9 @@ internal fun BrowserViewport(
                     controller.findInPageState == null &&
                     pageErrorFeedback is PageErrorFeedbackState.Hidden &&
                     !dangerousSiteVisible,
-                // A framed card starts below the status bar, which then shows the aura.
+                // A framed card or top chrome covers the status bar with its own background.
                 showStatusBarOverlay = !contentFramed &&
+                    !topChromeCoversStatusBar &&
                     !videoOnlyPresentation &&
                     !tabOverviewVisible &&
                     controller.selectedFirefoxExtensionOptionsTitle == null,
@@ -472,7 +475,7 @@ internal fun BrowserViewport(
                     controller.selectedWebContentStatusBarBackdrop != null,
                 statusBarUsesDarkIcons = webContentStatusBarAppearance?.useDarkIcons,
                 defaultStatusBarUsesDarkIcons = defaultStatusBarUsesDarkIcons,
-                refreshIndicatorBelowStatusBar = !contentFramed,
+                refreshIndicatorBelowStatusBar = !contentFramed && !topChromeCoversStatusBar,
                 onRefresh = controller::reload,
                 onLiveFrame = onLiveFrame,
                 onBlurTargetAttached = onBlurTargetAttached,
@@ -496,9 +499,11 @@ internal fun BrowserViewport(
         // Read here, outside the blur target: its nested ComposeView gets no window insets, so a
         // new tab measured inside it ran under the status bar while the chrome was frosted.
         val newTabSafeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
+        val newTabTopPadding = newTabTopInsetOverride ?: newTabSafeDrawingPadding.calculateTopPadding()
         val newTabBottomPadding = NewTabLayoutRules.bottomContentPadding(
             addressBarDocked = controller.addressBar.isDocked && controller.addressBar.isDockingEnabled,
             addressBarHeight = addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
+            bottomBarPresent = !topChromeCoversStatusBar,
         )
         AnimatedVisibility(
             visible = selectedTab.url == BLANK_URL,
@@ -523,7 +528,7 @@ internal fun BrowserViewport(
                         }
                     }
                     val newTabPadding = PaddingValues(
-                        top = newTabSafeDrawingPadding.calculateTopPadding(),
+                        top = newTabTopPadding,
                         bottom = newTabSafeDrawingPadding.calculateBottomPadding() + newTabBottomPadding,
                     )
                     // The regular new tab (V13a) or the private one (V14a).
@@ -579,7 +584,7 @@ internal fun BrowserViewport(
 
         val pageOverlayModifier = Modifier
             .fillMaxSize()
-            .then(if (contentFramed) Modifier else Modifier.statusBarsPadding())
+            .then(if (contentFramed || topChromeCoversStatusBar) Modifier else Modifier.statusBarsPadding())
             .bottomBarInsetLayout(
                 rootHeightPx = rootHeightPx,
                 bottomBarTopPx = bottomBarTopPx,
