@@ -75,7 +75,12 @@ class AndroidBrowserEngineRulesTest {
         assertTrue(SitePermission.PersistentStorage in gecko.sitePermissions)
         assertFalse(SitePermission.MidiSysex in gecko.sitePermissions)
         assertEquals(
-            setOf(SitePermission.Camera, SitePermission.Microphone, SitePermission.Location),
+            setOf(
+                SitePermission.Camera,
+                SitePermission.Microphone,
+                SitePermission.Location,
+                SitePermission.ProtectedMedia,
+            ),
             webView.sitePermissions,
         )
     }

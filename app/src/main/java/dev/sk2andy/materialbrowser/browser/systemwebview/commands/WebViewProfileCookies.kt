@@ -32,6 +32,27 @@ internal object WebViewProfileCookies {
         storedProfiles().forEach { profile -> runCatching { profile.webStorage.deleteAllData() } }
     }
 
+    /** Clears one profile's WebStorage and cookie jar, flushing immediately. */
+    fun clearProfileData(profile: Profile, onComplete: () -> Unit = {}) {
+        runCatching { profile.webStorage.deleteAllData() }
+        val cookieManager = runCatching { profile.cookieManager }.getOrNull()
+        if (cookieManager == null) {
+            onComplete()
+            return
+        }
+        val started = runCatching {
+            cookieManager.removeAllCookies {
+                runCatching { cookieManager.flush() }
+                onComplete()
+            }
+            runCatching { cookieManager.flush() }
+        }.isSuccess
+        if (!started) {
+            runCatching { cookieManager.flush() }
+            onComplete()
+        }
+    }
+
     private fun storedProfiles(): List<Profile> = runCatching {
         val store = ProfileStore.getInstance()
         store.allProfileNames.mapNotNull(store::getProfile)
