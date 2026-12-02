@@ -254,6 +254,10 @@ private fun PermissionQuestion.title(): Int = when (this) {
     PermissionQuestion.Microphone -> R.string.permission_prompt_question_microphone
     PermissionQuestion.CameraAndMicrophone -> R.string.permission_prompt_question_camera_microphone
     PermissionQuestion.Notifications -> R.string.permission_prompt_question_notifications
+    PermissionQuestion.LocalNetworkAccess -> R.string.permission_prompt_question_local_network_access
+    PermissionQuestion.LocalDeviceAccess -> R.string.permission_prompt_question_local_device_access
+    PermissionQuestion.StorageAccess -> R.string.permission_prompt_question_storage_access
+    PermissionQuestion.PersistentStorage -> R.string.permission_prompt_question_persistent_storage
     PermissionQuestion.Other -> R.string.permission_radar_request_title
 }
 

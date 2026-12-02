@@ -103,6 +103,10 @@ class SiteInfoRulesTest {
                 SitePermission.Location,
                 SitePermission.Notifications,
                 SitePermission.ProtectedMedia,
+                SitePermission.LocalNetworkAccess,
+                SitePermission.LocalDeviceAccess,
+                SitePermission.StorageAccess,
+                SitePermission.PersistentStorage,
             ),
             SiteInfoRules.radarEntries(untouched, gecko).map(PermissionRadarEntry::permission),
         )

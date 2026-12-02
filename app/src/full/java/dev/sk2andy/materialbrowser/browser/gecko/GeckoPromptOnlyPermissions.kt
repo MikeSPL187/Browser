@@ -17,6 +17,10 @@ internal object GeckoPromptOnlyPermissionRules {
     private val types = setOf(
         PermissionDelegate.PERMISSION_GEOLOCATION,
         PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
+        PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS,
+        PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS,
+        PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+        PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
     )
 
     fun isPromptOnly(type: Int): Boolean = type in types

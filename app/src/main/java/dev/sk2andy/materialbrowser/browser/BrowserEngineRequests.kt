@@ -138,7 +138,16 @@ enum class BrowserWebPromptKind {
     Color,
     DateTime,
     FolderUpload,
+    Popup,
     Share,
+}
+
+enum class BrowserWebDateTimeKind {
+    Date,
+    Time,
+    DateTimeLocal,
+    Month,
+    Week,
 }
 
 data class BrowserWebPromptChoice(
@@ -147,6 +156,8 @@ data class BrowserWebPromptChoice(
     val selected: Boolean,
     val disabled: Boolean,
     val separator: Boolean,
+    val isGroupHeader: Boolean = false,
+    val groupDepth: Int = 0,
 )
 
 data class BrowserWebPrompt(
@@ -159,6 +170,11 @@ data class BrowserWebPrompt(
     val choices: List<BrowserWebPromptChoice> = emptyList(),
     val allowMultiple: Boolean = false,
     val shareUri: String? = null,
+    val dateTimeKind: BrowserWebDateTimeKind? = null,
+    val minValue: String? = null,
+    val maxValue: String? = null,
+    val stepValue: String? = null,
+    val predefinedColors: List<String> = emptyList(),
 )
 
 internal data class BrowserEngineWebPromptRequest(
@@ -169,6 +185,11 @@ internal data class BrowserEngineWebPromptRequest(
     val choices: List<BrowserWebPromptChoice> = emptyList(),
     val allowMultiple: Boolean = false,
     val shareUri: String? = null,
+    val dateTimeKind: BrowserWebDateTimeKind? = null,
+    val minValue: String? = null,
+    val maxValue: String? = null,
+    val stepValue: String? = null,
+    val predefinedColors: List<String> = emptyList(),
     val response: BrowserEngineWebPromptResponse,
 )
 
@@ -182,6 +203,27 @@ internal object BrowserWebPromptRules {
     fun sanitized(
         id: Long,
         tabId: String,
+        request: BrowserEngineWebPromptRequest,
+    ): BrowserWebPrompt? = sanitized(
+        id = id,
+        tabId = tabId,
+        kind = request.kind,
+        title = request.title,
+        message = request.message,
+        defaultValue = request.defaultValue,
+        choices = request.choices,
+        allowMultiple = request.allowMultiple,
+        shareUri = request.shareUri,
+        dateTimeKind = request.dateTimeKind,
+        minValue = request.minValue,
+        maxValue = request.maxValue,
+        stepValue = request.stepValue,
+        predefinedColors = request.predefinedColors,
+    )
+
+    fun sanitized(
+        id: Long,
+        tabId: String,
         kind: BrowserWebPromptKind,
         title: String?,
         message: String?,
@@ -189,6 +231,11 @@ internal object BrowserWebPromptRules {
         choices: List<BrowserWebPromptChoice> = emptyList(),
         allowMultiple: Boolean = false,
         shareUri: String? = null,
+        dateTimeKind: BrowserWebDateTimeKind? = null,
+        minValue: String? = null,
+        maxValue: String? = null,
+        stepValue: String? = null,
+        predefinedColors: List<String> = emptyList(),
     ): BrowserWebPrompt? {
         if (id <= 0 || tabId.isBlank()) return null
         return BrowserWebPrompt(
@@ -201,12 +248,38 @@ internal object BrowserWebPromptRules {
                 ?.takeIf { value -> value.length <= MAX_INPUT_LENGTH }
                 ?.takeIf { value -> value.none(::isUnsafeDisplayCharacter) },
             choices = choices.take(MAX_CHOICES).mapNotNull { choice ->
-                val id = choice.id.trim().takeIf { value -> value.isNotEmpty() && value.length <= MAX_INPUT_LENGTH }
-                val label = displayValue(choice.label, MAX_TITLE_LENGTH)
-                if (id == null || label == null) null else choice.copy(id = id, label = label)
+                val label = displayValue(choice.label, MAX_TITLE_LENGTH) ?: return@mapNotNull null
+                if (choice.isGroupHeader) {
+                    choice.copy(
+                        id = choice.id.trim().take(MAX_INPUT_LENGTH),
+                        label = label,
+                        selected = false,
+                        disabled = true,
+                        groupDepth = choice.groupDepth.coerceIn(0, MAX_CHOICE_GROUP_DEPTH),
+                    )
+                } else {
+                    val choiceId = choice.id.trim().takeIf { value ->
+                        value.isNotEmpty() && value.length <= MAX_INPUT_LENGTH
+                    } ?: return@mapNotNull null
+                    choice.copy(
+                        id = choiceId,
+                        label = label,
+                        groupDepth = choice.groupDepth.coerceIn(0, MAX_CHOICE_GROUP_DEPTH),
+                    )
+                }
             },
             allowMultiple = allowMultiple,
             shareUri = displayValue(shareUri, MAX_MESSAGE_LENGTH),
+            dateTimeKind = dateTimeKind,
+            minValue = inputValue(minValue),
+            maxValue = inputValue(maxValue),
+            stepValue = inputValue(stepValue),
+            predefinedColors = predefinedColors
+                .asSequence()
+                .mapNotNull(WebColorPromptRules::normalizeHexColor)
+                .distinct()
+                .take(MAX_PREDEFINED_COLORS)
+                .toList(),
         )
     }
 
@@ -214,6 +287,12 @@ internal object BrowserWebPromptRules {
         ?.trim()
         ?.takeIf(String::isNotEmpty)
         ?.takeIf { candidate -> candidate.length <= maximumLength }
+        ?.takeIf { candidate -> candidate.none(::isUnsafeDisplayCharacter) }
+
+    private fun inputValue(value: String?): String? = value
+        ?.trim()
+        ?.takeIf(String::isNotEmpty)
+        ?.takeIf { candidate -> candidate.length <= MAX_INPUT_LENGTH }
         ?.takeIf { candidate -> candidate.none(::isUnsafeDisplayCharacter) }
 
     private fun isUnsafeDisplayCharacter(character: Char): Boolean =
@@ -227,7 +306,9 @@ internal object BrowserWebPromptRules {
     private const val MAX_TITLE_LENGTH = 200
     private const val MAX_MESSAGE_LENGTH = 4_096
     const val MAX_INPUT_LENGTH = 4_096
-    private const val MAX_CHOICES = 100
+    private const val MAX_CHOICES = 200
+    private const val MAX_CHOICE_GROUP_DEPTH = 4
+    private const val MAX_PREDEFINED_COLORS = 32
 }
 
 internal enum class BrowserEngineNavigationTarget {

@@ -69,6 +69,10 @@ class AndroidBrowserEngineRulesTest {
 
         assertTrue(SitePermission.ProtectedMedia in gecko.sitePermissions)
         assertTrue(SitePermission.Notifications in gecko.sitePermissions)
+        assertTrue(SitePermission.LocalNetworkAccess in gecko.sitePermissions)
+        assertTrue(SitePermission.LocalDeviceAccess in gecko.sitePermissions)
+        assertTrue(SitePermission.StorageAccess in gecko.sitePermissions)
+        assertTrue(SitePermission.PersistentStorage in gecko.sitePermissions)
         assertFalse(SitePermission.MidiSysex in gecko.sitePermissions)
         assertEquals(
             setOf(SitePermission.Camera, SitePermission.Microphone, SitePermission.Location),

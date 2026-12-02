@@ -33,6 +33,10 @@ internal fun BrowserOfferSnackbarEffects(
 ) {
     val popupBlockedMessage = stringResource(R.string.popup_blocked)
     val openPopupLabel = stringResource(R.string.action_open_popup)
+    val popupPromptOffer = controller.popupPromptOffer
+    val popupPromptMessage = popupPromptOffer?.targetHost?.let { host ->
+        stringResource(R.string.popup_prompt_message_host, host)
+    } ?: stringResource(R.string.popup_prompt_message)
     val federatedLoginDetectedMessage = stringResource(
         R.string.federated_login_detected,
         controller.federatedLoginOffer?.provider?.displayName.orEmpty(),
@@ -50,6 +54,24 @@ internal fun BrowserOfferSnackbarEffects(
     val tryYandexLabel = stringResource(R.string.action_try_yandex_translation)
     val openOriginalLabel = stringResource(R.string.action_open_original_page)
     WorkspaceDeletionFailureSnackbarEffect(controller, hostState)
+    LaunchedEffect(popupPromptOffer?.token) {
+        val offer = popupPromptOffer ?: return@LaunchedEffect
+        var confirmed = false
+        try {
+            val result = hostState.showSnackbar(
+                message = popupPromptMessage,
+                actionLabel = openPopupLabel,
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                confirmed = true
+                controller.allowPopupPrompt(offer.token)
+            }
+        } finally {
+            if (!confirmed) controller.dismissPopupPrompt(offer.token)
+        }
+    }
     val blockedPopupOffer = controller.blockedPopupOffer
     LaunchedEffect(blockedPopupOffer?.token) {
         val offer = blockedPopupOffer ?: return@LaunchedEffect
