@@ -20,9 +20,22 @@ object V5NewTabRules {
         data object Add : Cell
     }
 
+    /** Accessibility threshold where narrow screens drop from four pinned columns to three. */
+    const val NARROW_LARGE_FONT_SCALE = 1.8f
+    const val NARROW_WIDTH_DP = 360f
+    const val PINNED_COLUMNS_NARROW_LARGE_FONT = 3
+
+    /** Pinned tiles per row for [widthDp] at system [fontScale]. */
+    fun columns(widthDp: Float, fontScale: Float = 1f): Int =
+        if (fontScale.isFinite() && fontScale >= NARROW_LARGE_FONT_SCALE && widthDp < NARROW_WIDTH_DP) {
+            PINNED_COLUMNS_NARROW_LARGE_FONT
+        } else {
+            V5Sizes.PINNED_COLUMNS
+        }
+
     /**
-     * [count] pinned sites and, when [canAdd], «Add» after them, in rows of
-     * [V5Sizes.PINNED_COLUMNS]; the last row may be short.
+     * [count] pinned sites and, when [canAdd], «Add» after them, in rows of [columns]
+     * (default [V5Sizes.PINNED_COLUMNS]); the last row may be short.
      */
     fun rows(count: Int, canAdd: Boolean, columns: Int = V5Sizes.PINNED_COLUMNS): List<List<Cell>> {
         val cells = List(count) { Cell.Site(it) } + if (canAdd) listOf(Cell.Add) else emptyList()

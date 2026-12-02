@@ -22,13 +22,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -60,44 +58,42 @@ internal fun ReleaseNotesScreenV5(
     onOpenLink: (String) -> Unit,
 ) {
     BackHandler(onBack = onDone)
-    VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < RELEASE_NOTES_DARK_LUMINANCE) {
-        val colors = V5Theme.colors
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .safeDrawingPadding()
-                .testTag(ReleaseNotesTestTags.Screen),
+    val colors = V5Theme.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .safeDrawingPadding()
+            .testTag(ReleaseNotesTestTags.Screen),
+    ) {
+        ReleaseNotesHeaderV5(versionName = versionName, title = document.title.text, onClose = onDone)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .testTag(ReleaseNotesTestTags.Content),
+            contentPadding = PaddingValues(horizontal = V5Spacing.space6, vertical = V5Spacing.space4),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
         ) {
-            ReleaseNotesHeaderV5(versionName = versionName, title = document.title.text, onClose = onDone)
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag(ReleaseNotesTestTags.Content),
-                contentPadding = PaddingValues(horizontal = V5Spacing.space6, vertical = V5Spacing.space4),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
-            ) {
-                items(document.blocks.drop(1)) { block -> ReleaseNotesBlockV5(block, onOpenLink) }
-            }
-            Box(
-                Modifier
-                    .padding(horizontal = V5Spacing.space6, vertical = V5Spacing.space4)
-                    .fillMaxWidth()
-                    .heightIn(min = V5Sizes.touchTarget)
-                    .clip(V5Theme.shapes.full)
-                    .background(colors.accentFill)
-                    .clickable(role = Role.Button, onClick = onDone)
-                    .testTag(ReleaseNotesTestTags.Done),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(R.string.release_notes_done),
-                    style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onAccentFill,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),
-                )
-            }
+            items(document.blocks.drop(1)) { block -> ReleaseNotesBlockV5(block, onOpenLink) }
+        }
+        Box(
+            Modifier
+                .padding(horizontal = V5Spacing.space6, vertical = V5Spacing.space4)
+                .fillMaxWidth()
+                .heightIn(min = V5Sizes.touchTarget)
+                .clip(V5Theme.shapes.full)
+                .background(colors.accentFill)
+                .clickable(role = Role.Button, onClick = onDone)
+                .testTag(ReleaseNotesTestTags.Done),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                stringResource(R.string.release_notes_done),
+                style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onAccentFill,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),
+            )
         }
     }
 }
@@ -227,9 +223,6 @@ private fun ReleaseNotesBlockV5(block: ReleaseNotesBlock, onOpenLink: (String) -
         ReleaseNotesBlock.Divider -> HorizontalDivider(thickness = V5Spacing.hairline, color = colors.separator)
     }
 }
-
-/** Below this background luminance the shell is dark. */
-private const val RELEASE_NOTES_DARK_LUMINANCE = 0.5f
 
 private val PreviewNotes = """
 # Vola 0.4.0

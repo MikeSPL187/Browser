@@ -14,6 +14,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import java.util.WeakHashMap
 
 internal class CandyMotionDurationScale(
@@ -40,6 +41,7 @@ internal fun ComponentActivity.setCandyContent(
     content: @Composable () -> Unit,
 ) {
     val composeView = ComposeView(this)
+    V5Motion.preferenceAnimationsEnabled = animationsEnabled
     CandyActivityMotionPolicy.apply(this, animationsEnabled)
     setContentView(
         composeView,

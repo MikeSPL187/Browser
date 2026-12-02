@@ -1,7 +1,5 @@
 package dev.sk2andy.materialbrowser.diagnostics
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.graphics.luminance
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
@@ -25,7 +23,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import dev.sk2andy.materialbrowser.R
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,21 +77,17 @@ internal fun CrashReportDialog(
     onDismiss: () -> Unit,
 ) {
     // V28, B14a: under v5 on a phone the question is the one v5 prompt sheet.
-    VolaV5Theme(dark = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE) {
-        V5PromptSheet(
-            visible = true,
-            title = stringResource(R.string.crash_report_title),
-            message = stringResource(R.string.crash_report_message),
-            actions = listOf(
-                V5PromptAction(stringResource(R.string.action_share), onShare, V5PromptRole.Primary),
-                V5PromptAction(stringResource(R.string.crash_report_copy), onCopy),
-            ),
-            onDismiss = onDismiss,
-        )
-    }
+    V5PromptSheet(
+        visible = true,
+        title = stringResource(R.string.crash_report_title),
+        message = stringResource(R.string.crash_report_message),
+        actions = listOf(
+            V5PromptAction(stringResource(R.string.action_share), onShare, V5PromptRole.Primary),
+            V5PromptAction(stringResource(R.string.crash_report_copy), onCopy),
+        ),
+        onDismiss = onDismiss,
+    )
 }
-
-private const val DARK_LUMINANCE = 0.5f
 
 private fun copyReport(context: Context, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
@@ -120,7 +113,7 @@ private fun shareReport(context: Context, text: String) {
 @Preview(name = "Crash report · light")
 @Composable
 private fun CrashReportDialogLightPreview() {
-    MaterialBrowserTheme {
+    VolaV5Theme(dark = false) {
         CrashReportDialog(onCopy = {}, onShare = {}, onDismiss = {})
     }
 }
@@ -128,7 +121,7 @@ private fun CrashReportDialogLightPreview() {
 @Preview(name = "Crash report · dark", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun CrashReportDialogDarkPreview() {
-    MaterialBrowserTheme {
+    VolaV5Theme(dark = true) {
         CrashReportDialog(onCopy = {}, onShare = {}, onDismiss = {})
     }
 }

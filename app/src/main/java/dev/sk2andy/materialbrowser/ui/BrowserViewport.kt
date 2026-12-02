@@ -106,7 +106,6 @@ import dev.sk2andy.materialbrowser.browser.BrowserPullToRefreshRules
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewCommitResult
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewState
-import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
@@ -156,7 +155,7 @@ internal fun ExternalLinkPreviewScreen(
             .onGloballyPositioned { coordinates ->
                 rootBottomInWindowPx = coordinates.boundsInWindow().bottom.roundToInt()
             }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         ExternalLinkPreviewViewport(
             controller = controller,
@@ -263,7 +262,7 @@ private fun ExternalLinkPreviewViewport(
         statusBarHeightPx = WindowInsets.statusBars.getTop(density),
         density = density.density,
     )
-    val statusBarTint = MaterialTheme.colorScheme.surface.toArgb()
+    val statusBarTint = V5Theme.colors.background.toArgb()
     val currentOnBlurTargetAttached by rememberUpdatedState(onBlurTargetAttached)
     val currentOnBlurTargetReleased by rememberUpdatedState(onBlurTargetReleased)
     key(browserContentBlurEnabled) {
@@ -293,7 +292,7 @@ private fun ExternalLinkPreviewViewport(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface),
+                .background(V5Theme.colors.background),
         )
     }
 }
@@ -492,8 +491,8 @@ internal fun BrowserViewport(
             .background(
                 when {
                     fullscreenVideoGestureState != null -> Color.Black
-                    contentFramed -> VolaTheme.extendedColors.card
-                    else -> MaterialTheme.colorScheme.surface
+                    contentFramed -> V5Theme.colors.surface
+                    else -> V5Theme.colors.background
                 },
             ),
     ) {
@@ -552,10 +551,15 @@ internal fun BrowserViewport(
             addressBarDocked = controller.addressBar.isDocked && controller.addressBar.isDockingEnabled,
             addressBarHeight = addressBarExpandedHeight(controller.appearanceSettings.addressBarStyle),
         )
+        val newTabFade = if (V5Motion.rememberAnimationsEnabled()) {
+            V5Motion.effects.spec<Float>()
+        } else {
+            V5Motion.reducedFade<Float>()
+        }
         AnimatedVisibility(
             visible = selectedTab.url == BLANK_URL,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(newTabFade),
+            exit = fadeOut(newTabFade),
         ) {
             BrowserContentBlurTarget(
                 enabled = selectedTab.url == BLANK_URL && !tabOverviewVisible,
@@ -984,7 +988,7 @@ private fun TabHandoffOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { this.alpha = alpha }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         FullscreenTabPreviewContent(
             tab = handoff.tab,
@@ -1028,7 +1032,7 @@ private fun TabSwitchPreview(
                 clip = cardProgress > 0f
                 shadowElevation = with(density) { (8f * cardProgress).dp.toPx() }
             }
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         FullscreenTabPreviewContent(
             tab = tab,
@@ -1056,7 +1060,7 @@ internal fun FullscreenTabPreviewContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface),
+            .background(V5Theme.colors.background),
     ) {
         when {
             tab.isIncognito -> IncognitoTabPlaceholder()

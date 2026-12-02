@@ -51,6 +51,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type.tabular
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import java.text.NumberFormat
@@ -100,7 +101,7 @@ fun V5PrivacyReport(
         ) {
             Text(
                 title,
-                style = V5Theme.type.largeTitle,
+                style = V5Type.cappedLargeTitle(),
                 color = colors.label,
                 modifier = Modifier.semantics { heading() },
             )
@@ -177,7 +178,7 @@ private fun ReportHeadline(total: Int) {
             .testTag(V5PrivacyReportTestTags.Total)
             .clearAndSetSemantics { contentDescription = line },
     ) {
-        Text(count, style = V5Theme.type.largeTitle.tabular(), color = colors.label, maxLines = 1)
+        Text(count, style = V5Type.cappedLargeTitle().tabular(), color = colors.label, maxLines = 1)
         Text(
             V5PrivacyReportRules.wordsAround(line, count),
             style = V5Theme.type.callout,

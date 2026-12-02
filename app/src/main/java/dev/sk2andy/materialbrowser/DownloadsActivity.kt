@@ -18,8 +18,8 @@ import dev.sk2andy.materialbrowser.data.DownloadEntry
 import dev.sk2andy.materialbrowser.data.DownloadRepository
 import dev.sk2andy.materialbrowser.ui.DownloadsLibraryV5
 import dev.sk2andy.materialbrowser.ui.openDownloadPage
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -62,7 +62,7 @@ class DownloadsActivity : ComponentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(
+            V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
             ) {

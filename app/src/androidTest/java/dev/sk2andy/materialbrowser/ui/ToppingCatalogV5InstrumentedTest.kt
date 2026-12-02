@@ -14,7 +14,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.sk2andy.materialbrowser.R
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -91,7 +91,7 @@ class ToppingCatalogV5InstrumentedTest {
         onUpdate: (String) -> Unit = {},
         onRetry: () -> Unit = {},
     ) {
-        MaterialBrowserTheme {
+        V5ActivityRoot {
             ToppingCatalogV5(state = state, onToggle = onToggle, onUpdate = onUpdate, onRetry = onRetry, onDismiss = {})
         }
     }

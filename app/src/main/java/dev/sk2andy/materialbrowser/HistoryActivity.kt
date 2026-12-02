@@ -29,8 +29,8 @@ import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
 import dev.sk2andy.materialbrowser.ui.HistoryLibraryV5
 import dev.sk2andy.materialbrowser.ui.LibrarySwitch
 import dev.sk2andy.materialbrowser.ui.ReadLaterLibraryV5
-import dev.sk2andy.materialbrowser.ui.theme.CandyTheme
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySegment
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.recall.RecallRules
@@ -97,7 +97,7 @@ class HistoryActivity : ComponentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
-            CandyTheme(
+            V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
             ) {
@@ -119,7 +119,7 @@ class HistoryActivity : ComponentActivity() {
                         onClose = { whenMutationsSaved(::finishWithResult) },
                         isChangingConfigurations = { isChangingConfigurations },
                     )
-                    return@CandyTheme
+                    return@V5ActivityRoot
                 }
                 HistoryLibraryV5(
                     profileId = activeProfileId,

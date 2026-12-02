@@ -8,7 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.sk2andy.materialbrowser.R
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -22,7 +22,7 @@ class ToppingCatalogScreenInstrumentedTest {
     @Test
     fun loadingStateIsVisible() {
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 ToppingCatalogScreen(
                     state = ToppingCatalogUiState.Loading,
                     onToggle = { _, _ -> },
@@ -40,7 +40,7 @@ class ToppingCatalogScreenInstrumentedTest {
     fun errorStateIsActionable() {
         var retryRequested = false
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 ToppingCatalogScreen(
                     state = ToppingCatalogUiState.Error("Catalog offline"),
                     onToggle = { _, _ -> },
@@ -61,7 +61,7 @@ class ToppingCatalogScreenInstrumentedTest {
     fun cachedCatalogIsClearlyMarked() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 ToppingCatalogScreen(
                     state = ToppingCatalogUiState.Cached(listOf(testTopping())),
                     onToggle = { _, _ -> },
@@ -84,7 +84,7 @@ class ToppingCatalogScreenInstrumentedTest {
     fun busyToppingBlocksRepeatedActions() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 ToppingCatalogScreen(
                     state = ToppingCatalogUiState.Content(
                         listOf(testTopping().copy(busy = true)),

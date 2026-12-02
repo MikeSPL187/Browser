@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -34,7 +32,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,8 +62,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.R
@@ -80,6 +75,15 @@ import dev.sk2andy.materialbrowser.data.SnoozedTab
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.VolaLibrary
 import dev.sk2andy.materialbrowser.ui.theme.VolaSpacing
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
+import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
+import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
+import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
+import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
+import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
+import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -130,80 +134,57 @@ internal fun SnoozeTabDialog(
         }
     }
 
-    if (!customEditorVisible) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            modifier = Modifier.testTag(SnoozeTestTags.Dialog),
-            title = {
-                Column {
-                    Text(
-                        stringResource(R.string.snooze_sheet_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        snoozeDisplayTitle(tab),
-                        modifier = Modifier.padding(top = 4.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (!enabled) {
-                        Text(
-                            stringResource(R.string.snooze_unavailable_private),
-                            modifier = Modifier.padding(bottom = 8.dp),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(SnoozeTestTags.PresetGroup),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SnoozePresetButton(
-                            text = stringResource(R.string.snooze_later_today),
-                            enabled = enabled,
-                            tag = SnoozeTestTags.LaterToday,
-                            onClick = { applyPreset(SnoozePreset.LaterToday) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SnoozePresetButton(
-                            text = stringResource(R.string.snooze_tomorrow),
-                            enabled = enabled,
-                            tag = SnoozeTestTags.Tomorrow,
-                            onClick = { applyPreset(SnoozePreset.Tomorrow) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SnoozePresetButton(
-                            text = stringResource(R.string.snooze_next_week),
-                            enabled = enabled,
-                            tag = SnoozeTestTags.NextWeek,
-                            onClick = { applyPreset(SnoozePreset.NextWeek) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                    SnoozeChoice(
-                        text = stringResource(R.string.snooze_custom),
-                        enabled = enabled,
-                        tag = SnoozeTestTags.Custom,
-                        onClick = { customEditorVisible = true },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
+    val colors = V5Theme.colors
+    V5PromptSheet(
+        visible = !customEditorVisible,
+        title = stringResource(R.string.snooze_sheet_title),
+        message = snoozeDisplayTitle(tab),
+        actions = listOf(
+            V5PromptAction(
+                label = stringResource(R.string.snooze_custom),
+                onClick = { customEditorVisible = true },
+                role = V5PromptRole.Primary,
+                testTag = SnoozeTestTags.Custom,
+                enabled = enabled,
+            ),
+        ),
+        onDismiss = onDismiss,
+        testTag = SnoozeTestTags.Dialog,
+    ) {
+        if (!enabled) {
+            Text(
+                text = stringResource(R.string.snooze_unavailable_private),
+                style = V5Theme.type.footnote,
+                color = colors.danger,
+                modifier = Modifier.padding(horizontal = V5Spacing.space4),
+            )
+        }
+        V5ListGroup(
+            modifier = Modifier.testTag(SnoozeTestTags.PresetGroup),
+            dividerInset = V5ListDefaults.dividerInsetText,
+        ) {
+            V5ListRow(
+                title = stringResource(R.string.snooze_later_today),
+                trailing = V5RowTrailing.Chevron,
+                enabled = enabled,
+                onClick = { applyPreset(SnoozePreset.LaterToday) },
+                modifier = Modifier.testTag(SnoozeTestTags.LaterToday),
+            )
+            V5ListRow(
+                title = stringResource(R.string.snooze_tomorrow),
+                trailing = V5RowTrailing.Chevron,
+                enabled = enabled,
+                onClick = { applyPreset(SnoozePreset.Tomorrow) },
+                modifier = Modifier.testTag(SnoozeTestTags.Tomorrow),
+            )
+            V5ListRow(
+                title = stringResource(R.string.snooze_next_week),
+                trailing = V5RowTrailing.Chevron,
+                enabled = enabled,
+                onClick = { applyPreset(SnoozePreset.NextWeek) },
+                modifier = Modifier.testTag(SnoozeTestTags.NextWeek),
+            )
+        }
     }
 
     SnoozeDateTimeDialogs(
@@ -224,60 +205,6 @@ internal fun SnoozeTabDialog(
 /** The browser refused late, for instance when saving failed: say so instead of doing nothing. */
 private fun showSnoozeFailed(context: Context) {
     Toast.makeText(context, R.string.snooze_failed, Toast.LENGTH_SHORT).show()
-}
-
-@Composable
-private fun SnoozePresetButton(
-    text: String,
-    enabled: Boolean,
-    tag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val contentColor = MaterialTheme.colorScheme.onSurface
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .height(64.dp)
-            .testTag(tag),
-        enabled = enabled,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SnoozeChoice(
-    text: String,
-    enabled: Boolean,
-    tag: String,
-    onClick: () -> Unit,
-) {
-    TextButton(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .testTag(tag),
-        enabled = enabled,
-    ) {
-        Text(text)
-    }
 }
 
 @Composable

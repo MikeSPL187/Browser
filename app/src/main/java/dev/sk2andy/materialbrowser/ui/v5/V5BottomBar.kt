@@ -95,6 +95,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type.tabular
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -388,8 +389,9 @@ private fun AddressCapsule(
     val bar = LocalV5BarColors.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val moves = V5Motion.rememberAnimationsEnabled()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) V5Motion.PRESS_SCALE_BUTTON else 1f,
+        targetValue = if (pressed && moves) V5Motion.PRESS_SCALE_BUTTON else 1f,
         animationSpec = V5Motion.press.spec(),
         label = "v5 capsule press",
     )
@@ -466,12 +468,14 @@ private fun AddressCapsule(
             modifier = Modifier.weight(1f),
         )
         if (state.domain != null) {
+            val actionIconSize = v5IconSize(V5Sizes.icon)
             AnimatedVisibility(visible = showsEye, enter = readEnter(), exit = readExit()) {
                 IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
                     Icon(
                         imageVector = VolaIcons.VisibilityOff,
                         contentDescription = stringResource(R.string.v5_bar_hidden),
                         tint = bar.onTint,
+                        modifier = Modifier.size(actionIconSize),
                     )
                 }
             }
@@ -481,6 +485,7 @@ private fun AddressCapsule(
                         imageVector = VolaIcons.FormatAlignLeft,
                         contentDescription = stringResource(R.string.v5_menu_read),
                         tint = bar.onTint,
+                        modifier = Modifier.size(actionIconSize),
                     )
                 }
             }
@@ -491,6 +496,7 @@ private fun AddressCapsule(
                         if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
                     ),
                     tint = bar.onTint,
+                    modifier = Modifier.size(actionIconSize),
                 )
             }
         } else {

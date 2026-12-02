@@ -61,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -93,6 +94,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -225,8 +227,10 @@ fun V5TabOverview(
                     // transparent, one step of delay per card away from it. Cards scrolled in later are there at once.
                     val openedAt = remember { SystemClock.uptimeMillis() }
                     val selectedIndex = items.indexOfFirst { item -> item is V5OverviewItem.Card && cardsById[item.id]?.selected == true }
+                    val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
+                    val overviewColumns = remember(screenWidthDp) { V5OverviewColumns(screenWidthDp) }
                     LazyVerticalGrid(
-                        columns = V5OverviewColumns,
+                        columns = overviewColumns,
                         // The grid opens on the selected card, so the page's card is on screen for the hero.
                         state = rememberLazyGridState(
                             initialFirstVisibleItemIndex = V5OverviewGroupRules.indexOf(
@@ -398,7 +402,12 @@ private fun Header(query: String, onQueryChange: (String) -> Unit, onCloseAll: (
         )
         Box {
             IconButton(onClick = { menu = true }) {
-                Icon(VolaIcons.MoreHoriz, contentDescription = stringResource(R.string.cd_more_options), tint = colors.label)
+                Icon(
+                    VolaIcons.MoreHoriz,
+                    contentDescription = stringResource(R.string.cd_more_options),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
             // «More» offers closing every tab here, in red as an action that removes.
             V5PromptSheet(
@@ -703,7 +712,12 @@ private fun Toolbar(
                     .testTag(V5OverviewTestTags.NewTab),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(VolaIcons.Add, contentDescription = stringResource(R.string.cd_new_tab), tint = colors.label)
+                Icon(
+                    VolaIcons.Add,
+                    contentDescription = stringResource(R.string.cd_new_tab),
+                    tint = colors.label,
+                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                )
             }
         } else {
             // The bar keeps its layout: the chip stays centered.
@@ -811,10 +825,25 @@ private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Flo
     return entrance
 }
 
-/** Two cards a row on a phone, more on a wider window ([V5TabOverviewRules.columns]); cells share the rest. */
-private object V5OverviewColumns : GridCells {
+/** Two cards a row on a phone (one on narrow screens at 180%+ font), more on wider windows; cells share the rest. */
+private data class V5OverviewColumns(
+    private val screenWidthDp: Float,
+) : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = V5TabOverviewRules.columns(availableSize, V5Sizes.tabCardMinWidth.roundToPx(), spacing)
+        val count = if (
+            fontScale.isFinite() &&
+            fontScale >= V5TabOverviewRules.NARROW_LARGE_FONT_SCALE &&
+            screenWidthDp < V5TabOverviewRules.NARROW_WIDTH_DP
+        ) {
+            1
+        } else {
+            V5TabOverviewRules.columns(
+                widthDp = availableSize.toDp().value,
+                fontScale = 1f,
+                minCardDp = V5Sizes.tabCardMinWidth.value,
+                gapDp = spacing.toDp().value,
+            )
+        }
         val cells = availableSize - spacing * (count - 1)
         return List(count) { index -> cells / count + if (index < cells % count) 1 else 0 }
     }

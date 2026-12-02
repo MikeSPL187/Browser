@@ -8,7 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.sk2andy.materialbrowser.browser.ReleaseNotesMarkdownRules
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
@@ -46,7 +46,7 @@ class ReleaseNotesScreenInstrumentedTest {
             ),
         )
         composeRule.setContent {
-            MaterialBrowserTheme {
+            V5ActivityRoot {
                 ReleaseNotesScreen(
                     versionName = "0.32",
                     document = document,

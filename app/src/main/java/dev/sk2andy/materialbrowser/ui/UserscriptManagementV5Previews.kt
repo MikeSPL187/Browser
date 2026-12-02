@@ -2,8 +2,8 @@ package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.runtime.Composable
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
-import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import dev.sk2andy.materialbrowser.ui.theme.VolaPreviews
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5ActivityRoot
 
 /* Б12a: Toppings under ui.v5. Preview-only sample names and sources are not localized. */
 
@@ -35,7 +35,7 @@ private fun ToppingsPreview(
     openId: String? = null,
     editor: UserscriptEditorRequest? = null,
 ) {
-    MaterialBrowserTheme {
+    V5ActivityRoot {
         UserscriptManagementV5(
             scripts = scripts,
             isRuntimeSupported = isRuntimeSupported,

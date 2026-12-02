@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 
 /*
@@ -107,6 +108,25 @@ object V5Motion {
 
     fun <T> reducedFade(): FiniteAnimationSpec<T> = tween(durationMillis = REDUCED_FADE_MILLIS)
 
-    /** False when the user removed animations (Settings → Accessibility → Remove animations). */
-    val animationsEnabled: Boolean get() = ValueAnimator.areAnimatorsEnabled()
+    /** App-level animations preference synced from [AppearanceSettings.animationsEnabled]. */
+    @Volatile
+    var preferenceAnimationsEnabled: Boolean = true
+
+    /** Pure rule combining app animation preference and system animator duration scale. */
+    fun isAnimationsEnabled(prefEnabled: Boolean, animatorScaleEnabled: Boolean): Boolean =
+        prefEnabled && animatorScaleEnabled
+
+    /** False when the user removed animations (system Accessibility or app Appearance settings). */
+    val animationsEnabled: Boolean
+        get() = isAnimationsEnabled(
+            prefEnabled = preferenceAnimationsEnabled,
+            animatorScaleEnabled = ValueAnimator.areAnimatorsEnabled(),
+        )
+
+    /** Composable variant subscribed to [LocalV5AnimationsEnabled] for live settings updates. */
+    @Composable
+    fun rememberAnimationsEnabled(): Boolean = isAnimationsEnabled(
+        prefEnabled = LocalV5AnimationsEnabled.current,
+        animatorScaleEnabled = ValueAnimator.areAnimatorsEnabled(),
+    )
 }

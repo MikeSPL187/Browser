@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import dev.sk2andy.materialbrowser.R
@@ -105,7 +106,7 @@ fun V5Sheet(
     val density = LocalDensity.current.density
     val dismiss by rememberUpdatedState(onDismiss)
     val hidden by rememberUpdatedState(onHidden)
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     // Previews show the sheet in place; the app always brings it in.
     val inspection = LocalInspectionMode.current
     val presence = remember { Animatable(if (inspection && visible) 1f else 0f) }
@@ -316,7 +317,11 @@ fun V5SheetHeader(
                     .heightIn(min = V5Sizes.touchTarget)
                     .then(if (action.testTag != null) Modifier.testTag(action.testTag) else Modifier),
             ) {
-                Text(action.label, style = V5Theme.type.body, color = colors.accent)
+                Text(
+                    action.label,
+                    style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accent,
+                )
             }
         }
         V5SheetCloseButton(onClose)
