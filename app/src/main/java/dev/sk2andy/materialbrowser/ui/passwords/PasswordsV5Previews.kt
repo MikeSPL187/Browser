@@ -91,6 +91,8 @@ private fun PasswordsListPreview(dark: Boolean) = PreviewScheme(dark) {
         busy = false,
         onTurnOff = {},
         onExport = {},
+        systemAutofillEnabled = false,
+        onSystemAutofill = {},
     )
 }
 

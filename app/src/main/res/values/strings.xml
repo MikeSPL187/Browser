@@ -2442,4 +2442,14 @@
     </plurals>
     <string name="download_service_fallback_title">Downloads in progress</string>
     <string name="download_service_active_summary">Tap to view downloads</string>
+
+    <!-- Wave 4 PR-W4.5 -->
+    <string name="autofill_service_label">Vola Passwords</string>
+    <string name="autofill_unlock_title">Unlock Vola Passwords</string>
+    <string name="autofill_unlock_subtitle">Tap to authenticate and autofill</string>
+    <string name="autofill_no_username">Saved password</string>
+    <string name="passwords_system_autofill_title">System autofill service</string>
+    <string name="passwords_system_autofill_enabled">Active for apps and browsers</string>
+    <string name="passwords_system_autofill_disabled">Use Vola passwords in other apps</string>
+    <string name="passwords_system_autofill_unavailable">System autofill settings are unavailable on this device</string>
 </resources>

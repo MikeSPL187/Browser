@@ -21,6 +21,7 @@ internal object PasswordsTestTags {
     const val Generate = "passwords_generate"
     const val Health = "passwords_health"
     const val Import = "passwords_import"
+    const val SystemAutofill = "passwords_system_autofill"
     const val AddTotp = "passwords_totp_add"
     const val RemoveTotp = "passwords_totp_remove"
     const val TotpField = "passwords_totp_field"

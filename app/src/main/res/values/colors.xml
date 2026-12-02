@@ -7,4 +7,6 @@
     <color name="candy_widget_divider">#FFD9E0</color>
     <color name="candy_widget_on_surface">#FF24212A</color>
     <color name="candy_widget_on_surface_variant">#FF5F5A66</color>
+    <color name="vola_autofill_title">#FF1C1C1E</color>
+    <color name="vola_autofill_subtitle">#FF636366</color>
 </resources>

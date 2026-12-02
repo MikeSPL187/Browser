@@ -1,0 +1,265 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+package dev.sk2andy.materialbrowser.autofill
+
+import android.app.PendingIntent
+import android.app.assist.AssistStructure
+import android.content.Context
+import android.content.Intent
+import android.os.CancellationSignal
+import android.service.autofill.AutofillService
+import android.service.autofill.Dataset
+import android.service.autofill.FillCallback
+import android.service.autofill.FillRequest
+import android.service.autofill.FillResponse
+import android.service.autofill.SaveCallback
+import android.service.autofill.SaveRequest
+import android.view.autofill.AutofillId
+import android.view.autofill.AutofillValue
+import android.widget.RemoteViews
+import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
+import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
+import dev.sk2andy.materialbrowser.data.AppDataTransferLock
+import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
+
+/**
+ * System Android [AutofillService] backed by Vola's local encrypted credential vault
+ * ([AndroidCredentialVault] + [CredentialVaultSession]) with zero Google Play Services
+ * dependencies.
+ *
+ * When the vault is locked, this service never emits plaintext credentials; it returns an
+ * authenticated [FillResponse] pointing to [VolaAutofillUnlockActivity].
+ */
+class VolaAutofillService : AutofillService() {
+    override fun onFillRequest(
+        request: FillRequest,
+        cancellationSignal: CancellationSignal,
+        callback: FillCallback,
+    ) {
+        if (cancellationSignal.isCanceled) return
+
+        val transferLockActive = AppDataTransferLock.isActive(this)
+        if (transferLockActive) {
+            callback.onSuccess(null)
+            return
+        }
+
+        val vault = AndroidCredentialVault.get(this)
+        if (!vault.exists) {
+            callback.onSuccess(null)
+            return
+        }
+
+        val structure = request.fillContexts.lastOrNull()?.structure
+        if (structure == null) {
+            callback.onSuccess(null)
+            return
+        }
+
+        val parsed = VolaAutofillParser.parse(VolaAutofillStructureAdapter.from(structure))
+        val target = AutofillMatchRules.resolveTarget(parsed, selfPackageName = packageName)
+        val isUnlocked = CredentialVaultSession.isOpen(vault)
+
+        when (
+            AutofillMatchRules.gateDecision(
+                transferLockActive = false,
+                vaultExists = true,
+                vaultUnlocked = isUnlocked,
+                hasCredentialFields = parsed.hasCredentialsFields,
+                hasValidTarget = target != null,
+            )
+        ) {
+            AutofillGateDecision.Ignore -> {
+                if (!cancellationSignal.isCanceled) callback.onSuccess(null)
+            }
+
+            AutofillGateDecision.RequireUnlock -> {
+                val response = VolaAutofillResponseBuilder.buildLockedResponse(
+                    context = this,
+                    requestId = request.id,
+                    form = parsed,
+                )
+                if (!cancellationSignal.isCanceled) callback.onSuccess(response)
+            }
+
+            AutofillGateDecision.ReadyToFill -> {
+                CredentialVaultSession.touch(vault)
+                val response = VolaAutofillResponseBuilder.buildUnlockedResponse(
+                    context = this,
+                    form = parsed,
+                    target = requireNotNull(target),
+                    logins = vault.allLogins(),
+                )
+                if (!cancellationSignal.isCanceled) callback.onSuccess(response)
+            }
+        }
+    }
+
+    override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
+        // Credential saving stays governed by Vola's in-browser vault flow rather than
+        // silent third-party capture requests.
+        callback.onFailure(null)
+    }
+}
+
+/** Converts Android's [AssistStructure] tree into the pure JVM-testable [AutofillStructureSnapshot]. */
+internal object VolaAutofillStructureAdapter {
+    private const val MAX_DEPTH = 64
+    private const val MAX_NODES = 2_000
+
+    fun from(structure: AssistStructure): AutofillStructureSnapshot<AutofillId> {
+        val visited = IntArray(1)
+        val windows = ArrayList<AutofillNodeSnapshot<AutofillId>>(structure.windowNodeCount)
+        for (index in 0 until structure.windowNodeCount) {
+            if (visited[0] >= MAX_NODES) break
+            val root = structure.getWindowNodeAt(index).rootViewNode ?: continue
+            windows += convertNode(root, depth = 0, visited = visited)
+        }
+        return AutofillStructureSnapshot(
+            packageName = structure.activityComponent?.packageName,
+            windows = windows,
+        )
+    }
+
+    private fun convertNode(
+        node: AssistStructure.ViewNode,
+        depth: Int,
+        visited: IntArray,
+    ): AutofillNodeSnapshot<AutofillId> {
+        visited[0]++
+        val htmlInfo = node.htmlInfo
+        val htmlAttributes = buildMap {
+            htmlInfo?.attributes?.forEach { pair ->
+                val key = pair.first
+                val value = pair.second
+                if (key != null && value != null) {
+                    put(key, value)
+                }
+            }
+        }
+        val children = if (depth < MAX_DEPTH && visited[0] < MAX_NODES) {
+            val childCount = node.childCount
+            val list = ArrayList<AutofillNodeSnapshot<AutofillId>>(childCount)
+            for (i in 0 until childCount) {
+                if (visited[0] >= MAX_NODES) break
+                list += convertNode(node.getChildAt(i), depth + 1, visited)
+            }
+            list
+        } else {
+            emptyList()
+        }
+
+        return AutofillNodeSnapshot(
+            autofillId = node.autofillId,
+            autofillHints = node.autofillHints?.toList().orEmpty(),
+            htmlTag = htmlInfo?.tag,
+            htmlAttributes = htmlAttributes,
+            inputType = node.inputType,
+            hint = node.hint,
+            idEntry = node.idEntry,
+            contentDescription = node.contentDescription?.toString(),
+            webDomain = node.webDomain,
+            webScheme = node.webScheme,
+            isFocused = node.isFocused,
+            children = children,
+        )
+    }
+}
+
+/** Builds locked authentication prompts and unlocked credential [FillResponse]s. */
+internal object VolaAutofillResponseBuilder {
+    private const val MAX_DATASETS = 25
+
+    fun buildLockedResponse(
+        context: Context,
+        requestId: Int,
+        form: ParsedAutofillForm<AutofillId>,
+    ): FillResponse? {
+        val fieldIds = form.allFieldIds
+        if (fieldIds.isEmpty()) return null
+
+        // Explicit ComponentName + FLAG_MUTABLE is required on targetSdk = 36 so Android can
+        // attach EXTRA_ASSIST_STRUCTURE to the authentication IntentSender.
+        val authIntent = Intent(context, VolaAutofillUnlockActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            requestId,
+            authIntent,
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val presentation = itemPresentation(
+            context = context,
+            title = context.getString(R.string.autofill_unlock_title),
+            subtitle = context.getString(R.string.autofill_unlock_subtitle),
+        )
+        @Suppress("DEPRECATION")
+        return FillResponse.Builder()
+            .setAuthentication(fieldIds.toTypedArray(), pendingIntent.intentSender, presentation)
+            .build()
+    }
+
+    fun buildUnlockedResponse(
+        context: Context,
+        form: ParsedAutofillForm<AutofillId>,
+        target: AutofillTarget,
+        logins: List<VaultLogin>,
+    ): FillResponse? {
+        val matched = AutofillMatchRules.matchingLogins(logins, target)
+        if (matched.isEmpty()) return null
+
+        val responseBuilder = FillResponse.Builder()
+        var added = 0
+        for (login in matched) {
+            if (added >= MAX_DATASETS) break
+            val dataset = buildDataset(context, form, target, login) ?: continue
+            responseBuilder.addDataset(dataset)
+            added++
+        }
+        return if (added > 0) responseBuilder.build() else null
+    }
+
+    private fun buildDataset(
+        context: Context,
+        form: ParsedAutofillForm<AutofillId>,
+        target: AutofillTarget,
+        login: VaultLogin,
+    ): Dataset? {
+        val title = login.username.ifBlank { context.getString(R.string.autofill_no_username) }
+        val subtitle = login.origin
+            .removePrefix("https://")
+            .removePrefix("androidapp://")
+            .ifBlank { target.displaySite }
+        val presentation = itemPresentation(context, title, subtitle)
+        @Suppress("DEPRECATION")
+        val builder = Dataset.Builder(presentation)
+        var hasAnyValue = false
+        if (login.username.isNotEmpty()) {
+            for (usernameId in form.usernameIds) {
+                builder.setValue(usernameId, AutofillValue.forText(login.username))
+                hasAnyValue = true
+            }
+        }
+        if (login.password.isNotEmpty()) {
+            for (passwordId in form.passwordIds) {
+                builder.setValue(passwordId, AutofillValue.forText(login.password))
+                hasAnyValue = true
+            }
+        }
+        if (!hasAnyValue) return null
+        return builder.build()
+    }
+
+    private fun itemPresentation(
+        context: Context,
+        title: String,
+        subtitle: String,
+    ): RemoteViews = RemoteViews(context.packageName, R.layout.vola_autofill_item).apply {
+        setTextViewText(R.id.vola_autofill_title, title)
+        setTextViewText(R.id.vola_autofill_subtitle, subtitle)
+    }
+}
