@@ -31,7 +31,6 @@ class BrowserStartupCoordinatorTest {
         var appliedRules: List<CandyRule>? = null
         var appliedSnoozed: List<SnoozedTab>? = null
         var appliedHistory: List<HistoryEntry>? = null
-        var redactionsProcessed = false
         var geckoPruned = false
         var webViewPruned = false
         var settled = false
@@ -46,10 +45,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = { appliedRules = it },
             loadSnoozedTabs = { listOf(expectedSnoozed) },
             applySnoozedTabs = { appliedSnoozed = it },
-            processPendingTrailRedactions = { redactionsProcessed = true },
             pruneGeckoSessionStates = { geckoPruned = true },
             pruneWebViewSessionStates = { webViewPruned = true },
-            onSnoozedAndTrailsSettled = { settled = true },
+            onSnoozedSettled = { settled = true },
             loadHistory = { listOf(expectedHistory) },
             applyHistory = { appliedHistory = it },
         )
@@ -58,10 +56,9 @@ class BrowserStartupCoordinatorTest {
         assertEquals(0, main.pendingCount())
         background.drainAll()
         assertEquals(
-            listOf("LoadFilterRules", "LoadSnoozedTabs", "TrailRedactions", "LoadHistory"),
+            listOf("LoadFilterRules", "LoadSnoozedTabs", "LoadHistory"),
             tracer.sections,
         )
-        assertTrue(redactionsProcessed)
 
         main.drainAll()
         assertTrue(coordinator.canPersistFilterRulesOnDestroy())
@@ -93,10 +90,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = {},
             loadSnoozedTabs = ::emptyList,
             applySnoozedTabs = {},
-            processPendingTrailRedactions = {},
             pruneGeckoSessionStates = { geckoPruned = true },
             pruneWebViewSessionStates = { webViewPruned = true },
-            onSnoozedAndTrailsSettled = {},
+            onSnoozedSettled = {},
             loadHistory = ::emptyList,
             applyHistory = {},
         )
@@ -130,10 +126,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = { liveRules += it },
             loadSnoozedTabs = { listOf(sampleSnoozed("stale-snooze")) },
             applySnoozedTabs = { liveSnoozed += it },
-            processPendingTrailRedactions = {},
             pruneGeckoSessionStates = {},
             pruneWebViewSessionStates = {},
-            onSnoozedAndTrailsSettled = { settledCount++ },
+            onSnoozedSettled = { settledCount++ },
             loadHistory = { listOf(HistoryEntry("https://stale.example/", "Stale", 1L)) },
             applyHistory = { liveHistory += it },
         )
@@ -180,10 +175,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = {},
             loadSnoozedTabs = ::emptyList,
             applySnoozedTabs = {},
-            processPendingTrailRedactions = {},
             pruneGeckoSessionStates = {},
             pruneWebViewSessionStates = {},
-            onSnoozedAndTrailsSettled = {},
+            onSnoozedSettled = {},
             loadHistory = { listOf(stale) },
             applyHistory = { liveHistory += it },
         )
@@ -288,10 +282,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = { appliedAfterDestroy = true },
             loadSnoozedTabs = { listOf(sampleSnoozed("s")) },
             applySnoozedTabs = { appliedAfterDestroy = true },
-            processPendingTrailRedactions = {},
             pruneGeckoSessionStates = { appliedAfterDestroy = true },
             pruneWebViewSessionStates = { appliedAfterDestroy = true },
-            onSnoozedAndTrailsSettled = { appliedAfterDestroy = true },
+            onSnoozedSettled = { appliedAfterDestroy = true },
             loadHistory = { listOf(HistoryEntry("https://a.example/", "A", 1L)) },
             applyHistory = { appliedAfterDestroy = true },
         )
@@ -345,10 +338,9 @@ class BrowserStartupCoordinatorTest {
             applyFilterRules = {},
             loadSnoozedTabs = { listOf(sampleSnoozed("persisted-snoozed")) },
             applySnoozedTabs = { liveSnoozed += it },
-            processPendingTrailRedactions = {},
             pruneGeckoSessionStates = {},
             pruneWebViewSessionStates = {},
-            onSnoozedAndTrailsSettled = {
+            onSnoozedSettled = {
                 assertTrue(coordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending = false))
                 deferredStalePrunePending = false
             },

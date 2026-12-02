@@ -150,29 +150,6 @@ class BrowsingHistoryRepositoryInstrumentedTest {
         assertTrue(searchRecall(previousSession.profileId, "old session").isEmpty())
         assertEquals(1, searchRecall(newSession.profileId, "new session").size)
         assertTrue(store.loadHistorySessionActive())
-        assertEquals(
-            15L,
-            store.loadPendingCandyTrailRedactions().single().untilExclusiveMillis,
-        )
-    }
-
-    @Test
-    fun clearOnExitCommitsTrailRedactionForPersistedTabs() {
-        val tabId = UUID.randomUUID().toString()
-        val store = BrowserSessionStore(context)
-        store.saveTabs(
-            tabs = listOf(BrowserTab(id = tabId, lastAccessedAt = 1L)),
-            selectedTabId = tabId,
-        )
-        store.saveHistory(listOf(HistoryEntry("https://example.com/", "Example", 1L)))
-        repository.setRecordingMode(HistoryRecordingMode.ClearOnExit)
-
-        assertTrue(repository.clearOnExit())
-
-        assertEquals(
-            setOf(tabId),
-            store.loadPendingCandyTrailRedactions().single().tabIds,
-        )
     }
 
     @Test

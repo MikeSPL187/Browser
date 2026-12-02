@@ -8,13 +8,7 @@ package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
@@ -25,7 +19,6 @@ import dev.sk2andy.materialbrowser.browser.commands.BrowserCommand
 import dev.sk2andy.materialbrowser.browser.commands.CommandConfirmation
 import dev.sk2andy.materialbrowser.browser.commands.CommandCookieScope
 import dev.sk2andy.materialbrowser.browser.commands.CommandSuggestion
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
@@ -38,8 +31,6 @@ internal fun BrowserTransientOverlays(
     pendingCommand: CommandSuggestion?,
     onPendingCommandDismiss: () -> Unit,
     onPendingCommandConfirmed: (BrowserCommand) -> Unit,
-    pendingCapsuleDelete: SiteCapsule?,
-    onPendingCapsuleDeleteDismiss: () -> Unit,
 ) {
     if (clearDialogVisible) {
         ConfirmPrompt(
@@ -112,53 +103,6 @@ internal fun BrowserTransientOverlays(
                 )
             }
         }
-    }
-
-    pendingCapsuleDelete?.let { capsule ->
-        AlertDialog(
-            onDismissRequest = { onPendingCapsuleDeleteDismiss() },
-            title = { Text(stringResource(R.string.capsule_delete_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        if (capsule.ownsDedicatedProfile) {
-                            R.string.capsule_delete_dedicated_message
-                        } else {
-                            R.string.capsule_delete_message
-                        },
-                    ),
-                )
-            },
-            // Three choices stand in a column, the removing one first and «Cancel» last, so a large font
-            // or a narrow phone never squeezes them into one row (L-07).
-            confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    Button(
-                        onClick = {
-                            controller.deleteSiteCapsuleAsync(capsule.id, capsule.ownsDedicatedProfile) {}
-                            onPendingCapsuleDeleteDismiss()
-                        },
-                    ) {
-                        Text(
-                            stringResource(
-                                if (capsule.ownsDedicatedProfile) R.string.capsule_delete_with_profile else R.string.action_delete,
-                            ),
-                        )
-                    }
-                    if (capsule.ownsDedicatedProfile) {
-                        TextButton(
-                            onClick = {
-                                controller.deleteSiteCapsuleAsync(capsule.id, false) {}
-                                onPendingCapsuleDeleteDismiss()
-                            },
-                        ) { Text(stringResource(R.string.capsule_delete_only)) }
-                    }
-                    TextButton(onClick = { onPendingCapsuleDeleteDismiss() }) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                }
-            },
-        )
     }
 }
 

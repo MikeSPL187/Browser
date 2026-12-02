@@ -276,3 +276,62 @@ test("v2 pushes and pulls one encrypted delta and creates one-use realtime ticke
   assert.equal(new Headers(requests[2]!.init?.headers).get("Authorization"), "Bearer device-token");
   assert.equal(client.realtimeUrl("one-use-secret"), "wss://sync.example/base/v2/realtime?ticket=one-use-secret");
 });
+
+test("v2 checkpoint get/put, pull compactedBeforeSequence, and device revocation", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const client = new CandySyncApiClient("https://sync.example/", async (input, init) => {
+    requests.push({ url: String(input), ...(init ? { init } : {}) });
+    const url = new URL(String(input));
+    if (url.pathname === "/v2/sync/checkpoint" && init?.method === "PUT") {
+      return Response.json({
+        workspaceId: "workspace-1",
+        targetDeviceId: "device-1",
+        revision: "5",
+        compactedBeforeSequence: "5",
+        cursor: "epoch.5",
+      });
+    }
+    if (url.pathname === "/v2/sync/checkpoint" && init?.method === "GET") {
+      if (url.searchParams.get("targetDeviceId") === "missing-device") {
+        return Response.json({ code: "checkpoint_not_found" }, { status: 404 });
+      }
+      return Response.json({
+        workspaceId: "workspace-1",
+        targetDeviceId: "device-1",
+        revision: "5",
+        schemaVersion: 2,
+        cryptoVersion: 1,
+        keyVersion: 1,
+        nonce: "AAAAAAAAAAAAAAAA",
+        ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+        updatedAt: "2026-12-02T07:00:00Z",
+      });
+    }
+    if (url.pathname === "/v2/sync/pull") {
+      return Response.json({ changes: [], nextCursor: "epoch.5", hasMore: false, compactedBeforeSequence: "5" });
+    }
+    if (url.pathname === "/v1/devices/device-2" && init?.method === "DELETE") {
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected ${init?.method} ${url.pathname}`);
+  });
+
+  const putResult = await client.putCheckpoint("token-1", {
+    workspaceId: "workspace-1",
+    targetDeviceId: "device-1",
+    revision: "5",
+    schemaVersion: 2,
+    cryptoVersion: 1,
+    keyVersion: 1,
+    nonce: "AAAAAAAAAAAAAAAA",
+    ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+  });
+  assert.equal(putResult.compactedBeforeSequence, "5");
+  assert.equal(await client.getCheckpoint("token-1", "missing-device"), null);
+  const cp = await client.getCheckpoint("token-1", "device-1");
+  assert.equal(cp?.revision, "5");
+  const pulled = await client.pullDeltas("token-1", "");
+  assert.equal(pulled.compactedBeforeSequence, "5");
+  await client.revokeDevice("alice", "server-password-1234", "device-2");
+  assert.match(String(new Headers(requests.at(-1)?.init?.headers).get("Authorization")), /^Basic /u);
+});

@@ -15,10 +15,8 @@ import dev.sk2andy.materialbrowser.ui.SettingsDestination.Downloads
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.Passwords
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.ProtectionAndData
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.Search
-import dev.sk2andy.materialbrowser.ui.SettingsDestination.SiteCapsules
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.Sync
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.TabsAndGestures
-import dev.sk2andy.materialbrowser.ui.SettingsDestination.Themes
 import dev.sk2andy.materialbrowser.ui.SettingsDestination.Userscripts
 
 /** A setting described once, with the words the interface shows for it. */
@@ -54,12 +52,6 @@ internal object SettingsRegistry {
             Appearance,
             R.string.settings_appearance_title,
             R.string.settings_home_appearance_summary,
-        ),
-        page(Themes, R.string.settings_themes_title, R.string.settings_themes_summary),
-        page(
-            SiteCapsules,
-            R.string.capsule_settings_title,
-            R.string.settings_home_capsules_summary,
         ),
         page(Userscripts, R.string.userscript_title, R.string.settings_home_userscripts_summary),
         page(Passwords, R.string.passwords_title, R.string.settings_home_passwords_summary),
@@ -255,20 +247,7 @@ internal object SettingsRegistry {
             R.string.settings_searxng_instance_url_summary,
         ),
 
-        setting("tab_overview_mode", TabsAndGestures, R.string.settings_tab_overview_mode, null),
-        setting(
-            "tab_list_starts_at_bottom",
-            TabsAndGestures,
-            R.string.settings_tab_list_starts_at_bottom_title,
-            R.string.settings_tab_list_starts_at_bottom_subtitle,
-        ),
         setting("resident_tab_limit", TabsAndGestures, R.string.settings_resident_tab_limit, null),
-        setting(
-            "tab_stack_folder_mode",
-            TabsAndGestures,
-            R.string.settings_tab_stack_folder_mode,
-            null,
-        ),
         setting(
             "automatic_tab_sorting",
             TabsAndGestures,
@@ -295,45 +274,9 @@ internal object SettingsRegistry {
             R.string.settings_profiles_subtitle,
         ),
         setting(
-            "address_bar_long_press",
-            TabsAndGestures,
-            R.string.settings_address_bar_long_press_title,
-            null,
-        ),
-        setting(
             "link_long_press_action",
             TabsAndGestures,
             R.string.settings_link_long_press_action,
-            null,
-        ),
-        setting(
-            "link_peek_actions",
-            TabsAndGestures,
-            R.string.settings_link_peek_actions_title,
-            R.string.settings_link_peek_actions_summary,
-        ),
-        setting(
-            "address_bar_actions",
-            TabsAndGestures,
-            R.string.settings_address_bar_actions_title,
-            R.string.settings_address_bar_actions_summary,
-        ),
-        setting(
-            "menu_actions",
-            TabsAndGestures,
-            R.string.settings_menu_actions_title,
-            R.string.settings_menu_actions_summary,
-        ),
-        setting(
-            "address_bar_docking",
-            TabsAndGestures,
-            R.string.settings_address_bar_docking_title,
-            R.string.settings_address_bar_docking_subtitle,
-        ),
-        setting(
-            "tab_dismiss_resistance",
-            TabsAndGestures,
-            R.string.settings_tab_dismiss_resistance,
             null,
         ),
 
@@ -362,12 +305,7 @@ internal object SettingsRegistry {
             R.string.sync_setup_android_summary,
         ),
 
-        setting("chrome_style", Appearance, R.string.settings_chrome_style, null),
         setting("appearance_mode", Appearance, R.string.settings_appearance_mode, null),
-        setting("color_palette", Themes, R.string.settings_color_palette, null),
-        setting("accent_override", Themes, R.string.settings_themes_accent, null),
-        setting("shape_style", Themes, R.string.settings_shape_style, null),
-        setting("density", Themes, R.string.settings_density, null),
         setting(
             "animations",
             Appearance,
@@ -389,79 +327,6 @@ internal object SettingsRegistry {
             null,
             Advanced,
         ),
-        setting(
-            "address_bar_color",
-            Appearance,
-            R.string.settings_address_bar_color,
-            null,
-            Advanced,
-        ),
-        setting(
-            "address_bar_style",
-            Appearance,
-            R.string.settings_address_bar_style,
-            null,
-            Advanced,
-        ),
-        setting(
-            "surface_style",
-            Appearance,
-            R.string.settings_surface_style,
-            R.string.settings_surface_style_summary,
-            Advanced,
-        ),
-        setting(
-            "frosted_transparency",
-            Appearance,
-            R.string.settings_frosted_transparency,
-            null,
-            Advanced,
-        ),
-        setting(
-            "frosted_address_bar_transparency",
-            Appearance,
-            R.string.settings_frosted_address_bar_transparency,
-            null,
-            Advanced,
-        ),
-        setting("frosted_blur", Appearance, R.string.settings_frosted_blur, null, Advanced),
-    )
-
-    /** Pages and settings in the interface language, for [SettingsSearchRules]. */
-    /**
-     * The current interface's frame, glass and address bar colours, and its «Themes» page: the v5
-     * interface draws none of them, so under ui.v5 search does not lead there (V15d-2).
-     */
-    private val currentInterfaceOnlyKeys = setOf(
-        "chrome_style",
-        "address_bar_color",
-        "address_bar_style",
-        "surface_style",
-        "frosted_transparency",
-        "frosted_address_bar_transparency",
-        "frosted_blur",
-        // The v5 bar, overview and link glance have fixed gestures and buttons (V15d-5).
-        "tab_overview_mode",
-        "tab_list_starts_at_bottom",
-        "tab_stack_folder_mode",
-        "tab_dismiss_resistance",
-        "address_bar_long_press",
-        "address_bar_actions",
-        "link_peek_actions",
-        // The current menu and docking are not on a phone with v5 (V28, step 4).
-        "menu_actions",
-        "address_bar_docking",
-    )
-
-    /** The current interface's own pages, which the v5 interface has no use for. */
-    private val currentInterfaceOnlyPages = setOf(
-        Themes,
-        SettingsDestination.AddressBarLongPressActions,
-        SettingsDestination.AddressBarActions,
-        SettingsDestination.LinkPeekActions,
-        SettingsDestination.MenuActions,
-        // Site capsules are a v4 feature the owner left out of v5 (V28, section Г).
-        SiteCapsules,
     )
 
     /** «Protection and data» settings that under ui.v5 live on its «More» page (V15d-3). */
@@ -510,20 +375,12 @@ internal object SettingsRegistry {
         return if (key in keys) more else destination
     }
 
-    /** Whether search offers the setting [key] (or a page) on [destination]. */
-    fun searchableInV5(key: String, destination: SettingsDestination): Boolean =
-        destination !in currentInterfaceOnlyPages && key !in currentInterfaceOnlyKeys
-
     /** Pages that v5 names differently: its gestures are the interface's own, so «Tabs». */
     private val v5PageTitles = mapOf(TabsAndGestures to R.string.settings_section_tabs)
 
     fun searchCandidates(resources: Resources): List<SettingSearchCandidate> =
-        allSearchCandidates(resources, v5PageTitles).mapNotNull { candidate ->
-            if (!searchableInV5(candidate.key, candidate.destination)) {
-                null
-            } else {
-                candidate.copy(destination = v5Destination(candidate.key, candidate.destination))
-            }
+        allSearchCandidates(resources, v5PageTitles).map { candidate ->
+            candidate.copy(destination = v5Destination(candidate.key, candidate.destination))
         }
 
     private fun allSearchCandidates(

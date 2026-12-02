@@ -10,16 +10,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.sk2andy.materialbrowser.R
-import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.TabStack
 import dev.sk2andy.materialbrowser.browser.TabStackColor
-import dev.sk2andy.materialbrowser.capsule.SiteCapsuleEditorRequest
 import dev.sk2andy.materialbrowser.data.TabOverviewMode
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import java.io.File
@@ -34,45 +29,6 @@ import org.junit.runner.RunWith
 class WebsiteFeatureScreenshotInstrumentedTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
-
-    @Test
-    fun capturesSiteCapsuleEditor() {
-        composeRule.setContent {
-            MaterialBrowserTheme {
-                SiteCapsuleEditorScreen(
-                    request = SiteCapsuleEditorRequest(
-                        existing = null,
-                        sourceTabId = "design-system",
-                        sourceTitle = "Design Library",
-                        sourceUrl = "https://m3.material.io",
-                        profiles = listOf(
-                            BrowserProfile("candy", "🍬"),
-                            BrowserProfile("work", "💼"),
-                        ),
-                        activeProfileId = "candy",
-                        profileIsolationSupported = true,
-                        pinningSupported = true,
-                        canCreate = true,
-                        canCreateDedicatedProfile = true,
-                        previewIcon = null,
-                    ),
-                    onSubmit = {},
-                    onDismiss = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag(SiteCapsuleTestTags.Editor).assertIsDisplayed()
-        composeRule.onNodeWithText(
-            composeRule.activity.getString(R.string.capsule_navigation_mode),
-        ).performScrollTo()
-        saveScreenshot(
-            fileName = "candy-site-capsule.png",
-            testTag = SiteCapsuleTestTags.Editor,
-            width = 1080,
-            height = 2400,
-        )
-    }
 
     @Test
     fun capturesCandyStackFolder() {

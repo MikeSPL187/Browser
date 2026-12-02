@@ -11,15 +11,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sk2andy/candy-browser/sync/server/internal/config"
+	"github.com/sk2andy/candy-browser/sync/server/internal/store"
 	"github.com/sk2andy/candy-browser/sync/server/internal/store/sqlite"
 )
 
@@ -584,7 +586,19 @@ func TestCursorParserRejectsMalformedValues(t *testing.T) {
 }
 
 func TestRateLimitPeerUsesRightmostTrustedProxyAddress(t *testing.T) {
-	server := &Server{cfg: config.Config{ClientIPHeader: "X-Forwarded-For"}}
+	// Empty TrustedProxies must NEVER trust forwarded headers even when ClientIPHeader is set.
+	untrustedServer := &Server{cfg: config.Config{ClientIPHeader: "X-Forwarded-For"}}
+	untrustedReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	untrustedReq.RemoteAddr = "10.0.0.2:1234"
+	untrustedReq.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.7")
+	if peer := untrustedServer.rateLimitPeer(untrustedReq); peer != "10.0.0.2" {
+		t.Fatalf("empty TrustedProxies trusted header: peer = %q", peer)
+	}
+
+	server := &Server{cfg: config.Config{
+		ClientIPHeader: "X-Forwarded-For",
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	}}
 	request := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
 	request.RemoteAddr = "10.0.0.2:1234"
 	request.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.7")
@@ -612,7 +626,7 @@ func TestRateLimitPeerUsesRightmostTrustedProxyAddress(t *testing.T) {
 	// Untrusted RemoteAddr must ignore ClientIPHeader when TrustedProxies is configured.
 	strictServer := &Server{cfg: config.Config{
 		ClientIPHeader: "X-Forwarded-For",
-		TrustedProxies: []net.IP{net.ParseIP("10.0.0.99")},
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.99/32")},
 	}}
 	if peer := strictServer.rateLimitPeer(multi); peer != "10.0.0.2" {
 		t.Fatalf("untrusted proxy peer = %q", peer)
@@ -652,8 +666,23 @@ func TestRequireTransportSecurityRejectsRemotePlainHTTP(t *testing.T) {
 		t.Fatalf("problem code = %q, want https_required", value.Code)
 	}
 
+	// ClientIPHeader alone without TrustedProxies must STILL reject X-Forwarded-Proto.
+	headerOnlyCfg := baseCfg
+	headerOnlyCfg.ClientIPHeader = "X-Forwarded-For"
+	headerOnlyHandler := New(headerOnlyCfg, repo, logger)
+	headerOnlyReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	headerOnlyReq.RemoteAddr = "10.0.0.2:1234"
+	headerOnlyReq.Header.Set("X-Forwarded-Proto", "https")
+	headerOnlyReq.SetBasicAuth(testUsername, testPassword)
+	headerOnlyRecorder := httptest.NewRecorder()
+	headerOnlyHandler.ServeHTTP(headerOnlyRecorder, headerOnlyReq)
+	if headerOnlyRecorder.Code != http.StatusUpgradeRequired {
+		t.Fatalf("empty TrustedProxies accepted X-Forwarded-Proto: status = %d, want 426", headerOnlyRecorder.Code)
+	}
+
 	proxiedCfg := baseCfg
 	proxiedCfg.ClientIPHeader = "X-Forwarded-For"
+	proxiedCfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	proxiedHandler := New(proxiedCfg, repo, logger)
 	proxiedReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
 	proxiedReq.RemoteAddr = "10.0.0.2:1234"
@@ -686,5 +715,292 @@ func TestRequireTransportSecurityRejectsRemotePlainHTTP(t *testing.T) {
 	allowHTTPHandler.ServeHTTP(allowRecorder, allowReq)
 	if allowRecorder.Code != http.StatusOK {
 		t.Fatalf("allowHttp status = %d, want 200", allowRecorder.Code)
+	}
+}
+
+func TestPasswordChangePreservesEnrolledDeviceTokens(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "pepper-restart.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	firstHandler := New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger)
+	firstServer := httptest.NewServer(firstHandler)
+	enrolled := enrollV2Device(t, firstServer.URL, true)
+	firstServer.Close()
+
+	secondHandler := New(config.Config{
+		Username: testUsername, Password: "rotated server password value", MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger)
+	secondServer := httptest.NewServer(secondHandler)
+	defer secondServer.Close()
+
+	response := get(t, secondServer.URL+"/v1/devices", enrolled.Token)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("existing token failed after password change: status = %d", response.StatusCode)
+	}
+}
+
+func TestBearerAuthenticationRateLimit(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	for attempt := 1; attempt <= 6; attempt++ {
+		response := get(t, server.URL+"/v1/devices", "cst1_AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+		response.Body.Close()
+		if attempt < 6 && response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d", attempt, response.StatusCode)
+		}
+		if attempt == 6 && (response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") == "") {
+			t.Fatalf("bearer rate limit status = %d retry-after = %q", response.StatusCode, response.Header.Get("Retry-After"))
+		}
+	}
+}
+
+func TestTokenPepperKeyRingFallbackAcrossServers(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "keyring.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	pepperA := bytes.Repeat([]byte{0xAA}, 32)
+	pepperB := bytes.Repeat([]byte{0xBB}, 32)
+
+	firstServer := httptest.NewServer(New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+		TokenPeppers: [][]byte{pepperA},
+	}, repo, logger))
+	enrolled := enrollV2Device(t, firstServer.URL, true)
+	firstServer.Close()
+
+	rotatedServer := httptest.NewServer(New(config.Config{
+		Username: testUsername, Password: "rotated password with key ring", MaxBodyBytes: 1 << 20, MaxBatch: 250,
+		TokenPeppers: [][]byte{pepperB, pepperA},
+	}, repo, logger))
+	defer rotatedServer.Close()
+
+	response := get(t, rotatedServer.URL+"/v1/devices", enrolled.Token)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("fallback pepper token rejected: status = %d", response.StatusCode)
+	}
+}
+
+func TestEnrollDeviceReturns409OnThousandDeviceLimit(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "cap.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := httptest.NewServer(New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger))
+	defer server.Close()
+
+	first := enrollV2Device(t, server.URL, true)
+	for i := 1; i < 1000; i++ {
+		if _, err := repo.EnrollDevice(t.Context(), store.EnrollDeviceParams{
+			DeviceID:                fmt.Sprintf("cap_dev_%d", i),
+			PublicKeyAlgorithm:      "ECDH-P256-SPKI",
+			PublicKey:               "pk",
+			EncryptedNameNonce:      testNonce,
+			EncryptedNameCiphertext: testCiphertext,
+			EncryptedIconNonce:      testNonce,
+			EncryptedIconCiphertext: testCiphertext,
+			CapabilitiesJSON:        `["tabs"]`,
+			TokenSelector:           fmt.Sprintf("cap_sel_%d", i),
+			TokenHash:               []byte(fmt.Sprintf("hash_%d", i)),
+		}); err != nil {
+			t.Fatalf("seed device %d: %v", i, err)
+		}
+	}
+
+	publicKey, fingerprint := publicIdentity(t, elliptic.P256())
+	resp := basicJSON(t, server.URL+"/v1/devices", map[string]any{
+		"deviceKeyFingerprint": fingerprint,
+		"publicKeyAlgorithm":   "ECDH-P256-SPKI",
+		"publicKey":            publicKey,
+		"encryptedName":        map[string]string{"nonce": testNonce, "ciphertext": testCiphertext},
+		"encryptedIcon":        map[string]string{"nonce": testNonce, "ciphertext": testCiphertext},
+		"capabilities":         []string{"tabs"},
+	})
+	if resp.StatusCode != http.StatusConflict {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("1001st enroll status = %d body=%s, want 409", resp.StatusCode, body)
+	}
+	var value problem
+	decodeResponse(t, resp, &value)
+	if value.Code != "device_limit_reached" {
+		t.Fatalf("problem code = %q, want device_limit_reached (first=%s)", value.Code, first.DeviceID)
+	}
+}
+
+func TestProxyIPSpoofingAndIPv4MappedIPv6(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "proxy.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	cfg := config.Config{
+		Username:       testUsername,
+		Password:       testPassword,
+		MaxBodyBytes:   1 << 20,
+		MaxBatch:       250,
+		ClientIPHeader: "X-Forwarded-For",
+		TrustedProxies: []netip.Prefix{
+			netip.MustParsePrefix("10.0.0.0/8"),
+			netip.MustParsePrefix("127.0.0.1/32"),
+		},
+	}
+	srv := &Server{cfg: cfg}
+
+	req1 := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	req1.RemoteAddr = "[::ffff:10.0.0.2]:1234"
+	req1.Header.Set("X-Forwarded-For", "198.51.100.1, 10.0.0.5")
+	if peer := srv.rateLimitPeer(req1); peer != "10.0.0.5" {
+		t.Fatalf("multi-hop XFF with IPv4-mapped trusted peer = %q, want 10.0.0.5", peer)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	req2.RemoteAddr = "[::ffff:10.0.0.2]:1234"
+	req2.Header.Set("X-Forwarded-For", "198.51.100.1, ::ffff:203.0.113.9")
+	if peer := srv.rateLimitPeer(req2); peer != "203.0.113.9" {
+		t.Fatalf("IPv4-mapped XFF = %q, want 203.0.113.9", peer)
+	}
+
+	handler := New(cfg, repo, logger)
+	untrustedReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	untrustedReq.RemoteAddr = "[::ffff:198.51.100.55]:1234"
+	untrustedReq.Header.Set("X-Forwarded-Proto", "https")
+	untrustedReq.SetBasicAuth(testUsername, testPassword)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, untrustedReq)
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("untrusted ::ffff peer with X-Forwarded-Proto=https got %d, want 426", rec.Code)
+	}
+
+	trustedReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	trustedReq.RemoteAddr = "[::ffff:10.0.0.2]:1234"
+	trustedReq.Header.Set("X-Forwarded-Proto", "https")
+	trustedReq.SetBasicAuth(testUsername, testPassword)
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, trustedReq)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("trusted ::ffff peer with X-Forwarded-Proto=https got %d, want 200", rec2.Code)
+	}
+
+	emptyHandler := New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger)
+	rec3 := httptest.NewRecorder()
+	emptyHandler.ServeHTTP(rec3, trustedReq)
+	if rec3.Code != http.StatusUpgradeRequired {
+		t.Fatalf("empty TrustedProxies with X-Forwarded-Proto=https got %d, want 426", rec3.Code)
+	}
+
+	loopReq := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+	loopReq.RemoteAddr = "[::ffff:127.0.0.1]:1234"
+	loopReq.SetBasicAuth(testUsername, testPassword)
+	rec4 := httptest.NewRecorder()
+	emptyHandler.ServeHTTP(rec4, loopReq)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("loopback ::ffff:127.0.0.1 got %d, want 200", rec4.Code)
+	}
+}
+
+func TestConcurrentHTTPWALTraffic(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	devA := enrollV2Device(t, server.URL, true)
+	devB := enrollV2Device(t, server.URL, false)
+
+	for i := range 10 {
+		baseRev := fmt.Sprintf("%d", i)
+		chID := fmt.Sprintf("init_wal_a_%d", i)
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devA.Token, chID, map[string]any{
+			"changes": []any{v2Envelope(devA.WorkspaceID, devA.DeviceID, devA.DeviceID, chID, fmt.Sprintf("m_init_wal_%d", i), baseRev)},
+		})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("init push %d status = %d", i, resp.StatusCode)
+		}
+	}
+
+	errCh := make(chan error, 100)
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			baseRev := fmt.Sprintf("%d", i)
+			chID := fmt.Sprintf("conc_wal_b_%d", i)
+			resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devB.Token, chID, map[string]any{
+				"changes": []any{v2Envelope(devB.WorkspaceID, devB.DeviceID, devB.DeviceID, chID, fmt.Sprintf("m_conc_wal_b_%d", i), baseRev)},
+			})
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				errCh <- fmt.Errorf("push B %d status=%d body=%s", i, resp.StatusCode, body)
+				return
+			}
+			if i%5 == 4 {
+				cpResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devB.Token, "", map[string]any{
+					"workspaceId": devB.WorkspaceID, "targetDeviceId": devB.DeviceID,
+					"revision": fmt.Sprintf("%d", i+1), "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+					"nonce": testNonce, "ciphertext": testCiphertext,
+				})
+				cpBody, _ := io.ReadAll(cpResp.Body)
+				cpResp.Body.Close()
+				if cpResp.StatusCode != http.StatusOK {
+					errCh <- fmt.Errorf("put checkpoint B %d status=%d body=%s", i, cpResp.StatusCode, cpBody)
+					return
+				}
+			}
+		}
+	}()
+
+	for w := range 4 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			tok := devA.Token
+			if worker%2 == 1 {
+				tok = devB.Token
+			}
+			for j := range 25 {
+				r1 := get(t, server.URL+"/v2/sync/pull?after=", tok)
+				r1.Body.Close()
+				if r1.StatusCode != http.StatusOK {
+					errCh <- fmt.Errorf("reader %d iter %d pull status=%d", worker, j, r1.StatusCode)
+					return
+				}
+				r2 := get(t, server.URL+"/v2/sync/checkpoint?targetDeviceId="+devB.DeviceID, tok)
+				r2.Body.Close()
+				if r2.StatusCode != http.StatusOK && r2.StatusCode != http.StatusNotFound {
+					errCh <- fmt.Errorf("reader %d iter %d getCheckpoint status=%d", worker, j, r2.StatusCode)
+					return
+				}
+				r3 := get(t, server.URL+"/v1/devices", tok)
+				r3.Body.Close()
+				if r3.StatusCode != http.StatusOK {
+					errCh <- fmt.Errorf("reader %d iter %d listDevices status=%d", worker, j, r3.StatusCode)
+					return
+				}
+			}
+		}(w)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }

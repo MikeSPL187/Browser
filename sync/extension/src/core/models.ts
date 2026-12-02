@@ -23,6 +23,7 @@ export interface StoredSettings {
   v2Initialized?: boolean;
   v2DisabledTabIds?: string[];
   v2ReconciliationPending?: boolean;
+  lastCheckpointRevision?: string;
   pendingTabChange?: EncryptedChange;
   /** Negotiated transport. Missing means legacy v1 until discovery succeeds. */
   protocolVersion?: 1 | 2;
@@ -182,4 +183,23 @@ export interface EncryptedChange {
   keyVersion: 1;
   nonce: string;
   ciphertext: string;
+}
+
+export interface V2CheckpointEnvelope {
+  workspaceId: string;
+  targetDeviceId: string;
+  revision: string;
+  schemaVersion: 2;
+  cryptoVersion: 1;
+  keyVersion: 1;
+  nonce: string;
+  ciphertext: string;
+  updatedAt?: string;
+}
+
+export interface TabCheckpointPayload {
+  schemaVersion: 2;
+  targetDeviceId: string;
+  revision: string;
+  tabs: TabSnapshotEntry[];
 }

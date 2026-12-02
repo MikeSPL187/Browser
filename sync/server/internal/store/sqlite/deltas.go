@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Store) PushDelta(ctx context.Context, auth store.AuthContext, change store.Change) (store.PushResult, string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return store.PushResult{}, "", err
 	}
@@ -128,18 +128,19 @@ func (s *Store) PushDelta(ctx context.Context, auth store.AuthContext, change st
 func (s *Store) PullDeltas(ctx context.Context, auth store.AuthContext, epoch string, after int64, limit int) (store.PullResult, error) {
 	var currentEpoch string
 	var head int64
-	err := s.db.QueryRowContext(ctx, `
-		SELECT ss.server_epoch, v.head_sequence
+	var compactedBefore int64
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT ss.server_epoch, v.head_sequence, v.compacted_before_sequence
 		FROM server_state ss
 		JOIN v2_workspace_state v ON v.workspace_id = ?
-		WHERE ss.singleton = 1`, auth.WorkspaceID).Scan(&currentEpoch, &head)
+		WHERE ss.singleton = 1`, auth.WorkspaceID).Scan(&currentEpoch, &head, &compactedBefore)
 	if err != nil {
 		return store.PullResult{}, err
 	}
-	if epoch != "" && epoch != currentEpoch || after < 0 || after > head {
+	if epoch != "" && epoch != currentEpoch || after < 0 || after > head || (after > 0 && after < compactedBefore) {
 		return store.PullResult{}, store.ErrCursorReset
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reader.QueryContext(ctx, `
 		SELECT sequence, change_id, mutation_id, workspace_id, writer_device_id,
 		       target_device_id, base_revision, revision, schema_version,
 		       crypto_version, key_version, nonce, ciphertext
@@ -184,7 +185,169 @@ func (s *Store) PullDeltas(ctx context.Context, auth store.AuthContext, epoch st
 	if len(changes) > limit {
 		changes = changes[:limit]
 	}
-	return store.PullResult{Epoch: currentEpoch, Changes: changes, Head: head, HasMore: hasMore}, nil
+	return store.PullResult{
+		Epoch:                   currentEpoch,
+		Changes:                 changes,
+		Head:                    head,
+		CompactedBeforeSequence: compactedBefore,
+		HasMore:                 hasMore,
+	}, nil
+}
+
+func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, checkpoint store.Checkpoint) (store.CheckpointResult, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return store.CheckpointResult{}, err
+	}
+	defer tx.Rollback()
+
+	epoch, err := epochFrom(tx.QueryRowContext(ctx, `SELECT server_epoch FROM server_state WHERE singleton = 1`))
+	if err != nil {
+		return store.CheckpointResult{}, err
+	}
+	if err := requireActiveDevice(ctx, tx, auth.WorkspaceID, auth.AccountID, auth.DeviceID); err != nil {
+		return store.CheckpointResult{}, err
+	}
+	if err := requireActiveTarget(ctx, tx, auth.WorkspaceID, checkpoint.TargetDeviceID); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	var headRevision int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT revision FROM v2_tab_heads
+		WHERE workspace_id = ? AND target_device_id = ?`, auth.WorkspaceID, checkpoint.TargetDeviceID).Scan(&headRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		headRevision = 0
+	} else if err != nil {
+		return store.CheckpointResult{}, err
+	}
+	if checkpoint.Revision > headRevision {
+		return store.CheckpointResult{}, fmt.Errorf("%w: checkpoint revision %d exceeds head %d", store.ErrRevisionConflict, checkpoint.Revision, headRevision)
+	}
+
+	var existingRevision int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT revision FROM v2_checkpoints
+		WHERE workspace_id = ? AND target_device_id = ?`, auth.WorkspaceID, checkpoint.TargetDeviceID).Scan(&existingRevision)
+	if err == nil && checkpoint.Revision < existingRevision {
+		return store.CheckpointResult{}, fmt.Errorf("%w: checkpoint revision %d precedes existing %d", store.ErrRevisionConflict, checkpoint.Revision, existingRevision)
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return store.CheckpointResult{}, err
+	}
+
+	now := time.Now().UTC().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO v2_checkpoints(
+			workspace_id, target_device_id, revision, schema_version,
+			crypto_version, key_version, nonce, ciphertext, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(workspace_id, target_device_id) DO UPDATE SET
+			revision = excluded.revision,
+			schema_version = excluded.schema_version,
+			crypto_version = excluded.crypto_version,
+			key_version = excluded.key_version,
+			nonce = excluded.nonce,
+			ciphertext = excluded.ciphertext,
+			updated_at = excluded.updated_at`,
+		auth.WorkspaceID, checkpoint.TargetDeviceID, checkpoint.Revision,
+		checkpoint.SchemaVersion, checkpoint.CryptoVersion, checkpoint.KeyVersion,
+		checkpoint.Nonce, checkpoint.Ciphertext, now,
+	); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM v2_changes
+		WHERE workspace_id = ? AND target_device_id = ? AND revision <= ?`,
+		auth.WorkspaceID, checkpoint.TargetDeviceID, checkpoint.Revision,
+	); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	var minRemainingSeq int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MIN(sequence), 0)
+		FROM v2_changes
+		WHERE workspace_id = ?`,
+		auth.WorkspaceID,
+	).Scan(&minRemainingSeq); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	var headSeq int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT head_sequence
+		FROM v2_workspace_state
+		WHERE workspace_id = ?`,
+		auth.WorkspaceID,
+	).Scan(&headSeq); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	// Advance compacted_before_sequence only across the contiguous compacted prefix:
+	// when uncompacted deltas remain, never advance past minRemainingSeq - 1 so
+	// paginated pull from after=0 never encounters a 410 mid-stream.
+	safeCompactedPrefix := headSeq
+	if minRemainingSeq > 0 {
+		safeCompactedPrefix = minRemainingSeq - 1
+	}
+
+	var compactedBefore int64
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE v2_workspace_state
+		SET compacted_before_sequence = MAX(compacted_before_sequence, ?)
+		WHERE workspace_id = ?
+		RETURNING compacted_before_sequence`,
+		safeCompactedPrefix, auth.WorkspaceID,
+	).Scan(&compactedBefore); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return store.CheckpointResult{}, err
+	}
+	return store.CheckpointResult{
+		WorkspaceID:             auth.WorkspaceID,
+		TargetDeviceID:          checkpoint.TargetDeviceID,
+		Revision:                checkpoint.Revision,
+		CompactedBeforeSequence: compactedBefore,
+		Cursor:                  formatCursor(epoch, headSeq),
+	}, nil
+}
+
+func (s *Store) GetCheckpoint(ctx context.Context, auth store.AuthContext, targetDeviceID string) (store.Checkpoint, error) {
+	var result store.Checkpoint
+	var updatedAt int64
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT workspace_id, target_device_id, revision, schema_version,
+		       crypto_version, key_version, nonce, ciphertext, updated_at
+		FROM v2_checkpoints
+		WHERE workspace_id = ? AND target_device_id = ?`,
+		auth.WorkspaceID, targetDeviceID,
+	).Scan(
+		&result.WorkspaceID, &result.TargetDeviceID, &result.Revision,
+		&result.SchemaVersion, &result.CryptoVersion, &result.KeyVersion,
+		&result.Nonce, &result.Ciphertext, &updatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists int
+		deviceErr := s.reader.QueryRowContext(ctx, `
+			SELECT 1 FROM devices WHERE workspace_id = ? AND id = ?`,
+			auth.WorkspaceID, targetDeviceID,
+		).Scan(&exists)
+		if errors.Is(deviceErr, sql.ErrNoRows) {
+			return store.Checkpoint{}, store.ErrDeviceNotFound
+		}
+		if deviceErr != nil {
+			return store.Checkpoint{}, deviceErr
+		}
+		return store.Checkpoint{}, store.ErrCheckpointNotFound
+	}
+	if err != nil {
+		return store.Checkpoint{}, err
+	}
+	result.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return result, nil
 }
 
 func requireActiveDevice(ctx context.Context, tx *sql.Tx, workspaceID, accountID, deviceID string) error {

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -129,6 +130,86 @@ func TestV1CommittedRetryRemainsIdempotentAfterV2Promotion(t *testing.T) {
 	}
 }
 
+func TestV2CheckpointCompactionAndCursorReset(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	if _, err := repository.EnrollDevice(ctx, testEnrollment("device_b", "selector_b")); err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+
+	for rev := int64(0); rev < 3; rev++ {
+		if _, _, err := repository.PushDelta(ctx, authA, testDelta(
+			fmt.Sprintf("c_a_%d", rev), fmt.Sprintf("m_a_%d", rev), "device_a", rev, fmt.Sprintf("ct_a_%d", rev),
+		)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("c_b_0", "m_b_0", "device_b", 0, "ct_b_0")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := repository.GetCheckpoint(ctx, authA, "device_a"); !errors.Is(err, store.ErrCheckpointNotFound) {
+		t.Fatalf("missing checkpoint error = %v", err)
+	}
+
+	// Cannot checkpoint beyond current head revision.
+	if _, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+		WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: 4,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext",
+	}); !errors.Is(err, store.ErrRevisionConflict) {
+		t.Fatalf("future checkpoint error = %v", err)
+	}
+
+	res, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+		WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: 2,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_2", Ciphertext: "cp_2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Revision != 2 || res.CompactedBeforeSequence != 2 {
+		t.Fatalf("unexpected checkpoint result: %+v", res)
+	}
+
+	// Regression checkpoint rejected.
+	if _, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+		WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: 1,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_1", Ciphertext: "cp_1",
+	}); !errors.Is(err, store.ErrRevisionConflict) {
+		t.Fatalf("regressive checkpoint error = %v", err)
+	}
+
+	// Pull with 0 < after < compacted_before_sequence returns ErrCursorReset.
+	if _, err := repository.PullDeltas(ctx, authA, "", 1, 10); !errors.Is(err, store.ErrCursorReset) {
+		t.Fatalf("stale cursor pull error = %v, want ErrCursorReset", err)
+	}
+
+	// Pull with after == 0 succeeds and returns remaining uncompacted changes (rev 3 for device_a, rev 1 for device_b).
+	pulled, err := repository.PullDeltas(ctx, authA, "", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pulled.CompactedBeforeSequence != 2 || len(pulled.Changes) != 2 {
+		t.Fatalf("unexpected pulled after compaction: %+v", pulled)
+	}
+	if pulled.Changes[0].EntityID != "device_a" || pulled.Changes[0].Revision != 3 {
+		t.Fatalf("unexpected first remaining change: %+v", pulled.Changes[0])
+	}
+
+	gotCheckpoint, err := repository.GetCheckpoint(ctx, authA, "device_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCheckpoint.Revision != 2 || gotCheckpoint.Ciphertext != "cp_2" {
+		t.Fatalf("unexpected stored checkpoint: %+v", gotCheckpoint)
+	}
+}
+
 func testDelta(changeID, mutationID, targetID string, baseRevision int64, ciphertext string) store.Change {
 	return store.Change{
 		ChangeID:      changeID,
@@ -159,7 +240,7 @@ func addSecondTenant(t *testing.T, repository *Store) store.AuthContext {
 		{`INSERT INTO devices(id, workspace_id, account_id, public_key_algorithm, public_key, encrypted_name_nonce, encrypted_name_ciphertext, encrypted_icon_nonce, encrypted_icon_ciphertext, capabilities_json, created_at, last_seen_at) VALUES('device_b', 'workspace_second', 'acct_second', 'X25519', 'public_key', 'nonce', 'ciphertext', 'nonce', 'ciphertext', '["tabs"]', ?, ?)`, []any{now, now}},
 	}
 	for _, statement := range statements {
-		if _, err := repository.db.ExecContext(context.Background(), statement.query, statement.args...); err != nil {
+		if _, err := repository.writer.ExecContext(context.Background(), statement.query, statement.args...); err != nil {
 			t.Fatal(err)
 		}
 	}

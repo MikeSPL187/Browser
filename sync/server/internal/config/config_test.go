@@ -126,23 +126,73 @@ func TestLoadRejectsBatchAboveProtocolMaximum(t *testing.T) {
 }
 
 func TestLoadValidatesTrustedClientIPHeader(t *testing.T) {
-	for _, header := range []string{"", "X-Forwarded-For", "X-Real-IP"} {
+	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
 		_, err := load(mapLookup(map[string]string{
 			"CANDY_SYNC_USERNAME":         "candy",
 			"CANDY_SYNC_PASSWORD":         "correct horse battery staple",
 			"CANDY_SYNC_CLIENT_IP_HEADER": header,
 		}))
-		if err != nil {
-			t.Fatalf("header %q: %v", header, err)
+		if err == nil || !strings.Contains(err.Error(), "CANDY_SYNC_TRUSTED_PROXIES") {
+			t.Fatalf("header %q without trusted proxies: got %v", header, err)
 		}
+		cfg, err := load(mapLookup(map[string]string{
+			"CANDY_SYNC_USERNAME":         "candy",
+			"CANDY_SYNC_PASSWORD":         "correct horse battery staple",
+			"CANDY_SYNC_CLIENT_IP_HEADER": header,
+			"CANDY_SYNC_TRUSTED_PROXIES":  "127.0.0.1, 172.16.0.0/12, ::1/128",
+		}))
+		if err != nil {
+			t.Fatalf("header %q with trusted proxies: %v", header, err)
+		}
+		if len(cfg.TrustedProxies) != 3 {
+			t.Fatalf("trusted proxies count = %d, want 3", len(cfg.TrustedProxies))
+		}
+	}
+	if _, err := load(mapLookup(map[string]string{
+		"CANDY_SYNC_USERNAME":         "candy",
+		"CANDY_SYNC_PASSWORD":         "correct horse battery staple",
+		"CANDY_SYNC_CLIENT_IP_HEADER": "",
+	})); err != nil {
+		t.Fatalf("empty client IP header: %v", err)
 	}
 	_, err := load(mapLookup(map[string]string{
 		"CANDY_SYNC_USERNAME":         "candy",
 		"CANDY_SYNC_PASSWORD":         "correct horse battery staple",
 		"CANDY_SYNC_CLIENT_IP_HEADER": "Forwarded",
+		"CANDY_SYNC_TRUSTED_PROXIES":  "127.0.0.1",
 	}))
 	if err == nil {
 		t.Fatal("unsupported client IP header was accepted")
+	}
+}
+
+func TestLoadParsesTrustedProxiesAndTokenPeppers(t *testing.T) {
+	if _, err := load(mapLookup(map[string]string{
+		"CANDY_SYNC_USERNAME":        "candy",
+		"CANDY_SYNC_PASSWORD":        "correct horse battery staple",
+		"CANDY_SYNC_TRUSTED_PROXIES": "10.0.0.0/99",
+	})); err == nil {
+		t.Fatal("invalid CIDR was accepted")
+	}
+	pepperA := strings.Repeat("aa", 32)
+	pepperB := strings.Repeat("bb", 32)
+	cfg, err := load(mapLookup(map[string]string{
+		"CANDY_SYNC_USERNAME":      "candy",
+		"CANDY_SYNC_PASSWORD":      "correct horse battery staple",
+		"CANDY_SYNC_TOKEN_PEPPERS": pepperA + "," + pepperB,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.TokenPeppers) != 2 || len(cfg.TokenPeppers[0]) != 32 || len(cfg.TokenPeppers[1]) != 32 {
+		t.Fatalf("unexpected peppers: %+v", cfg.TokenPeppers)
+	}
+	if _, err := load(mapLookup(map[string]string{
+		"CANDY_SYNC_USERNAME":     "candy",
+		"CANDY_SYNC_PASSWORD":     "correct horse battery staple",
+		"CANDY_SYNC_TOKEN_PEPPER": "too-short",
+	})); err == nil {
+		t.Fatal("short token pepper was accepted")
 	}
 }
 

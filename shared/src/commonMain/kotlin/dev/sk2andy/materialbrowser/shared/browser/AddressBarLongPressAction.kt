@@ -6,7 +6,6 @@ enum class AddressBarLongPressActionSection {
     Page,
     Tab,
     Browser,
-    Candy,
 }
 
 enum class AddressBarLongPressAction(
@@ -37,9 +36,6 @@ enum class AddressBarLongPressAction(
     NewTab("new_tab", AddressBarLongPressActionSection.Browser),
     NewPrivateTab("new_private_tab", AddressBarLongPressActionSection.Browser),
     ParkAddressBar("park_address_bar", AddressBarLongPressActionSection.Browser),
-
-    OpenCandyTrail("open_candy_trail", AddressBarLongPressActionSection.Candy),
-    CreateSiteCapsule("create_site_capsule", AddressBarLongPressActionSection.Candy),
     ;
 
     companion object {
@@ -59,7 +55,6 @@ data class AddressBarLongPressContext(
     val canToggleFavorite: Boolean,
     val canToggleDesktopView: Boolean,
     val canParkAddressBar: Boolean,
-    val canCreateSiteCapsule: Boolean,
     val canCreatePrivateTab: Boolean,
     val canSnoozeTab: Boolean,
     val hasMoveTargetProfile: Boolean,
@@ -76,7 +71,6 @@ object AddressBarLongPressActionRules {
         AddressBarLongPressAction.FindInPage,
         AddressBarLongPressAction.Reload,
         AddressBarLongPressAction.DuplicateTab,
-        AddressBarLongPressAction.OpenCandyTrail,
         -> context.hasPage
         AddressBarLongPressAction.TranslatePage,
         AddressBarLongPressAction.CopyUrl,
@@ -95,6 +89,5 @@ object AddressBarLongPressActionRules {
         AddressBarLongPressAction.SnoozeTab -> context.canSnoozeTab
         AddressBarLongPressAction.MoveToProfile -> context.hasMoveTargetProfile
         AddressBarLongPressAction.ParkAddressBar -> context.canParkAddressBar
-        AddressBarLongPressAction.CreateSiteCapsule -> context.canCreateSiteCapsule
     }
 }

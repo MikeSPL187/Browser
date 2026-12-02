@@ -71,7 +71,7 @@ internal object ProtectionSettingsTestTags {
 @Composable
 internal fun ProtectionAndDataSettingsPage(
     blockerSettings: BlockerSettings,
-    layer: SettingsLayer = SettingsLayer.All,
+    layer: SettingsLayer = SettingsLayer.Main,
     onOpenMore: () -> Unit = {},
     blockedCount: Int,
     browserEngineKind: AndroidBrowserEngineKind = AndroidBrowserEngineKind.GeckoView,
@@ -200,16 +200,6 @@ internal fun ProtectionAndDataSettingsPage(
                             onBlockerSettingsChanged(blockerSettings.copy(blockAdsAndTrackers = it))
                         },
                     )
-                    if (openExtensions != null && layer == SettingsLayer.All) {
-                        SettingsCardLinkRow(
-                            title = stringResource(R.string.gecko_extensions_title),
-                            summary = stringResource(R.string.settings_block_ads_extension_summary),
-                            dividerColor = dividerColor,
-                            divider = true,
-                            summaryMaxLines = Int.MAX_VALUE,
-                            onClick = openExtensions,
-                        )
-                    }
                     ProtectionSwitch(
                         title = stringResource(R.string.settings_hide_cookie_banners_title),
                         summary = stringResource(
@@ -232,19 +222,11 @@ internal fun ProtectionAndDataSettingsPage(
                         ),
                         checked = blockerSettings.blockThirdPartyCookies,
                         dividerColor = dividerColor,
-                        divider = layer == SettingsLayer.All,
+                        divider = false,
                         onCheckedChange = {
                             onBlockerSettingsChanged(blockerSettings.copy(blockThirdPartyCookies = it))
                         },
                     )
-                    if (layer == SettingsLayer.All) {
-                        SettingsCardLinkRow(
-                            title = stringResource(R.string.filter_studio_title),
-                            summary = stringResource(R.string.filter_studio_settings_summary),
-                            dividerColor = dividerColor,
-                            onClick = onFilterStudio,
-                        )
-                    }
                 }
             }
             if (layer.more) {
@@ -452,7 +434,7 @@ internal fun ProtectionAndDataSettingsPage(
                         checked = historyRecordingMode == HistoryRecordingMode.ClearOnExit,
                         enabled = historyRecordingMode != HistoryRecordingMode.Disabled,
                         dividerColor = dividerColor,
-                        divider = layer == SettingsLayer.All,
+                        divider = false,
                         onCheckedChange = { enabled ->
                             onHistoryRecordingModeChanged(
                                 if (enabled) {

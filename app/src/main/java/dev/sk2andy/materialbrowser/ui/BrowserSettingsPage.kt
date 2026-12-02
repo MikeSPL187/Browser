@@ -67,13 +67,11 @@ internal fun BrowserSettingsPage(
     onPageTranslationProviderChanged: (PageTranslationProvider) -> Unit,
     onOpenDefaultBrowserSettings: () -> Unit,
     onBack: () -> Unit,
-    layer: SettingsLayer = SettingsLayer.All,
+    layer: SettingsLayer = SettingsLayer.Main,
     onOpenMore: () -> Unit = {},
 ) {
     val cardColor = browserChromeColor(MaterialTheme.colorScheme.surfaceContainerHigh)
     val dividerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    // Under ui.v5 (V15d-4) a setting the engine lacks is left out instead of shown disabled.
-    val hidesUnsupported = layer != SettingsLayer.All
     val engineRow: CardRow? = if (!BuildConfig.SYSTEM_WEBVIEW_ONLY && layer.more) {
         { divider ->
             SettingsCardDropdownRow(
@@ -186,41 +184,27 @@ internal fun BrowserSettingsPage(
                 )
             }
         }
-        if (layer.main && (isVideoAutoplayBlockingSupported || !hidesUnsupported)) {
+        if (layer.main && isVideoAutoplayBlockingSupported) {
             add { divider ->
                 SettingsCardSwitchRow(
                     title = stringResource(R.string.settings_video_autoplay_title),
-                    summary = stringResource(
-                        if (isVideoAutoplayBlockingSupported) {
-                            R.string.settings_video_autoplay_subtitle
-                        } else {
-                            R.string.settings_video_autoplay_unsupported
-                        },
-                    ),
+                    summary = stringResource(R.string.settings_video_autoplay_subtitle),
                     checked = isVideoAutoplayBlocked,
                     summaryMaxLines = Int.MAX_VALUE,
-                    enabled = isVideoAutoplayBlockingSupported,
                     dividerColor = dividerColor,
                     divider = divider,
                     onCheckedChange = onVideoAutoplayBlockedChanged,
                 )
             }
         }
-        if (layer.more && (isInlineMediaPlayerSupported || !hidesUnsupported)) {
+        if (layer.more && isInlineMediaPlayerSupported) {
             add { divider ->
                 SettingsCardDropdownRow(
                     title = stringResource(R.string.settings_inline_media_player_title),
                     selected = inlineMediaPlayerMode,
                     options = InlineMediaPlayerMode.entries,
                     label = { mode -> mode.displayName() },
-                    summary = stringResource(
-                        if (isInlineMediaPlayerSupported) {
-                            R.string.settings_inline_media_player_subtitle
-                        } else {
-                            R.string.settings_inline_media_player_unsupported
-                        },
-                    ),
-                    enabled = isInlineMediaPlayerSupported,
+                    summary = stringResource(R.string.settings_inline_media_player_subtitle),
                     dividerColor = dividerColor,
                     divider = divider,
                     onSelected = onInlineMediaPlayerModeChanged,

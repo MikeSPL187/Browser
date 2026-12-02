@@ -85,8 +85,6 @@ import dev.sk2andy.materialbrowser.browser.integration.IncomingBrowserRequestKin
 import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutPublisher
 import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutRules
 import dev.sk2andy.materialbrowser.browser.integration.openUrlFromOtherApp
-import dev.sk2andy.materialbrowser.capsule.CapsuleIntentRules
-import dev.sk2andy.materialbrowser.capsule.CapsuleLaunchResolution
 import dev.sk2andy.materialbrowser.data.AppDataArchiveEnvironment
 import dev.sk2andy.materialbrowser.data.AppDataArchiveRules
 import dev.sk2andy.materialbrowser.data.AppDataArchiveRestore
@@ -232,9 +230,6 @@ class MainActivity : AppCompatActivity() {
     internal val historyLauncher = libraryLauncher { result ->
         if (!::browserController.isInitialized) return@libraryLauncher
         browserController.reloadHistory()
-        browserController.applyHistoryClearRequests(
-            HistoryActivityContract.clearRequestsFrom(result.data),
-        )
         if (result.resultCode != Activity.RESULT_OK) return@libraryLauncher
         HistoryActivityContract.readLaterSnapshotIdFrom(result.data)?.let { snapshotId ->
             incomingReadLaterSnapshotRequest = (++nextReadLaterSnapshotRequestId) to snapshotId
@@ -784,23 +779,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * What the screen opens to: the capsule or link preview the Activity was recreated with, or, on
-     * a fresh start, the intent that launched it.
+     * What the screen opens to: the link preview the Activity was recreated with, or, on a fresh
+     * start, the intent that launched it.
      */
     private fun restoreLaunchState(savedInstanceState: Bundle?) {
-        val restoredCapsuleId = savedInstanceState?.getString(STATE_CAPSULE_ID)
         val restoreExternalLinkPreview = savedInstanceState
             ?.getBoolean(STATE_EXTERNAL_LINK_PREVIEW_ACTIVE)
             ?: false
         externalLaunchTabId = savedInstanceState
             ?.getString(STATE_EXTERNAL_LAUNCH_TAB_ID)
             ?.takeIf { tabId -> browserController.tabs.any { it.id == tabId } }
-        if (restoredCapsuleId != null) {
-            val restoredTabId = savedInstanceState.getString(STATE_CAPSULE_TAB_ID)
-            if (!browserController.restoreSiteCapsule(restoredCapsuleId, restoredTabId)) {
-                browserController.openNormalHomeFromInvalidCapsule()
-            }
-        } else if (savedInstanceState == null) {
+        if (savedInstanceState == null) {
             openIntent(intent)
             openHomePageForLauncherLaunch(intent)
         } else if (restoreExternalLinkPreview) {
@@ -1248,8 +1237,6 @@ class MainActivity : AppCompatActivity() {
             super.onSaveInstanceState(outState)
             return
         }
-        browserController.activeCapsuleId?.let { outState.putString(STATE_CAPSULE_ID, it) }
-        browserController.activeCapsuleTabId?.let { outState.putString(STATE_CAPSULE_TAB_ID, it) }
         outState.putBoolean(
             STATE_EXTERNAL_LINK_PREVIEW_ACTIVE,
             browserController.externalLinkPreviewState != null,
@@ -1418,25 +1405,6 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        when (
-            val resolution = browserController.resolveCapsuleLaunch(
-                action = intent.action,
-                capsuleId = intent.getStringExtra(CapsuleIntentRules.EXTRA_CAPSULE_ID),
-            )
-        ) {
-            is CapsuleLaunchResolution.Open -> {
-                if (!browserController.openSiteCapsule(resolution.capsule.id)) {
-                    browserController.openNormalHomeFromInvalidCapsule()
-                }
-                return
-            }
-            CapsuleLaunchResolution.NormalHome -> {
-                browserController.openNormalHomeFromInvalidCapsule()
-                return
-            }
-            CapsuleLaunchResolution.NotCapsuleIntent -> Unit
-        }
-        if (intent.action == Intent.ACTION_MAIN) browserController.leaveSiteCapsule()
         incomingRequest?.let { request ->
             if (
                 request.kind == IncomingBrowserRequestKind.View &&
@@ -1473,7 +1441,6 @@ class MainActivity : AppCompatActivity() {
         return when (action) {
             BrowserHardwareInputAction.FocusAddress -> {
                 if (externalPreview != null) browserController.dismissExternalLinkPreview()
-                if (browserController.activeSiteCapsule != null) browserController.leaveSiteCapsule()
                 launcherAddressEditorRequestId++
                 true
             }
@@ -1512,7 +1479,6 @@ class MainActivity : AppCompatActivity() {
                 externalPreview != null -> browserController.openExternalLinkPreviewFindInPage(
                     externalPreview.sessionId,
                 )
-                browserController.activeSiteCapsule != null -> false
                 else -> browserController.openFindInPage()
             }
             BrowserHardwareInputAction.PreviousTab -> {
@@ -1725,8 +1691,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
-        const val STATE_CAPSULE_ID = "active_site_capsule_id"
-        const val STATE_CAPSULE_TAB_ID = "active_site_capsule_tab_id"
         const val STATE_EXTERNAL_LINK_PREVIEW_ACTIVE = "external_link_preview_active"
         const val STATE_EXTERNAL_LINK_PREVIEW_APP_HANDOFF_EXPIRATION =
             "external_link_preview_app_handoff_expiration"

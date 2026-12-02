@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Candy Sync – Settings</title>
+  <title>Vola Sync – Settings</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
@@ -15,12 +15,13 @@
         <a href="#connection">Connection</a>
         <a href="#security">Security</a>
         <a href="#sync">Synchronization</a>
+        <a href="#devices">Devices</a>
       </nav>
       <p class="aside-note">Self-hosted · E2EE · No toolbar popup</p>
     </aside>
     <main>
       <header>
-        <p class="eyebrow">Candy Browser</p>
+        <p class="eyebrow">Vola Browser</p>
         <h1>Sync settings</h1>
         <p>Open tabs and group metadata. Payloads are encrypted locally before upload.</p>
       </header>
@@ -31,9 +32,20 @@
           <span class="status-dot" aria-hidden="true"></span>
           <div><strong id="status-code">Loading …</strong><small id="status-message"></small></div>
         </div>
+        <div class="recovery-banner" id="auth-recovery-banner" role="alert" hidden>
+          <p><strong>Device authentication failed (HTTP 401).</strong> This device token may have been revoked or rotated. Reset local sync to reconnect.</p>
+        </div>
         <div class="button-row">
           <button type="button" id="sync-now">Sync now</button>
           <button type="button" class="ghost" id="lock">Lock</button>
+          <button type="button" class="danger" id="disconnect" hidden>Disconnect / Reset local sync</button>
+        </div>
+        <div class="confirm-box" id="disconnect-confirm" hidden>
+          <p>Erase local Vola Sync configuration, keys, and outbox from this browser?</p>
+          <div class="button-row">
+            <button type="button" class="danger" id="confirm-disconnect">Confirm reset</button>
+            <button type="button" class="ghost" id="cancel-disconnect">Cancel</button>
+          </div>
         </div>
       </section>
 
@@ -64,7 +76,7 @@
           <div class="field">
             <label for="device-icon">Profile Icon</label>
             <select id="device-icon" name="deviceIcon" required></select>
-            <small>Uses the same shared icon catalog as Candy Browser for Android.</small>
+            <small>Uses the same shared icon catalog as Vola Browser for Android.</small>
           </div>
 
           <div id="security" class="security-box">
@@ -88,9 +100,9 @@
 
           <fieldset id="sync" class="toggle-list">
             <legend>Synchronization</legend>
-            <label><span><strong>Open tabs</strong><small>Device-scoped encrypted snapshot.</small></span><input id="sync-tabs" type="checkbox" checked></label>
-            <label aria-disabled="true"><span><strong>Bookmarks · planned</strong><small>A dedicated Candy Sync folder follows after the tab vertical slice.</small></span><input id="sync-bookmarks" type="checkbox" disabled></label>
-            <label><span><strong>Tab groups</strong><small>Group assignments are transferred with the tab snapshot.</small></span><input id="sync-groups" type="checkbox" checked></label>
+            <label><span><strong>Open tabs</strong><small>Device-scoped encrypted tab deltas.</small></span><input id="sync-tabs" type="checkbox" checked></label>
+            <label aria-disabled="true"><span><strong>Bookmarks · planned</strong><small>A dedicated Vola Sync folder follows after the tab vertical slice.</small></span><input id="sync-bookmarks" type="checkbox" disabled></label>
+            <label><span><strong>Tab groups</strong><small>Group assignments are transferred with synced tabs.</small></span><input id="sync-groups" type="checkbox" checked></label>
           </fieldset>
 
           <div class="button-row">
@@ -100,6 +112,29 @@
           </div>
           <p class="feedback" id="feedback" aria-live="polite"></p>
         </form>
+      </section>
+
+      <section id="devices" aria-labelledby="devices-title" hidden>
+        <div class="section-header">
+          <h2 id="devices-title">Connected devices</h2>
+          <button type="button" class="ghost" id="refresh-devices">Refresh</button>
+        </div>
+        <p class="section-intro">Device names and icons are decrypted locally with your workspace key.</p>
+        <p class="feedback" id="devices-locked-hint" hidden>Unlock this session to view and manage connected devices.</p>
+        <ul class="device-list" id="devices-list"></ul>
+        <div class="confirm-box" id="revoke-box" hidden>
+          <p id="revoke-target-label">Revoke device access</p>
+          <div class="field">
+            <label for="revoke-password">Server password</label>
+            <input id="revoke-password" type="password" autocomplete="current-password">
+            <small>Required to authorize device revocation; never stored.</small>
+          </div>
+          <div class="button-row">
+            <button type="button" class="danger" id="confirm-revoke">Revoke device</button>
+            <button type="button" class="ghost" id="cancel-revoke">Cancel</button>
+          </div>
+        </div>
+        <p class="feedback" id="devices-feedback" aria-live="polite"></p>
       </section>
 
       <section aria-labelledby="privacy-title">

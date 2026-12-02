@@ -64,16 +64,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.sk2andy.materialbrowser.R
-import dev.sk2andy.materialbrowser.browser.AddressResolver
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.FullscreenVideoRules
 import dev.sk2andy.materialbrowser.browser.cast.CastUiState
-import dev.sk2andy.materialbrowser.browser.CapsuleSaveResult
-import dev.sk2andy.materialbrowser.browser.MAX_PROFILES
-import dev.sk2andy.materialbrowser.browser.MAX_TABS
 import dev.sk2andy.materialbrowser.browser.ProfileLockTrigger
 import dev.sk2andy.materialbrowser.browser.ProfileProtection
 import dev.sk2andy.materialbrowser.browser.ProfileProtectionRules
@@ -96,11 +92,6 @@ import dev.sk2andy.materialbrowser.browser.commands.CommandConfirmation
 import dev.sk2andy.materialbrowser.browser.commands.CommandDispatchOutcome
 import dev.sk2andy.materialbrowser.browser.commands.CommandDispatcher
 import dev.sk2andy.materialbrowser.browser.commands.CommandSuggestion
-import dev.sk2andy.materialbrowser.capsule.SiteCapsule
-import dev.sk2andy.materialbrowser.capsule.CapsuleIconMode
-import dev.sk2andy.materialbrowser.capsule.SiteCapsuleDraft
-import dev.sk2andy.materialbrowser.capsule.SiteCapsuleEditorContract
-import dev.sk2andy.materialbrowser.capsule.SiteCapsuleEditorRequest
 import dev.sk2andy.materialbrowser.data.AddressSuggestion
 import dev.sk2andy.materialbrowser.data.FavoriteMutation
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionResult
@@ -108,7 +99,6 @@ import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
 import dev.sk2andy.materialbrowser.reader.ReaderSnapshot
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSession
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
-import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
 import dev.sk2andy.materialbrowser.recall.RecallMatch
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
 import dev.sk2andy.materialbrowser.ui.theme.VolaTheme
@@ -131,7 +121,6 @@ private enum class BrowserBackTarget {
     Settings,
     AddressEditor,
     FindInPage,
-    CandyTrail,
     TabOverview,
     WebContentFullscreen,
     WebHistory,
@@ -237,18 +226,6 @@ internal fun BrowserScreen(
     val currentTabOverviewPortraitLockChanged by rememberUpdatedState(
         onTabOverviewPortraitLockChanged,
     )
-    controller.activeSiteCapsule?.let { capsule ->
-        LaunchedEffect(capsule.id) {
-            currentTabOverviewPortraitLockChanged(false)
-        }
-        SiteCapsuleBrowserScreen(
-            controller = controller,
-            capsule = capsule,
-            webViewVideoOnlyPresentation = webViewVideoOnlyPresentation,
-            videoOnlyPresentation = hideBrowserChrome,
-        )
-        return
-    }
     controller.externalLinkPreviewState?.let { state ->
         ExternalLinkPreviewScreen(
             controller = controller,
@@ -262,8 +239,6 @@ internal fun BrowserScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var tabOverviewVisible by rememberSaveable { mutableStateOf(false) }
     val afterFirstFrame = rememberAfterFirstFrame()
-    var candyTrailTabId by rememberSaveable { mutableStateOf<String?>(null) }
-    var candyTrailSourceBounds by remember { mutableStateOf<Rect?>(null) }
     val addressEditor = controller.addressBar.editor
     remember(addressEditor) {
         val launchText = controller.selectedTab.url.takeUnless { it == BLANK_URL }.orEmpty()
@@ -291,7 +266,6 @@ internal fun BrowserScreen(
     var readerStudioInitialSnapshot by remember { mutableStateOf<ReaderSnapshot?>(null) }
     var readerStudioRequestId by remember { mutableIntStateOf(0) }
     var clearDialogVisible by remember { mutableStateOf(false) }
-    var pendingCapsuleDelete by remember { mutableStateOf<SiteCapsule?>(null) }
     var addressValue by addressEditor::value
     var remoteSearchSuggestions by remember { mutableStateOf(emptyList<String>()) }
     var localRecallMatches by remember { mutableStateOf(emptyList<RecallMatch>()) }
@@ -328,12 +302,9 @@ internal fun BrowserScreen(
     val reportLiveFrame = remember { { tabId: String -> liveFrameTabIdState.value = tabId } }
     val tabHandoffAlpha = remember { Animatable(1f) }
     val settingsBackProgress = remember { Animatable(0f) }
-    val candyTrailBackProgress = remember { Animatable(0f) }
     var settingsPredictiveBackCommitted by remember { mutableStateOf(false) }
-    var candyTrailPredictiveBackCommitted by remember { mutableStateOf(false) }
     val backAnimationScope = rememberCoroutineScope()
     var settingsBackEdgeSign by remember { mutableIntStateOf(1) }
-    var candyTrailBackEdgeSign by remember { mutableIntStateOf(1) }
     val overviewDestinationChromeVisible by remember {
         derivedStateOf {
             overviewEntryHeroCompleted &&
@@ -402,68 +373,6 @@ internal fun BrowserScreen(
     }
     val density = LocalDensity.current
     val rootView = LocalView.current
-    val siteCapsuleEditorLauncher = rememberLauncherForActivityResult(
-        contract = SiteCapsuleEditorContract(),
-    ) { submission ->
-        submission ?: return@rememberLauncherForActivityResult
-        val existing = submission.existingId?.let { id ->
-            controller.siteCapsules.firstOrNull { it.id == id }
-        }
-        if (submission.existingId != null && existing == null) {
-            Toast.makeText(
-                context,
-                R.string.capsule_invalid_configuration,
-                Toast.LENGTH_SHORT,
-            ).show()
-            return@rememberLauncherForActivityResult
-        }
-        var profileId = submission.selectedProfileId
-        var ownsDedicated = existing?.ownsDedicatedProfile == true &&
-            existing.profileId == profileId
-        val previousProfileId = controller.activeProfileId
-        if (existing == null && submission.createDedicatedProfile) {
-            profileId = controller.createProfile(
-                emoji = submission.dedicatedEmoji,
-                isolationEnabled = submission.isolatedStorageRequested,
-                name = submission.name,
-            ) ?: return@rememberLauncherForActivityResult
-            ownsDedicated = true
-        }
-        val result = controller.upsertSiteCapsule(
-            draft = SiteCapsuleDraft(
-                id = existing?.id,
-                name = submission.name,
-                startUrl = submission.startUrl,
-                profileId = profileId,
-                ownsDedicatedProfile = ownsDedicated,
-                isolatedStorageRequested = submission.isolatedStorageRequested,
-                navigationMode = submission.navigationMode,
-                chromeMode = submission.chromeMode,
-                iconMode = submission.iconMode,
-                iconEmoji = submission.iconEmoji,
-                iconColor = submission.iconColor,
-            ),
-            sourceFavicon = submission.sourceFavicon,
-            customIcon = submission.customIcon,
-        )
-        if (controller.activeProfileId != previousProfileId) {
-            controller.requestProfileSelection(previousProfileId) {}
-        }
-        val message = when (result) {
-            CapsuleSaveResult.PinRequested -> R.string.capsule_pin_requested
-            CapsuleSaveResult.PinningUnsupported -> R.string.capsule_pinning_unsupported
-            CapsuleSaveResult.PinRequestFailed -> R.string.capsule_pin_failed
-            CapsuleSaveResult.Updated -> R.string.capsule_updated
-            CapsuleSaveResult.UpdateFailed -> R.string.capsule_update_failed
-            CapsuleSaveResult.IconSaveFailed -> R.string.capsule_icon_save_failed
-            CapsuleSaveResult.LimitReached -> R.string.capsule_limit_reached
-            CapsuleSaveResult.Invalid -> R.string.capsule_invalid_configuration
-        }
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        if (result == CapsuleSaveResult.PinRequested || result == CapsuleSaveResult.Updated) {
-            rootView.performConfirmHaptic()
-        }
-    }
     var pendingProfileConfiguration by rememberSaveable(
         stateSaver = PendingProfileConfigurationSaver,
     ) {
@@ -559,50 +468,6 @@ internal fun BrowserScreen(
     }
     fun openProfileWallpaperEditor(profileId: String, wallpaperTarget: ProfileWallpaperTarget) {
         configureProfile(profileId, listOf(wallpaperTarget))
-    }
-    fun openSiteCapsuleEditor(existing: SiteCapsule?, sourceTab: BrowserTab?) {
-        if (existing == null && sourceTab == null) return
-        val sourceTitle = existing?.name ?: sourceTab?.title.orEmpty().ifBlank {
-            sourceTab?.url?.let(AddressResolver::displayText).orEmpty()
-        }
-        val sourceUrl = existing?.startUrl ?: sourceTab?.url.orEmpty()
-        val storedSourceIcon = existing?.let { capsule ->
-            controller.siteCapsuleSourceIcon(capsule.id)
-        }
-        val storedCustomIcon = existing?.let { capsule ->
-            controller.siteCapsuleCustomIcon(capsule.id)
-        }
-        val legacyRenderedIcon = existing
-            ?.takeIf { capsule ->
-                capsule.iconMode == CapsuleIconMode.Favicon && storedSourceIcon == null
-            }
-            ?.let { capsule -> controller.siteCapsuleRenderedIcon(capsule.id) }
-        siteCapsuleEditorLauncher.launch(
-            SiteCapsuleEditorRequest(
-                existing = existing,
-                sourceTabId = sourceTab?.id,
-                sourceTitle = sourceTitle,
-                sourceUrl = sourceUrl,
-                profiles = visibleProfiles.filterNot { profile ->
-                    profile.id in controller.lockedProfileIds
-                },
-                activeProfileId = controller.activeProfileId.takeIf { id ->
-                    visibleProfiles.any { it.id == id }
-                } ?: visibleProfiles.first().id,
-                profileIsolationSupported = controller.isProfileIsolationSupported,
-                pinningSupported = controller.isCapsulePinningSupported,
-                canCreate = controller.canCreateSiteCapsule,
-                canCreateDedicatedProfile = controller.profilesEnabled &&
-                    controller.localBrowserProfiles.size < MAX_PROFILES &&
-                    controller.tabs.size < MAX_TABS,
-                previewIcon = storedSourceIcon
-                    ?: legacyRenderedIcon
-                    ?: sourceTab?.let { controller.favicons[it.id] },
-                previewIconIsRendered = legacyRenderedIcon != null,
-                customIcon = storedCustomIcon,
-            ),
-        )
-        rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
     val keyboard = LocalSoftwareKeyboardController.current
     val favoriteAddedMessage = stringResource(R.string.favorite_added_confirmation)
@@ -801,52 +666,6 @@ internal fun BrowserScreen(
             if (ReaderStudioSessionRules.acceptsResult(readerStudioSession, requestId)) {
                 readerStudioResult = result
             }
-        }
-    }
-    fun performAddressBarLongPress(action: AddressBarLongPressAction) {
-        when (action) {
-            AddressBarLongPressAction.OpenReader -> openReaderStudio()
-            AddressBarLongPressAction.SaveReaderOffline -> {
-                controller.saveSelectedPageToReader { result ->
-                    Toast.makeText(
-                        context,
-                        result.readerActionMessageRes(),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            }
-            AddressBarLongPressAction.FindInPage -> controller.openFindInPage()
-            AddressBarLongPressAction.TranslatePage -> controller.translateSelectedPage()
-            AddressBarLongPressAction.ToggleDesktopView ->
-                controller.setSelectedDesktopView(!controller.isSelectedDesktopView)
-            AddressBarLongPressAction.CopyUrl -> controller.copyLink(selectedTab.url)
-            AddressBarLongPressAction.ShareUrl -> controller.shareSelectedPage()
-            AddressBarLongPressAction.Print -> controller.printSelectedPage()
-            AddressBarLongPressAction.SendToAssistant ->
-                controller.summarizeSelectedPageWithAssistant()
-            AddressBarLongPressAction.ToggleFavorite ->
-                toggleFavoriteWithFeedback(selectedTab.id)
-            AddressBarLongPressAction.TogglePinned -> {
-                if (controller.tabOrder.setPinned(selectedTab.id, !selectedTab.isPinned)) {
-                    rootView.performConfirmHaptic()
-                }
-            }
-            AddressBarLongPressAction.Reload -> controller.reload()
-            AddressBarLongPressAction.GoBack -> controller.goBack()
-            AddressBarLongPressAction.DuplicateTab -> controller.duplicateSelectedTab()
-            AddressBarLongPressAction.SnoozeTab -> snoozeTabId = selectedTab.id
-            AddressBarLongPressAction.MoveToProfile -> moveTabToProfileId = selectedTab.id
-            AddressBarLongPressAction.NewTab -> openNewTabAndEdit()
-            AddressBarLongPressAction.NewPrivateTab -> openNewTabAndEdit(isIncognito = true)
-            AddressBarLongPressAction.OpenHistory -> onOpenHistory()
-            AddressBarLongPressAction.ParkAddressBar -> controller.addressBar.parkOnRight()
-            AddressBarLongPressAction.OpenCandyTrail -> {
-                candyTrailSourceBounds = null
-                candyTrailTabId = selectedTab.id
-                rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            }
-            AddressBarLongPressAction.CreateSiteCapsule ->
-                openSiteCapsuleEditor(existing = null, sourceTab = selectedTab)
         }
     }
     LaunchedEffect(
@@ -1234,7 +1053,6 @@ internal fun BrowserScreen(
             settingsVisible -> BrowserBackTarget.Settings
             addressEditorVisible -> BrowserBackTarget.AddressEditor
             controller.findInPageState != null -> BrowserBackTarget.FindInPage
-            candyTrailTabId != null -> BrowserBackTarget.CandyTrail
             tabOverviewVisible || tabOverviewOpening -> BrowserBackTarget.TabOverview
             controller.isSelectedWebContentFullscreen -> BrowserBackTarget.WebContentFullscreen
             selectedTab.canGoBack -> BrowserBackTarget.WebHistory
@@ -1253,11 +1071,6 @@ internal fun BrowserScreen(
                     receivedProgress = true
                     settingsBackEdgeSign = if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1 else -1
                     settingsBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
-                } else if (target == BrowserBackTarget.CandyTrail) {
-                    receivedProgress = true
-                    candyTrailBackEdgeSign =
-                        if (event.swipeEdge == BackEventCompat.EDGE_LEFT) 1 else -1
-                    candyTrailBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
                 }
             }
             when (target) {
@@ -1287,22 +1100,6 @@ internal fun BrowserScreen(
                 }
                 BrowserBackTarget.AddressEditor -> addressEditorVisible = false
                 BrowserBackTarget.FindInPage -> controller.closeFindInPage()
-                BrowserBackTarget.CandyTrail -> {
-                    candyTrailPredictiveBackCommitted = receivedProgress
-                    if (receivedProgress) {
-                        candyTrailBackProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = PredictiveBackMotion.remainingDurationMillis(
-                                    candyTrailBackProgress.value,
-                                ),
-                                easing = FastOutSlowInEasing,
-                            ),
-                        )
-                    }
-                    candyTrailTabId = null
-                    candyTrailSourceBounds = null
-                }
                 BrowserBackTarget.TabOverview -> closeTabOverview()
                 BrowserBackTarget.WebContentFullscreen ->
                     controller.exitSelectedWebContentFullscreen()
@@ -1327,14 +1124,6 @@ internal fun BrowserScreen(
                         animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
                     )
                 }
-            } else if (target == BrowserBackTarget.CandyTrail) {
-                candyTrailPredictiveBackCommitted = false
-                backAnimationScope.launch {
-                    candyTrailBackProgress.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
-                    )
-                }
             }
             throw cancellation
         }
@@ -1349,26 +1138,6 @@ internal fun BrowserScreen(
             delay(PredictiveBackMotion.EXIT_DURATION_MILLIS.toLong())
             settingsBackProgress.snapTo(0f)
             settingsPredictiveBackCommitted = false
-        }
-    }
-    LaunchedEffect(candyTrailTabId, controller.activeTabs) {
-        val trailTabId = candyTrailTabId
-        if (trailTabId != null && controller.activeTabs.none { it.id == trailTabId }) {
-            candyTrailTabId = null
-            candyTrailSourceBounds = null
-        }
-    }
-    LaunchedEffect(candyTrailTabId) {
-        val trailTabId = candyTrailTabId
-        if (trailTabId != null) {
-            candyTrailPredictiveBackCommitted = false
-            if (candyTrailBackProgress.value > 0f) {
-                candyTrailBackProgress.snapTo(0f)
-            }
-        } else if (candyTrailBackProgress.value > 0f) {
-            delay(PredictiveBackMotion.EXIT_DURATION_MILLIS.toLong())
-            candyTrailBackProgress.snapTo(0f)
-            candyTrailPredictiveBackCommitted = false
         }
     }
     LaunchedEffect(tabOverviewVisible) {
@@ -1593,7 +1362,7 @@ internal fun BrowserScreen(
                 privacyXRayTabId = selectedTab.id
                 permissionRadarOrigin = null
             },
-            onReaderStudio = { performAddressBarLongPress(AddressBarLongPressAction.OpenReader) },
+            onReaderStudio = ::openReaderStudio,
             ) }
         }
 
@@ -1706,26 +1475,7 @@ internal fun BrowserScreen(
                 },
                 onEntryHeroCompleted = { overviewEntryHeroCompleted = true },
                 onExitHeroVisibilityChanged = { overviewExitHeroVisible = it },
-                candyTrailTabId = candyTrailTabId,
-                candyTrailSourceBounds = candyTrailSourceBounds,
-                candyTrailBackProgress = candyTrailBackProgress.value,
-                candyTrailBackEdgeSign = candyTrailBackEdgeSign,
-                candyTrailPredictiveBackCommitted = candyTrailPredictiveBackCommitted,
-                onOpenCandyTrail = { tabId, bounds ->
-                    candyTrailSourceBounds = bounds
-                    candyTrailTabId = tabId
-                },
-                onCloseCandyTrail = {
-                    candyTrailTabId = null
-                    candyTrailSourceBounds = null
-                },
                 onToggleFavoriteTab = toggleFavoriteWithFeedback,
-                onAddSiteCapsule = { tabId ->
-                    openSiteCapsuleEditor(
-                        existing = null,
-                        sourceTab = controller.tabs.firstOrNull { it.id == tabId },
-                    )
-                },
                 onSnoozeTab = { tabId -> snoozeTabId = tabId },
             ) }
         }
@@ -1806,7 +1556,6 @@ internal fun BrowserScreen(
             predictiveBackProgress = settingsBackProgress.value,
             predictiveBackEdgeSign = settingsBackEdgeSign,
             selectedTab = selectedTab,
-            visibleProfileIds = visibleProfileIds,
             onDestinationChanged = { settingsDestination = it },
             onOpenPrivacyXRay = {
                 privacyXRayTabId = selectedTab.id
@@ -1817,8 +1566,6 @@ internal fun BrowserScreen(
                 permissionRadarOrigin = null
                 rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             },
-            onEditCapsule = { openSiteCapsuleEditor(existing = it, sourceTab = null) },
-            onDeleteCapsule = { capsule -> pendingCapsuleDelete = capsule },
             onImportUserScript = onImportUserScript,
             onImportFavoriteBookmarks = onImportFavoriteBookmarks,
             onOpenFilterStudio = {
@@ -1890,8 +1637,6 @@ internal fun BrowserScreen(
             pendingCommand = null
             runCommand(command)
         },
-        pendingCapsuleDelete = pendingCapsuleDelete,
-        onPendingCapsuleDeleteDismiss = { pendingCapsuleDelete = null },
     ) }
     StartupComposition("FirefoxExtensionChrome") { FirefoxExtensionChrome(controller) }
 }

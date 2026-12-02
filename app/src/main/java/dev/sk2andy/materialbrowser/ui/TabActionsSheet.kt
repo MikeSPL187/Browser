@@ -22,7 +22,5 @@ private fun TabMoreAction.labelRes(): Int = when (this) {
     TabMoreAction.OpenInApp -> R.string.action_open_in_app
     TabMoreAction.Print -> R.string.action_print
     TabMoreAction.Summarize -> R.string.action_summarize
-    TabMoreAction.CandyTrail -> R.string.action_open_candy_trail
-    TabMoreAction.SiteCapsule -> R.string.action_add_site_capsule
     TabMoreAction.CloseAll -> R.string.action_close_all_tabs
 }

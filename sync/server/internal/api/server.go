@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -21,14 +22,15 @@ import (
 )
 
 type Server struct {
-	cfg     config.Config
-	store   store.Repository
-	auth    *auth.Authenticator
-	limiter *auth.AttemptLimiter
-	logger  *slog.Logger
-	now     func() time.Time
-	tickets *ticketStore
-	hub     *realtimeHub
+	cfg             config.Config
+	store           store.Repository
+	auth            *auth.Authenticator
+	limiter         *auth.AttemptLimiter
+	realtimeLimiter *auth.RateLimiter
+	logger          *slog.Logger
+	now             func() time.Time
+	tickets         *ticketStore
+	hub             *realtimeHub
 }
 
 type problem struct {
@@ -48,13 +50,23 @@ func New(cfg config.Config, repository store.Repository, logger *slog.Logger) ht
 	if logger == nil {
 		logger = slog.Default()
 	}
+	peppers := cfg.TokenPeppers
+	if len(peppers) == 0 && repository != nil {
+		dbPepper, err := repository.TokenPepper(context.Background())
+		if err != nil {
+			logger.Warn("failed to load token_pepper from store, using ephemeral pepper", "error", err)
+		} else if len(dbPepper) > 0 {
+			peppers = [][]byte{dbPepper}
+		}
+	}
 	server := &Server{
-		cfg:     cfg,
-		store:   repository,
-		auth:    auth.New(cfg.Username, cfg.Password),
-		limiter: auth.NewAttemptLimiter(),
-		logger:  logger,
-		now:     time.Now,
+		cfg:             cfg,
+		store:           repository,
+		auth:            auth.New(cfg.Username, cfg.Password, peppers),
+		limiter:         auth.NewAttemptLimiter(),
+		realtimeLimiter: auth.NewRateLimiter(10, time.Second),
+		logger:          logger,
+		now:             time.Now,
 	}
 	server.tickets = newTicketStore(func() time.Time { return server.now() })
 	server.hub = newRealtimeHub()
@@ -73,6 +85,8 @@ func New(cfg config.Config, repository store.Repository, logger *slog.Logger) ht
 	mux.HandleFunc("PUT /v1/devices/{deviceId}/tabs", server.requireTransportSecurity(server.requireBearer(server.putTabs)))
 	mux.HandleFunc("POST /v2/sync/push", server.requireTransportSecurity(server.requireBearer(server.pushDelta)))
 	mux.HandleFunc("GET /v2/sync/pull", server.requireTransportSecurity(server.requireBearer(server.pullDeltas)))
+	mux.HandleFunc("PUT /v2/sync/checkpoint", server.requireTransportSecurity(server.requireBearer(server.putCheckpoint)))
+	mux.HandleFunc("GET /v2/sync/checkpoint", server.requireTransportSecurity(server.requireBearer(server.getCheckpoint)))
 	mux.HandleFunc("POST /v2/realtime/tickets", server.requireTransportSecurity(server.requireBearer(server.createRealtimeTicket)))
 	mux.HandleFunc("GET /v2/realtime", server.requireTransportSecurity(server.realtime))
 	return server.requestMiddleware(mux)
@@ -113,20 +127,20 @@ func (w *statusWriter) WriteHeader(status int) {
 
 func (s *Server) requireBasic(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		peer := s.rateLimitPeer(r)
-		if allowed, retry := s.limiter.Allow(peer); !allowed {
+		peerKey := "basic:" + s.rateLimitPeer(r)
+		if allowed, retry := s.limiter.Allow(peerKey); !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
 			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many authentication attempts")
 			return
 		}
 		username, password, ok := r.BasicAuth()
 		if !ok || !s.auth.CheckBasic(username, password) {
-			s.limiter.Failure(peer)
+			s.limiter.Failure(peerKey)
 			w.Header().Set("WWW-Authenticate", `Basic realm="Candy Sync", charset="UTF-8"`)
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_credentials", "valid server credentials required")
 			return
 		}
-		s.limiter.Success(peer)
+		s.limiter.Success(peerKey)
 		next(w, r)
 	}
 }
@@ -149,13 +163,13 @@ func (s *Server) isSecureOrAllowedHTTP(r *http.Request) bool {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		peer = host
 	}
-	if s.cfg.ClientIPHeader != "" &&
-		(len(s.cfg.TrustedProxies) == 0 || s.isTrustedProxy(peer)) &&
+	if len(s.cfg.TrustedProxies) > 0 &&
+		s.isTrustedProxy(peer) &&
 		forwardedProtoIsHTTPS(r.Header.Values("X-Forwarded-Proto")) {
 		return true
 	}
-	ip := net.ParseIP(strings.TrimSpace(peer))
-	return ip != nil && ip.IsLoopback()
+	addr, err := netip.ParseAddr(strings.TrimSpace(peer))
+	return err == nil && addr.Unmap().IsLoopback()
 }
 
 func forwardedProtoIsHTTPS(values []string) bool {
@@ -176,10 +190,7 @@ func (s *Server) rateLimitPeer(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		peer = host
 	}
-	if s.cfg.ClientIPHeader == "" {
-		return peer
-	}
-	if len(s.cfg.TrustedProxies) > 0 && !s.isTrustedProxy(peer) {
+	if s.cfg.ClientIPHeader == "" || len(s.cfg.TrustedProxies) == 0 || !s.isTrustedProxy(peer) {
 		return peer
 	}
 	values := r.Header.Values(s.cfg.ClientIPHeader)
@@ -200,19 +211,20 @@ func (s *Server) rateLimitPeer(r *http.Request) string {
 	} else {
 		candidate = strings.TrimSpace(values[len(values)-1])
 	}
-	if parsed := net.ParseIP(candidate); parsed != nil {
-		return parsed.String()
+	if parsed, err := netip.ParseAddr(candidate); err == nil && parsed.IsValid() {
+		return parsed.Unmap().String()
 	}
 	return peer
 }
 
 func (s *Server) isTrustedProxy(peer string) bool {
-	peerIP := net.ParseIP(strings.TrimSpace(peer))
-	if peerIP == nil {
+	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peer))
+	if err != nil || !peerAddr.IsValid() {
 		return false
 	}
+	peerAddr = peerAddr.Unmap()
 	for _, trusted := range s.cfg.TrustedProxies {
-		if trusted.Equal(peerIP) {
+		if trusted.Contains(peerAddr) {
 			return true
 		}
 	}
@@ -223,21 +235,39 @@ type deviceHandler func(http.ResponseWriter, *http.Request, store.AuthContext)
 
 func (s *Server) requireBearer(next deviceHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		peerKey := "bearer-ip:" + s.rateLimitPeer(r)
+		if allowed, retry := s.limiter.Allow(peerKey); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many authentication attempts")
+			return
+		}
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") || strings.Contains(strings.TrimPrefix(header, "Bearer "), " ") {
+			s.limiter.Failure(peerKey)
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 			return
 		}
-		selector, candidateHash, err := s.auth.ParseAndHashToken(strings.TrimPrefix(header, "Bearer "))
+		selector, secret, err := s.auth.ParseToken(strings.TrimPrefix(header, "Bearer "))
 		if err != nil {
+			s.limiter.Failure(peerKey)
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
+			return
+		}
+		selKey := "bearer-sel:" + selector
+		if allowed, retry := s.limiter.Allow(selKey); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+			writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many authentication attempts")
 			return
 		}
 		token, err := s.store.Token(r.Context(), selector)
-		if err != nil || !auth.EqualTokenHash(candidateHash, token.Hash) || token.Revoked != nil || token.Expires != nil && !s.now().Before(*token.Expires) {
+		if err != nil || !s.auth.VerifyTokenSecret(secret, token.Hash) || token.Revoked != nil || token.Expires != nil && !s.now().Before(*token.Expires) {
+			s.limiter.Failure(peerKey)
+			s.limiter.Failure(selKey)
 			writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 			return
 		}
+		s.limiter.Success(peerKey)
+		s.limiter.Success(selKey)
 		_ = s.store.TouchDeviceLastSeen(r.Context(), token.DeviceID)
 		next(w, r, store.AuthContext{AccountID: token.AccountID, WorkspaceID: token.WorkspaceID, DeviceID: token.DeviceID})
 	}
@@ -248,7 +278,7 @@ func (s *Server) discovery(w http.ResponseWriter, r *http.Request) {
 		"protocol":  "candy-sync",
 		"versions":  []int{1, 2},
 		"allowHttp": s.cfg.AllowHTTP,
-		"features":  []string{"e2ee", "delta-sync", "encrypted-snapshot", "tab-snapshots", "encrypted-device-icons", "editable-tab-profiles", "tab-mutations-v2", "realtime", "realtime-deltas", "workspace-tenancy"},
+		"features":  []string{"e2ee", "delta-sync", "encrypted-snapshot", "tab-snapshots", "encrypted-device-icons", "editable-tab-profiles", "tab-mutations-v2", "v2-checkpoints", "realtime", "realtime-deltas", "workspace-tenancy"},
 		"limits": map[string]any{
 			"batchChanges": s.cfg.MaxBatch,
 			"payloadBytes": s.cfg.MaxBodyBytes,
@@ -398,6 +428,10 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		TokenExpiresAt:          expiresAt,
 		Recovery:                recovery,
 	})
+	if errors.Is(err, store.ErrDeviceLimitReached) {
+		writeProblem(w, r, http.StatusConflict, "device_limit_reached", "workspace has reached the maximum of 1000 enrolled devices")
+		return
+	}
 	if errors.Is(err, store.ErrConflict) {
 		writeProblem(w, r, http.StatusConflict, "enrollment_conflict", err.Error())
 		return
