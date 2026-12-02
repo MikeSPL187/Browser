@@ -321,8 +321,10 @@ private fun String.javascriptDoubleQuoted(): String = replace("\\", "\\\\")
 
 
 /** Revision gate; failure is terminal, while each later catalog revision is acknowledged. */
-internal class GeckoToppingInitializationGate {
-    var state = GeckoToppingHostState.Initializing
+internal class GeckoToppingInitializationGate(
+    initialState: GeckoToppingHostState = GeckoToppingHostState.Initializing,
+) {
+    var state = initialState
         private set
 
     private val pending = mutableListOf<() -> Unit>()

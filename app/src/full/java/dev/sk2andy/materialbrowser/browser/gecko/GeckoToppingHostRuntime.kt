@@ -27,15 +27,185 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingInteractionDelegat
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
 
 /** GeckoView edge for Candy's private, bundled MV3 Topping host. */
-internal class GeckoViewToppingHostRuntime(
+internal interface GeckoToppingHostEdge {
+    fun ensureBuiltIn(
+        location: String,
+        id: String,
+        onInstalled: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    )
+
+    fun denyPrivateBrowsing(
+        extension: WebExtension,
+        onSuccess: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    )
+
+    fun grantUserScriptsPermission(
+        extensionId: String,
+        permission: String,
+        onSuccess: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    )
+
+    fun post(action: Runnable)
+
+    fun postDelayed(action: Runnable, delayMillis: Long)
+
+    fun removeCallbacks(action: Runnable)
+
+    fun clearValues(scriptId: String)
+
+    fun clearPrivateScope(storageScope: String)
+
+    fun setValue(
+        scriptId: String,
+        key: String,
+        encodedValue: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): Boolean
+
+    fun deleteValue(
+        scriptId: String,
+        key: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): Boolean
+
+    fun encodedSnapshot(
+        scriptId: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): String
+
+    fun logError(tag: String, message: String, error: Throwable)
+}
+
+private class AndroidGeckoToppingHostEdge(
     private val controller: WebExtensionController,
     private val valueStore: UserScriptValueStore,
-    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val mainHandler: Handler,
+) : GeckoToppingHostEdge {
+    override fun ensureBuiltIn(
+        location: String,
+        id: String,
+        onInstalled: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        controller.ensureBuiltIn(location, id)
+            .withHandler(mainHandler)
+            .accept(
+                { extension -> mainHandler.post { onInstalled(extension) } },
+                { error -> onError(error) },
+            )
+    }
+
+    override fun denyPrivateBrowsing(
+        extension: WebExtension,
+        onSuccess: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        controller.setAllowedInPrivateBrowsing(extension, false)
+            .withHandler(mainHandler)
+            .accept(
+                { updated -> onSuccess(updated) },
+                { error -> onError(error) },
+            )
+    }
+
+    override fun grantUserScriptsPermission(
+        extensionId: String,
+        permission: String,
+        onSuccess: (WebExtension?) -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        controller.addOptionalPermissions(
+            extensionId,
+            arrayOf(permission),
+            emptyArray(),
+            emptyArray(),
+        ).withHandler(mainHandler).accept(
+            { extension -> onSuccess(extension) },
+            { error -> onError(error) },
+        )
+    }
+
+    override fun post(action: Runnable) {
+        mainHandler.post(action)
+    }
+
+    override fun postDelayed(action: Runnable, delayMillis: Long) {
+        mainHandler.postDelayed(action, delayMillis)
+    }
+
+    override fun removeCallbacks(action: Runnable) {
+        mainHandler.removeCallbacks(action)
+    }
+
+    override fun clearValues(scriptId: String) {
+        valueStore.clear(scriptId)
+    }
+
+    override fun clearPrivateScope(storageScope: String) {
+        valueStore.clearPrivateScope(storageScope)
+    }
+
+    override fun setValue(
+        scriptId: String,
+        key: String,
+        encodedValue: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): Boolean = valueStore.set(
+        scriptId = scriptId,
+        key = key,
+        encodedValue = encodedValue,
+        scope = scope,
+        isPrivate = isPrivate,
+    )
+
+    override fun deleteValue(
+        scriptId: String,
+        key: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): Boolean = valueStore.delete(
+        scriptId = scriptId,
+        key = key,
+        scope = scope,
+        isPrivate = isPrivate,
+    )
+
+    override fun encodedSnapshot(
+        scriptId: String,
+        scope: String,
+        isPrivate: Boolean,
+    ): String = valueStore.encodedSnapshot(
+        scriptId = scriptId,
+        scope = scope,
+        isPrivate = isPrivate,
+    )
+
+    override fun logError(tag: String, message: String, error: Throwable) {
+        Log.e(tag, message, error)
+    }
+}
+
+internal class GeckoViewToppingHostRuntime internal constructor(
+    private val edge: GeckoToppingHostEdge,
 ) : GeckoToppingHostRuntime {
-    private val gate = GeckoToppingInitializationGate()
+    constructor(
+        controller: WebExtensionController,
+        valueStore: UserScriptValueStore,
+        mainHandler: Handler = Handler(Looper.getMainLooper()),
+    ) : this(AndroidGeckoToppingHostEdge(controller, valueStore, mainHandler))
+
+    private val gate = GeckoToppingInitializationGate(initialState = GeckoToppingHostState.Ready)
     private var plan = GeckoToppingPlan(emptyList(), emptyMap())
     private var revision = 0L
     private var hostInstalled = false
+    private var hostInstalling = false
     private var hasEverBeenReady = false
     private var pendingPublish = false
     private var extension: WebExtension? = null
@@ -56,11 +226,6 @@ internal class GeckoViewToppingHostRuntime(
     override val state: GeckoToppingHostState
         get() = gate.state
 
-    init {
-        mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
-        ensureHost()
-    }
-
     @UiThread
     override fun reconcile(scripts: List<UserScript>) {
         scriptsById = scripts.associateBy(UserScript::id)
@@ -72,6 +237,9 @@ internal class GeckoViewToppingHostRuntime(
         menuCommands.keys.removeAll { key -> key.scriptId !in retainedIds }
         affectedTabs.forEach(::publishCommands)
         revision += 1
+        if (!hostInstalled && !hostInstalling && plan.registrations.isEmpty()) {
+            return
+        }
         if (port == null && hostInstalled && hasEverBeenReady) {
             // Event page is currently suspended/reconnecting; defer publish until onConnect
             // instead of arming a fatal initialization timeout while disconnected.
@@ -79,8 +247,15 @@ internal class GeckoViewToppingHostRuntime(
             return
         }
         if (!gate.beginRevision()) return
-        mainHandler.removeCallbacks(timeout)
-        mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
+        edge.removeCallbacks(timeout)
+        edge.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
+        if (!hostInstalled) {
+            if (!hostInstalling) {
+                hostInstalling = true
+                ensureHost()
+            }
+            return
+        }
         publishPlanIfReady()
     }
 
@@ -118,7 +293,7 @@ internal class GeckoViewToppingHostRuntime(
     }
 
     override fun clearValues(scriptId: String) {
-        valueStore.clear(scriptId)
+        edge.clearValues(scriptId)
         publishValuesUpdated(scriptId = scriptId, storageScope = null, encodedSnapshot = "{}")
     }
 
@@ -150,7 +325,7 @@ internal class GeckoViewToppingHostRuntime(
             if (binding.isPrivate && sessionBindings.values.none { other ->
                 other.isPrivate && other.storageScope == binding.storageScope
             }) {
-                valueStore.clearPrivateScope(binding.storageScope)
+                edge.clearPrivateScope(binding.storageScope)
             }
             val affected = menuCommands.keys.removeAll { key -> key.document.bindingToken == token }
             rateWindows.keys.removeAll { key -> key.first == token }
@@ -160,12 +335,11 @@ internal class GeckoViewToppingHostRuntime(
     }
 
     private fun ensureHost() {
-        controller.ensureBuiltIn(
-            CandyToppingHostContract.EXTENSION_LOCATION,
-            CandyToppingHostContract.EXTENSION_ID,
-        ).withHandler(mainHandler).accept(
-            { extension -> mainHandler.post { acceptHost(extension) } },
-            { error -> fail(error ?: IllegalStateException("Topping host installation failed")) },
+        edge.ensureBuiltIn(
+            location = CandyToppingHostContract.EXTENSION_LOCATION,
+            id = CandyToppingHostContract.EXTENSION_ID,
+            onInstalled = ::acceptHost,
+            onError = { error -> fail(error ?: IllegalStateException("Topping host installation failed")) },
         )
     }
 
@@ -189,38 +363,35 @@ internal class GeckoViewToppingHostRuntime(
     }
 
     private fun denyPrivateBrowsing(extension: WebExtension) {
-        controller.setAllowedInPrivateBrowsing(extension, false)
-            .withHandler(mainHandler)
-            .accept(
-                { updated ->
-                    if (updated?.id != CandyToppingHostContract.EXTENSION_ID) {
-                        fail(IllegalStateException("Topping host private policy failed"))
-                    } else {
-                        // Gecko built-ins may remain marked private-capable. Every registered
-                        // user script therefore also carries an in-world incognito guard.
-                        grantUserScriptsPermission()
-                    }
-                },
-                { error -> fail(error ?: IllegalStateException("Private policy failed")) },
-            )
+        edge.denyPrivateBrowsing(
+            extension = extension,
+            onSuccess = { updated ->
+                if (updated?.id != CandyToppingHostContract.EXTENSION_ID) {
+                    fail(IllegalStateException("Topping host private policy failed"))
+                } else {
+                    // Gecko built-ins may remain marked private-capable. Every registered
+                    // user script therefore also carries an in-world incognito guard.
+                    grantUserScriptsPermission()
+                }
+            },
+            onError = { error -> fail(error ?: IllegalStateException("Private policy failed")) },
+        )
     }
 
     private fun grantUserScriptsPermission() {
-        controller.addOptionalPermissions(
-            CandyToppingHostContract.EXTENSION_ID,
-            arrayOf(CandyToppingHostContract.OPTIONAL_PERMISSION),
-            emptyArray(),
-            emptyArray(),
-        ).withHandler(mainHandler).accept(
-            { extension ->
+        edge.grantUserScriptsPermission(
+            extensionId = CandyToppingHostContract.EXTENSION_ID,
+            permission = CandyToppingHostContract.OPTIONAL_PERMISSION,
+            onSuccess = { extension ->
                 if (extension?.id != CandyToppingHostContract.EXTENSION_ID) {
                     fail(IllegalStateException("Topping host permission identity changed"))
-                    return@accept
+                    return@grantUserScriptsPermission
                 }
+                hostInstalling = false
                 hostInstalled = true
                 publishPlanIfReady()
             },
-            { error -> fail(error ?: IllegalStateException("userScripts permission failed")) },
+            onError = { error -> fail(error ?: IllegalStateException("userScripts permission failed")) },
         )
     }
 
@@ -250,7 +421,7 @@ internal class GeckoViewToppingHostRuntime(
         if (responseRevision != revision) return
         when (value.optString("type")) {
             "ready" -> {
-                mainHandler.removeCallbacks(timeout)
+                edge.removeCallbacks(timeout)
                 hasEverBeenReady = true
                 pendingPublish = false
                 gate.complete(GeckoToppingHostState.Ready)
@@ -319,7 +490,7 @@ internal class GeckoViewToppingHostRuntime(
         request: UserScriptBridgeRequest,
     ): JSONObject = when (request) {
         is UserScriptBridgeRequest.SetValue -> {
-            val succeeded = UserScriptGrant.SetValue in script.grants && valueStore.set(
+            val succeeded = UserScriptGrant.SetValue in script.grants && edge.setValue(
                 scriptId = script.id,
                 key = request.key,
                 encodedValue = request.encodedValue,
@@ -342,7 +513,7 @@ internal class GeckoViewToppingHostRuntime(
             }
         }
         is UserScriptBridgeRequest.DeleteValue -> {
-            val succeeded = UserScriptGrant.DeleteValue in script.grants && valueStore.delete(
+            val succeeded = UserScriptGrant.DeleteValue in script.grants && edge.deleteValue(
                 scriptId = script.id,
                 key = request.key,
                 scope = binding.storageScope,
@@ -440,7 +611,7 @@ internal class GeckoViewToppingHostRuntime(
                 if (succeeded) {
                     put(
                         "snapshot",
-                        valueStore.encodedSnapshot(
+                        edge.encodedSnapshot(
                             scriptId = scriptId,
                             scope = binding.storageScope,
                             isPrivate = binding.isPrivate,
@@ -506,8 +677,9 @@ internal class GeckoViewToppingHostRuntime(
     }
 
     private fun fail(error: Throwable) {
-        Log.e(TAG, "Candy Topping host unavailable", error)
-        mainHandler.removeCallbacks(timeout)
+        edge.logError(TAG, "Candy Topping host unavailable", error)
+        hostInstalling = false
+        edge.removeCallbacks(timeout)
         gate.complete(GeckoToppingHostState.Unavailable)
     }
 
@@ -538,7 +710,7 @@ internal class GeckoViewToppingHostRuntime(
                         if (port === sourcePort) {
                             port = null
                             if (hasEverBeenReady && gate.state == GeckoToppingHostState.Initializing) {
-                                mainHandler.removeCallbacks(timeout)
+                                edge.removeCallbacks(timeout)
                                 pendingPublish = true
                                 gate.complete(GeckoToppingHostState.Ready)
                             }
@@ -549,8 +721,8 @@ internal class GeckoViewToppingHostRuntime(
             if (hostInstalled && gate.state == GeckoToppingHostState.Unavailable) {
                 revision += 1
                 if (gate.resetForReconnect()) {
-                    mainHandler.removeCallbacks(timeout)
-                    mainHandler.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
+                    edge.removeCallbacks(timeout)
+                    edge.postDelayed(timeout, INITIALIZATION_TIMEOUT_MILLIS)
                 }
             }
             pendingPublish = false
@@ -599,7 +771,7 @@ internal class GeckoViewToppingHostRuntime(
                             put("storageScope", binding.storageScope)
                             put(
                                 "values",
-                                valueStore.encodedSnapshot(
+                                edge.encodedSnapshot(
                                     scriptId = scriptId,
                                     scope = binding.storageScope,
                                     isPrivate = binding.isPrivate,

@@ -439,7 +439,6 @@ internal class GeckoViewRuntimeHandle private constructor(
             )
             val privacyHost = GeckoViewPrivacyHostRuntime(
                 controller = extensionController,
-                initializationBarrier = toppingHost,
             )
             val downloadTransfers = GeckoDownloadTransferManager(
                 context = appContext,
