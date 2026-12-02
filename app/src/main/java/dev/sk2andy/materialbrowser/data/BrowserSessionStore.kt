@@ -35,12 +35,8 @@ import dev.sk2andy.materialbrowser.browser.TabStack
 import dev.sk2andy.materialbrowser.browser.TabStackColor
 import dev.sk2andy.materialbrowser.browser.WebRtcProtectionMode
 import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
-import dev.sk2andy.materialbrowser.browser.LinkPeekActionLayout
-import dev.sk2andy.materialbrowser.browser.LinkPeekActionLayoutRules
 import dev.sk2andy.materialbrowser.browser.suggestions.SearchSuggestionProvider
 import dev.sk2andy.materialbrowser.shared.browser.AddressBarLongPressAction
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayout
-import dev.sk2andy.materialbrowser.shared.browser.BrowserMenuLayoutRules
 import dev.sk2andy.materialbrowser.sync.SyncTabRules
 import org.json.JSONArray
 import org.json.JSONObject
@@ -247,56 +243,6 @@ class BrowserSessionStore internal constructor(
         commitHistory(history) &&
             preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
     }
-
-    internal fun saveHistoryAndTrailRedaction(
-        history: List<HistoryEntry>,
-        redaction: PendingCandyTrailRedaction,
-        sessionActive: Boolean? = null,
-    ): Boolean = synchronized(STORE_LOCK) {
-        val pending = loadPendingCandyTrailRedactions()
-            .filterNot { existing -> existing.id == redaction.id } + redaction
-        // The trail's redaction is journaled first: if the history then fails to save, the trail
-        // is still cleaned of the same visits, the safe side of the two.
-        preferences.edit()
-            .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(pending))
-            .apply {
-                if (sessionActive != null) {
-                    putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
-                }
-            }
-            .commit() && commitHistory(history)
-    }
-
-    internal fun loadPendingCandyTrailRedactions(): List<PendingCandyTrailRedaction> =
-        synchronized(STORE_LOCK) {
-            loadArray(KEY_PENDING_CANDY_TRAIL_REDACTIONS) { item ->
-                PendingCandyTrailRedaction(
-                    id = item.getString("id"),
-                    tabIds = buildSet {
-                        val values = item.getJSONArray("tabIds")
-                        repeat(values.length()) { index ->
-                            values.optString(index).takeIf(String::isNotBlank)?.let(::add)
-                        }
-                    },
-                    sinceInclusiveMillis = item.getLong("sinceInclusiveMillis"),
-                    untilExclusiveMillis = item.getLong("untilExclusiveMillis"),
-                )
-            }.filter { redaction ->
-                redaction.id.isNotBlank() &&
-                    redaction.tabIds.isNotEmpty() &&
-                    redaction.sinceInclusiveMillis < redaction.untilExclusiveMillis
-            }
-        }
-
-    internal fun removePendingCandyTrailRedaction(id: String): Boolean =
-        synchronized(STORE_LOCK) {
-            val retained = loadPendingCandyTrailRedactions().filterNot { redaction ->
-                redaction.id == id
-            }
-            preferences.edit()
-                .putString(KEY_PENDING_CANDY_TRAIL_REDACTIONS, encodeTrailRedactions(retained))
-                .commit()
-        }
 
     internal fun loadHistoryRecordingMode(): HistoryRecordingMode =
         HistoryRecordingMode.fromStoredValue(
@@ -929,25 +875,6 @@ class BrowserSessionStore internal constructor(
         preferences.edit().putString(KEY_ADDRESS_BAR_LONG_PRESS_ACTION, action.stableId).apply()
     }
 
-    fun loadLinkPeekActionLayout(): LinkPeekActionLayout {
-        val stored = preferences.getString(KEY_LINK_PEEK_ACTION_LAYOUT, null)
-            ?: return LinkPeekActionLayout.Default
-        return runCatching {
-            val encoded = JSONArray(stored)
-            LinkPeekActionLayoutRules.fromWireValues(
-                List(encoded.length()) { index -> encoded.opt(index) as? String },
-            )
-        }.getOrDefault(LinkPeekActionLayout.Default)
-    }
-
-    fun saveLinkPeekActionLayout(layout: LinkPeekActionLayout) {
-        val normalized = LinkPeekActionLayoutRules.normalize(layout)
-        val encoded = JSONArray().apply {
-            normalized.actions.forEach { action -> put(action?.wireValue ?: JSONObject.NULL) }
-        }
-        preferences.edit().putString(KEY_LINK_PEEK_ACTION_LAYOUT, encoded.toString()).apply()
-    }
-
     override fun loadAddressBarActionLayout(): AddressBarActionLayout {
         if (!preferences.contains(KEY_ADDRESS_BAR_ACTION_LAYOUT)) {
             val legacyTabButtonVisible = runCatching {
@@ -986,25 +913,6 @@ class BrowserSessionStore internal constructor(
                 JSONArray(normalized.afterAddress.map(AddressBarAction::wireValue)),
             )
         preferences.edit().putString(KEY_ADDRESS_BAR_ACTION_LAYOUT, root.toString()).apply()
-    }
-
-    fun loadBrowserMenuLayout(): BrowserMenuLayout {
-        val stored = preferences.getString(KEY_BROWSER_MENU_LAYOUT, null)
-            ?: return BrowserMenuLayout.Default
-        return runCatching {
-            val root = JSONObject(stored)
-            BrowserMenuLayoutRules.fromWireValues(
-                root.keys().asSequence().associateWith { key -> root.optString(key) },
-            )
-        }.getOrDefault(BrowserMenuLayout.Default)
-    }
-
-    fun saveBrowserMenuLayout(layout: BrowserMenuLayout) {
-        val root = JSONObject()
-        BrowserMenuLayoutRules.toWireValues(layout).forEach { (entry, location) ->
-            root.put(entry, location)
-        }
-        preferences.edit().putString(KEY_BROWSER_MENU_LAYOUT, root.toString()).apply()
     }
 
     fun loadFullImmersiveModeEnabled(): Boolean =
@@ -1385,20 +1293,6 @@ class BrowserSessionStore internal constructor(
         return array.toString()
     }
 
-    private fun encodeTrailRedactions(redactions: List<PendingCandyTrailRedaction>): String {
-        val array = JSONArray()
-        redactions.forEach { redaction ->
-            array.put(
-                JSONObject()
-                    .put("id", redaction.id)
-                    .put("tabIds", JSONArray(redaction.tabIds.toList()))
-                    .put("sinceInclusiveMillis", redaction.sinceInclusiveMillis)
-                    .put("untilExclusiveMillis", redaction.untilExclusiveMillis),
-            )
-        }
-        return array.toString()
-    }
-
     internal companion object {
         // Process-wide lock shared across all BrowserSessionStore instances (activities, workers)
         // to serialize read-modify-write sequences and prevent cross-instance races.
@@ -1421,7 +1315,6 @@ class BrowserSessionStore internal constructor(
         const val KEY_HISTORY = "history"
         const val KEY_HISTORY_RECORDING_MODE = "history_recording_mode"
         const val KEY_HISTORY_SESSION_ACTIVE = "history_session_active"
-        const val KEY_PENDING_CANDY_TRAIL_REDACTIONS = "pending_candy_trail_redactions"
         const val KEY_FAVORITES_LEGACY_OWNER = "favorites_legacy_owner"
         const val KEY_INACTIVE_TAB_LIFETIME = "inactive_tab_lifetime"
         const val KEY_ARCHIVE_INACTIVE_TABS = "archive_inactive_tabs"
@@ -1453,9 +1346,7 @@ class BrowserSessionStore internal constructor(
         const val KEY_EXTERNAL_APP_LINK_HANDLING = "external_app_link_handling"
         const val KEY_LINK_LONG_PRESS_ACTION = "link_long_press_action"
         const val KEY_ADDRESS_BAR_LONG_PRESS_ACTION = "address_bar_long_press_action"
-        const val KEY_LINK_PEEK_ACTION_LAYOUT = "link_peek_action_layout"
         const val KEY_ADDRESS_BAR_ACTION_LAYOUT = "address_bar_action_layout"
-        const val KEY_BROWSER_MENU_LAYOUT = "browser_menu_layout"
         const val KEY_TAB_BUTTON_VISIBLE = "tab_button_visible"
         const val KEY_FULL_IMMERSIVE_MODE_ENABLED = "full_immersive_mode_enabled"
         const val KEY_STARTUP_ANIMATION_ENABLED = "startup_animation_enabled"

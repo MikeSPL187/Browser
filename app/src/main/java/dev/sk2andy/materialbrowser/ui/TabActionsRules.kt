@@ -20,7 +20,5 @@ internal enum class TabMoreAction {
     OpenInApp,
     Print,
     Summarize,
-    CandyTrail,
-    SiteCapsule,
     CloseAll,
 }

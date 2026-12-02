@@ -25,6 +25,7 @@ class AutoDeAmpSettingsInstrumentedTest {
             MaterialBrowserTheme {
                 ProtectionAndDataSettingsPage(
                     blockerSettings = BlockerSettings(),
+                    layer = SettingsLayer.More,
                     blockedCount = 0,
                     trustsUserCertificates = false,
                     onBlockerSettingsChanged = {},

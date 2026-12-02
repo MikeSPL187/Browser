@@ -36,7 +36,6 @@ internal class LauncherShortcutIntentHandler(
         if (target is LauncherShortcutTarget.Profile) {
             browserController.requestProfileSelection(target.profileId) { selected ->
                 if (selected) {
-                    browserController.leaveSiteCapsule()
                     reportCompleted(target)
                 }
             }
@@ -136,17 +135,14 @@ internal class LauncherShortcutIntentHandler(
                 if (!selected) {
                     onComplete(false)
                 } else if (!targetHasTab) {
-                    browserController.leaveSiteCapsule()
                     onAddressEditorRequested()
                     onComplete(true)
                 } else {
-                    browserController.leaveSiteCapsule()
                     onComplete(createTab(isIncognito = false))
                 }
             }
             return
         }
-        browserController.leaveSiteCapsule()
         onComplete(createTab(isIncognito = false))
     }
 

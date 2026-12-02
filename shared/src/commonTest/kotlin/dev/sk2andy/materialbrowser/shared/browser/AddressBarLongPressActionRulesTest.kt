@@ -19,7 +19,7 @@ class AddressBarLongPressActionRulesTest {
     }
 
     @Test
-    fun `catalog is grouped in reading navigation page tab browser and candy order`() {
+    fun `catalog is grouped in reading navigation page tab and browser order`() {
         assertEquals(
             listOf(
                 AddressBarLongPressActionSection.Reading,
@@ -27,18 +27,16 @@ class AddressBarLongPressActionRulesTest {
                 AddressBarLongPressActionSection.Page,
                 AddressBarLongPressActionSection.Tab,
                 AddressBarLongPressActionSection.Browser,
-                AddressBarLongPressActionSection.Candy,
             ),
             AddressBarLongPressAction.entries.map(AddressBarLongPressAction::section).distinct(),
         )
     }
 
     @Test
-    fun `private page rejects persistent reader favorite capsule and snooze actions`() {
+    fun `private page rejects persistent reader favorite and snooze actions`() {
         val context = availableContext.copy(
             isPrivate = true,
             canToggleFavorite = false,
-            canCreateSiteCapsule = false,
             canSnoozeTab = false,
         )
 
@@ -51,12 +49,6 @@ class AddressBarLongPressActionRulesTest {
         assertFalse(
             AddressBarLongPressActionRules.isAvailable(
                 AddressBarLongPressAction.ToggleFavorite,
-                context,
-            ),
-        )
-        assertFalse(
-            AddressBarLongPressActionRules.isAvailable(
-                AddressBarLongPressAction.CreateSiteCapsule,
                 context,
             ),
         )
@@ -84,7 +76,6 @@ class AddressBarLongPressActionRulesTest {
             canToggleFavorite = false,
             canToggleDesktopView = false,
             canParkAddressBar = false,
-            canCreateSiteCapsule = false,
             canCreatePrivateTab = false,
             canSnoozeTab = false,
             hasMoveTargetProfile = false,
@@ -114,7 +105,6 @@ class AddressBarLongPressActionRulesTest {
             canToggleFavorite = true,
             canToggleDesktopView = true,
             canParkAddressBar = true,
-            canCreateSiteCapsule = true,
             canCreatePrivateTab = true,
             canSnoozeTab = true,
             hasMoveTargetProfile = true,

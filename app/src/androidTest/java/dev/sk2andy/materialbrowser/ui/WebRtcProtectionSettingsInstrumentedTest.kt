@@ -33,6 +33,7 @@ class WebRtcProtectionSettingsInstrumentedTest {
             MaterialBrowserTheme {
                 ProtectionAndDataSettingsPage(
                     blockerSettings = BlockerSettings(),
+                    layer = SettingsLayer.More,
                     blockedCount = 0,
                     browserEngineKind = AndroidBrowserEngineKind.SystemWebView,
                     webRtcProtectionMode = selectedMode.value,

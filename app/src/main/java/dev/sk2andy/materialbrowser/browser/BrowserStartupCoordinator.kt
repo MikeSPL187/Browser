@@ -152,10 +152,9 @@ internal class BrowserStartupCoordinator(
         applyFilterRules: (List<CandyRule>) -> Unit,
         loadSnoozedTabs: () -> List<SnoozedTab>,
         applySnoozedTabs: (List<SnoozedTab>) -> Unit,
-        processPendingTrailRedactions: () -> Unit,
         pruneGeckoSessionStates: () -> Unit,
         pruneWebViewSessionStates: () -> Unit,
-        onSnoozedAndTrailsSettled: () -> Unit,
+        onSnoozedSettled: () -> Unit,
         loadHistory: () -> List<HistoryEntry>,
         applyHistory: (List<HistoryEntry>) -> Unit,
     ) {
@@ -178,7 +177,6 @@ internal class BrowserStartupCoordinator(
         backgroundExecutor.execute {
             if (isDestroyed()) return@execute
             val snoozed = tracer.section("LoadSnoozedTabs") { loadSnoozedTabs() }
-            tracer.section("TrailRedactions") { processPendingTrailRedactions() }
             postToMainThread {
                 if (isDestroyed()) return@postToMainThread
                 if (snoozedTabsGeneration == expectedSnoozeGeneration) {
@@ -190,7 +188,7 @@ internal class BrowserStartupCoordinator(
                 } else {
                     pruneWebViewSessionStates()
                 }
-                onSnoozedAndTrailsSettled()
+                onSnoozedSettled()
             }
         }
 

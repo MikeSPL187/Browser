@@ -31,8 +31,8 @@ class BrowserSessionStoreLockTest {
                         repeat(iterations) { step ->
                             when (step % 5) {
                                 0 -> store.saveMutedDomains(mapOf("default" to setOf("site-$worker-$step.example")))
-                                1 -> store.saveHistoryAndTrailRedaction(
-                                    history = listOf(
+                                1 -> store.saveHistory(
+                                    listOf(
                                         HistoryEntry(
                                             url = "https://example.com/$worker/$step",
                                             title = "Item",
@@ -40,14 +40,8 @@ class BrowserSessionStoreLockTest {
                                             profileId = "default",
                                         ),
                                     ),
-                                    redaction = PendingCandyTrailRedaction(
-                                        id = "redaction-$worker-$step",
-                                        tabIds = setOf("tab-$worker"),
-                                        sinceInclusiveMillis = 1L,
-                                        untilExclusiveMillis = 10L,
-                                    ),
                                 )
-                                2 -> store.removePendingCandyTrailRedaction("redaction-$worker-${step - 1}")
+                                2 -> store.saveHistorySessionActive(step % 2 == 0)
                                 3 -> store.saveFavoriteLibraryCommitted(
                                     library = FavoriteLibrary(
                                         listOf(

@@ -25,8 +25,6 @@ class SettingsRegistryTest {
         assertEquals(SettingsDestination.ProtectionAndData, destinations["filter_studio"])
         assertEquals(SettingsDestination.ProtectionAndData, destinations["permission_radar"])
         assertEquals(SettingsDestination.Search, destinations["searxng_instance_url"])
-        assertEquals(SettingsDestination.TabsAndGestures, destinations["tab_overview_mode"])
-        assertEquals(SettingsDestination.TabsAndGestures, destinations["tab_list_starts_at_bottom"])
         assertEquals(SettingsDestination.TabsAndGestures, destinations["resident_tab_limit"])
     }
 
@@ -38,28 +36,6 @@ class SettingsRegistryTest {
         assertTrue(main.size in 1..7)
         assertTrue(advanced.isNotEmpty())
         assertTrue(main.none { setting -> setting in advanced })
-    }
-
-    @Test
-    fun `themes holds the palette, the accent, the corners and the density`() {
-        val keys = SettingsRegistry.settingsOn(SettingsDestination.Themes, SettingLevel.Main)
-            .map { setting -> setting.spec.key }
-        assertEquals(listOf("color_palette", "accent_override", "shape_style", "density"), keys)
-        assertTrue(SettingsRegistry.page(SettingsDestination.Themes) != null)
-    }
-
-    @Test
-    fun `under v5 search leaves out what only the current interface draws`() {
-        fun inV5(key: String) = SettingsRegistry.searchableInV5(
-            key,
-            SettingsRegistry.settings.first { setting -> setting.spec.key == key }.spec.destination,
-        )
-        listOf("chrome_style", "address_bar_color", "surface_style", "frosted_blur", "color_palette", "density")
-            .forEach { key -> assertTrue(key, !inV5(key)) }
-        listOf("appearance_mode", "web_content_font_size", "animations", "private_tabs_lock", "auto_close_tabs")
-            .forEach { key -> assertTrue(key, inV5(key)) }
-        assertTrue(!SettingsRegistry.searchableInV5("page:Themes", SettingsDestination.Themes))
-        assertTrue(SettingsRegistry.searchableInV5("page:Appearance", SettingsDestination.Appearance))
     }
 
     @Test
@@ -95,20 +71,11 @@ class SettingsRegistryTest {
     @Test
     fun `under v5 tabs keep only what the v5 interface reads`() {
         val tabs = SettingsDestination.TabsAndGestures
-        listOf("tab_overview_mode", "tab_list_starts_at_bottom", "tab_dismiss_resistance", "address_bar_long_press",
-            "address_bar_actions", "link_peek_actions", "menu_actions", "address_bar_docking")
-            .forEach { key -> assertTrue(key, !SettingsRegistry.searchableInV5(key, tabs)) }
         listOf("auto_close_tabs", "automatic_tab_sorting", "closed_tab_undo", "link_long_press_action")
             .forEach { key ->
-                assertTrue(key, SettingsRegistry.searchableInV5(key, tabs))
                 assertEquals(key, tabs, SettingsRegistry.v5Destination(key, tabs))
             }
         listOf("resident_tab_limit", "profiles")
             .forEach { key -> assertEquals(key, SettingsDestination.TabsMore, SettingsRegistry.v5Destination(key, tabs)) }
-    }
-
-    @Test
-    fun `under v5 search does not lead to site capsules`() {
-        assertTrue(!SettingsRegistry.searchableInV5("capsule_settings", SettingsDestination.SiteCapsules))
     }
 }
