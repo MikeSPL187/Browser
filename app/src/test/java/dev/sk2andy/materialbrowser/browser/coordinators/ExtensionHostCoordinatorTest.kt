@@ -90,7 +90,7 @@ class ExtensionHostCoordinatorTest {
         assertEquals(listOf(true, false), harness.userScriptSupportChanges)
 
         if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
-            val chromeHost = requireNotNull(harness.factory.extensionChromeHost)
+            val chromeHost = requireNotNull(harness.factory.recordedChromeHost)
             val actionKey = GeckoExtensionActionKey("ext-1", null, GeckoExtensionActionKind.Browser)
             val action = GeckoExtensionActionState(
                 key = actionKey,
@@ -163,7 +163,7 @@ class ExtensionHostCoordinatorTest {
         }
 
         harness.coordinator.destroy()
-        assertNull(harness.factory.extensionChromeHost)
+        assertNull(harness.factory.recordedChromeHost)
         assertSame(GeckoToppingInteractionDelegate.None, harness.factory.toppingDelegate)
         assertTrue(harness.coordinator.firefoxExtensionOptionsTabs.isEmpty())
         assertTrue(harness.coordinator.userScriptCommandsByTab.isEmpty())
@@ -407,7 +407,7 @@ class ExtensionHostCoordinatorTest {
         override val capabilities = AndroidBrowserEngineCapabilities.GeckoView
         override val runtimeVersionName: String? = "161.0"
 
-        var extensionChromeHost: GeckoExtensionChromeHost? = null
+        var recordedChromeHost: GeckoExtensionChromeHost? = null
         var toppingStateListener: ((GeckoToppingHostState) -> Unit)? = null
         var toppingDelegate: GeckoToppingInteractionDelegate? = null
         val identities = mutableMapOf<String, GeckoExtensionSessionIdentity>()
@@ -417,7 +417,7 @@ class ExtensionHostCoordinatorTest {
         var popupDismissed = false
 
         override fun setExtensionChromeHost(host: GeckoExtensionChromeHost?) {
-            extensionChromeHost = host
+            recordedChromeHost = host
         }
         override fun clickExtensionAction(key: GeckoExtensionActionKey): Boolean {
             clickedActions += key
