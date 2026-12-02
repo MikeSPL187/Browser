@@ -1074,6 +1074,8 @@
     <string name="error_download_start_failed">Не удалось начать загрузку</string>
     <string name="download_safety_title">Проверьте файл перед сохранением</string>
     <string name="download_safety_source">%1$s · с %2$s</string>
+    <string name="download_safety_dangerous_site_title">Опасный источник загрузки</string>
+    <string name="download_safety_dangerous_site_detail">Этот адрес есть в списке фишинговых и вредоносных сайтов или выдаёт себя за другой</string>
     <string name="download_safety_disguised_title">Имя выдаёт себя за документ</string>
     <string name="download_safety_disguised_detail">За привычным расширением спрятано настоящее — программа</string>
     <string name="download_safety_mismatch_title">Файл — не то, что написано в имени</string>
@@ -1367,6 +1369,7 @@
     <string name="filter_origin_subscription">Подписка</string>
     <string name="filter_error_line">Строка %1$d: %2$s</string>
     <string name="filter_error_https">Нужен корректный адрес HTTPS.</string>
+    <string name="filter_error_blocked_address">Этот адрес ведёт в локальную или частную сеть.</string>
     <string name="filter_error_network">Не удалось загрузить источник.</string>
     <string name="filter_error_limit">Импорт превышает ограничения Vola по размеру, числу строк или правил. Ничего не будет импортировано.</string>
     <string name="filter_error_subscription_css">Подписки принимают только правила для доменов и пар.</string>
@@ -1843,6 +1846,7 @@
     <string name="passwords_no_screen_lock">Сначала включите блокировку экрана на телефоне.</string>
     <string name="passwords_prompt_title">Пароли Vola</string>
     <string name="passwords_prompt_subtitle">Подтвердите, что это вы</string>
+    <string name="passwords_use_screen_lock">Использовать блокировку экрана</string>
     <string name="passwords_failed">Что-то пошло не так. Попробуйте ещё раз.</string>
     <string name="passwords_auth_lockout">Слишком много попыток. Разблокируйте телефон PIN-кодом и попробуйте снова.</string>
     <string name="passwords_unlocking">Пароли открываются…</string>

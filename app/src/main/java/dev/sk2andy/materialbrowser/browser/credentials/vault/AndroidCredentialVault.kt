@@ -35,21 +35,25 @@ internal object AndroidCredentialVault {
     private var instance: LocalCredentialVault? = null
 
     /** The one vault of this app process: the engine and the Passwords screen share its open state. */
-    fun get(context: Context): LocalCredentialVault = instance ?: synchronized(this) {
-        instance ?: run {
-            val directory = context.applicationContext.noBackupFilesDir
-            val index = LoginIndex(AtomicFileVaultStorage(File(directory, INDEX_FILE_NAME)), KeystoreLoginIndexKey())
-            // One thread keeps index writes in order; its Keystore key must never hold up an unlock.
-            val indexWriter = Executors.newSingleThreadExecutor { task -> Thread(task, "vola-login-index").apply { isDaemon = true } }
-            // The first read opens the index with its Keystore key: done here, off the main thread, so
-            // the sign-in sheet's hints (asked on the main thread) come from memory.
-            indexWriter.execute { index.hints() }
-            LocalCredentialVault(
-                storage = AtomicFileVaultStorage(File(directory, FILE_NAME)),
-                index = index,
-                indexWriter = indexWriter,
-            )
-        }.also { instance = it }
+    fun get(context: Context): LocalCredentialVault {
+        val appContext = context.applicationContext
+        CredentialVaultScreenLock.ensureRegistered(appContext)
+        return instance ?: synchronized(this) {
+            instance ?: run {
+                val directory = appContext.noBackupFilesDir
+                val index = LoginIndex(AtomicFileVaultStorage(File(directory, INDEX_FILE_NAME)), KeystoreLoginIndexKey())
+                // One thread keeps index writes in order; its Keystore key must never hold up an unlock.
+                val indexWriter = Executors.newSingleThreadExecutor { task -> Thread(task, "vola-login-index").apply { isDaemon = true } }
+                // The first read opens the index with its Keystore key: done here, off the main thread, so
+                // the sign-in sheet's hints (asked on the main thread) come from memory.
+                indexWriter.execute { index.hints() }
+                LocalCredentialVault(
+                    storage = AtomicFileVaultStorage(File(directory, FILE_NAME)),
+                    index = index,
+                    indexWriter = indexWriter,
+                )
+            }.also { instance = it }
+        }
     }
 
     fun wordlist(context: Context): RecoveryWordlist? = runCatching {
@@ -161,7 +165,7 @@ internal class KeystoreVaultKeyWrapper(
                 .setUserAuthenticationRequired(true)
                 .setUserAuthenticationParameters(
                     AUTH_WINDOW_SECONDS,
-                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+                    KeyProperties.AUTH_DEVICE_CREDENTIAL,
                 )
                 .setInvalidatedByBiometricEnrollment(false)
                 .setUnlockedDeviceRequired(true)
@@ -179,5 +183,143 @@ internal class KeystoreVaultKeyWrapper(
         private const val KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private val AAD = "vola-vault/device-slot/v1".toByteArray(Charsets.US_ASCII)
+    }
+}
+
+/**
+ * Strong Biometric slot wrapper bound to a per-operation [BiometricPrompt.CryptoObject] (`timeout = 0`,
+ * `AUTH_BIOMETRIC_STRONG`, `setInvalidatedByBiometricEnrollment(true)`).
+ */
+internal class KeystoreBiometricKeyWrapper(
+    private val authenticatedCipher: Cipher? = null,
+    private val alias: String = ALIAS,
+) : VaultKeyWrapper {
+    override val slotType: Int = VaultSlotType.BIOMETRIC
+
+    sealed interface CipherPrep {
+        data class Ready(val cipher: Cipher) : CipherPrep
+        data object Invalidated : CipherPrep
+        data object Unavailable : CipherPrep
+    }
+
+    fun prepareEncryptCipher(): CipherPrep = try {
+        val secretKey = key(createIfMissing = true) ?: return CipherPrep.Unavailable
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            CipherPrep.Ready(cipher)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            deleteKey()
+            val freshKey = key(createIfMissing = true) ?: return CipherPrep.Invalidated
+            val freshCipher = Cipher.getInstance(TRANSFORMATION)
+            freshCipher.init(Cipher.ENCRYPT_MODE, freshKey)
+            CipherPrep.Ready(freshCipher)
+        }
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        CipherPrep.Invalidated
+    } catch (_: GeneralSecurityException) {
+        CipherPrep.Unavailable
+    } catch (_: ProviderException) {
+        CipherPrep.Unavailable
+    } catch (_: IllegalStateException) {
+        CipherPrep.Unavailable
+    }
+
+    fun prepareDecryptCipher(slotPayload: ByteArray): CipherPrep {
+        if (slotPayload.size != VaultCrypto.NONCE_BYTES + VaultCrypto.KEY_BYTES + VaultCrypto.TAG_BYTES) {
+            return CipherPrep.Unavailable
+        }
+        return try {
+            val secretKey = key(createIfMissing = false) ?: return CipherPrep.Invalidated
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                secretKey,
+                GCMParameterSpec(VaultCrypto.TAG_BYTES * 8, slotPayload, 0, VaultCrypto.NONCE_BYTES),
+            )
+            CipherPrep.Ready(cipher)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            CipherPrep.Invalidated
+        } catch (_: GeneralSecurityException) {
+            CipherPrep.Unavailable
+        } catch (_: ProviderException) {
+            CipherPrep.Unavailable
+        } catch (_: IllegalStateException) {
+            CipherPrep.Unavailable
+        }
+    }
+
+    override fun wrap(vaultKey: ByteArray): VaultKeyOutcome<ByteArray> {
+        val cipher = authenticatedCipher ?: return VaultKeyOutcome.NeedsAuthentication
+        return try {
+            cipher.updateAAD(AAD)
+            VaultKeyOutcome.Done(cipher.iv + cipher.doFinal(vaultKey))
+        } catch (_: GeneralSecurityException) {
+            VaultKeyOutcome.Refused
+        } catch (_: ProviderException) {
+            VaultKeyOutcome.Refused
+        } catch (_: IllegalStateException) {
+            VaultKeyOutcome.Refused
+        }
+    }
+
+    override fun unwrap(payload: ByteArray): VaultKeyOutcome<ByteArray> {
+        val cipher = authenticatedCipher ?: return VaultKeyOutcome.NeedsAuthentication
+        if (payload.size != VaultCrypto.NONCE_BYTES + VaultCrypto.KEY_BYTES + VaultCrypto.TAG_BYTES) {
+            return VaultKeyOutcome.Refused
+        }
+        return try {
+            cipher.updateAAD(AAD)
+            VaultKeyOutcome.Done(
+                cipher.doFinal(payload, VaultCrypto.NONCE_BYTES, payload.size - VaultCrypto.NONCE_BYTES),
+            )
+        } catch (_: GeneralSecurityException) {
+            VaultKeyOutcome.Refused
+        } catch (_: ProviderException) {
+            VaultKeyOutcome.Refused
+        } catch (_: IllegalStateException) {
+            VaultKeyOutcome.Refused
+        }
+    }
+
+    fun deleteKey() {
+        runCatching { keyStore().deleteEntry(alias) }
+    }
+
+    private fun key(createIfMissing: Boolean): SecretKey? {
+        (keyStore().getKey(alias, null) as? SecretKey)?.let { return it }
+        if (!createIfMissing) return null
+        return try {
+            generate(strongBox = true)
+        } catch (_: StrongBoxUnavailableException) {
+            generate(strongBox = false)
+        }
+    }
+
+    private fun generate(strongBox: Boolean): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(VaultCrypto.KEY_BYTES * 8)
+                .setRandomizedEncryptionRequired(true)
+                .setUserAuthenticationRequired(true)
+                .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                .setInvalidatedByBiometricEnrollment(true)
+                .setUnlockedDeviceRequired(true)
+                .setIsStrongBoxBacked(strongBox)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+
+    internal companion object {
+        const val ALIAS = "vola_credential_vault_biometric_v1"
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private val AAD = "vola-vault/biometric-slot/v1".toByteArray(Charsets.US_ASCII)
     }
 }

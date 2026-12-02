@@ -3,22 +3,19 @@ package dev.sk2andy.materialbrowser.browser.credentials
 import android.content.Context
 import android.widget.Toast
 import androidx.annotation.StringRes
-import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
-import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreVaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.LocalCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultOpenResult
+import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultSlotType
 import dev.sk2andy.materialbrowser.browser.integration.PasswordsActivityContract
 import dev.sk2andy.materialbrowser.shared.credentials.CredentialVaultRules
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginHint
-import dev.sk2andy.materialbrowser.ui.passwords.PasswordsRules
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +87,8 @@ internal object VaultUnlockCoordinator {
         isClosed: () -> Boolean,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         unlock: () -> VaultOpenResult,
-        lockOnClosed: () -> Unit,
+        lockVaultOnly: () -> Unit,
+        lockSessionOnMain: () -> Unit,
         touchSession: () -> Unit,
         finished: AtomicBoolean,
         onOpened: () -> Unit,
@@ -98,12 +96,12 @@ internal object VaultUnlockCoordinator {
     ) {
         var outcome: VaultOpenResult? = null
         try {
-            outcome = withContext(NonCancellable + ioDispatcher) {
+            withContext(NonCancellable + ioDispatcher) {
                 val result = unlock()
+                outcome = result
                 if (result == VaultOpenResult.Opened && isClosed()) {
-                    lockOnClosed()
+                    lockVaultOnly()
                 }
-                result
             }
         } finally {
             if (finished.compareAndSet(false, true)) {
@@ -111,6 +109,9 @@ internal object VaultUnlockCoordinator {
                     touchSession()
                     onOpened()
                 } else {
+                    if (outcome == VaultOpenResult.Opened && isClosed()) {
+                        lockSessionOnMain()
+                    }
                     onFailed(outcome)
                 }
             }
@@ -145,7 +146,11 @@ internal class VaultCredentialPromptHost(
 
     override fun saveLogin(prompt: CredentialLoginSavePrompt, onComplete: (Boolean) -> Unit) {
         if (!vault.exists) {
-            fallback?.saveLogin(prompt, onComplete) ?: onComplete(false)
+            if (CredentialPromptRules.allowsSystemCredentialManagerOrigin(prompt.identity.origin)) {
+                fallback?.saveLogin(prompt, onComplete) ?: onComplete(false)
+            } else {
+                onComplete(false)
+            }
             return
         }
         val origin = CredentialPromptRules.canonicalHttpsOrigin(prompt.identity.origin)
@@ -200,7 +205,11 @@ internal class VaultCredentialPromptHost(
 
     override fun selectLogin(prompt: CredentialLoginSelectPrompt, onComplete: (CredentialLogin?) -> Unit) {
         if (!vault.exists) {
-            fallback?.selectLogin(prompt, onComplete) ?: onComplete(null)
+            if (CredentialPromptRules.allowsSystemCredentialManagerOrigin(prompt.identity.origin)) {
+                fallback?.selectLogin(prompt, onComplete) ?: onComplete(null)
+            } else {
+                onComplete(null)
+            }
             return
         }
         val origin = CredentialPromptRules.canonicalHttpsOrigin(prompt.identity.origin)
@@ -337,7 +346,7 @@ internal class VaultCredentialPromptHost(
         return CredentialPromptRules.login(login.username, login.password)
     }
 
-    /** Opens the vault with the fingerprint or screen lock, unless it is open already. */
+    /** Opens the vault with strong biometrics (CryptoObject) or screen lock, unless already open. */
     private fun openVault(onOpened: () -> Unit, onFailed: () -> Unit) {
         if (closed) {
             onFailed()
@@ -348,25 +357,38 @@ internal class VaultCredentialPromptHost(
             onOpened()
             return
         }
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (BiometricManager.from(activity).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            tell(R.string.passwords_no_screen_lock)
-            onFailed()
-            return
-        }
         val finished = AtomicBoolean(false)
-        val prompt = BiometricPrompt(
-            activity,
-            ContextCompat.getMainExecutor(activity),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    activeBiometricPrompt = null
+        activity.lifecycleScope.launch {
+            val (slotTypes, biometricPayload) = withContext(Dispatchers.IO) {
+                vault.slotTypes() to vault.slotPayload(VaultSlotType.BIOMETRIC)
+            }
+            if (closed) {
+                if (finished.compareAndSet(false, true)) onFailed()
+                return@launch
+            }
+            if (CredentialVaultSession.isOpen(vault)) {
+                CredentialVaultSession.touch(vault)
+                if (finished.compareAndSet(false, true)) onOpened()
+                return@launch
+            }
+            VaultBiometricPromptRunner.authenticateForUnlock(
+                activity = activity,
+                slotTypes = slotTypes,
+                biometricSlotPayload = biometricPayload,
+                isClosed = { closed },
+                onPromptUpdated = { prompt ->
+                    if (prompt != null && activeBiometricPrompt !== prompt) {
+                        activeBiometricPrompt?.let { prev -> runCatching { prev.cancelAuthentication() } }
+                    }
+                    activeBiometricPrompt = prompt
+                },
+                onWrapperReady = { wrapper ->
                     activity.lifecycleScope.launch {
                         VaultUnlockCoordinator.executeUnlock(
                             isClosed = { closed },
-                            unlock = { vault.unlock(KeystoreVaultKeyWrapper()) },
-                            lockOnClosed = {
+                            unlock = { vault.unlock(wrapper) },
+                            lockVaultOnly = { vault.lock() },
+                            lockSessionOnMain = {
                                 CredentialVaultSession.lockNow()
                                 vault.lock()
                             },
@@ -386,30 +408,31 @@ internal class VaultCredentialPromptHost(
                             },
                         )
                     }
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    activeBiometricPrompt = null
-                    if (!finished.compareAndSet(false, true)) return
-                    // A lockout closes the prompt at once: say why the sign-in did nothing.
-                    PasswordsRules.authenticationError(errorCode)?.let(::tell)
-                    onFailed()
-                }
-            },
-        )
-        activeBiometricPrompt?.let { previous -> runCatching { previous.cancelAuthentication() } }
-        activeBiometricPrompt = prompt
-        runCatching {
-            prompt.authenticate(
-                BiometricPrompt.PromptInfo.Builder()
-                    .setTitle(activity.getString(R.string.passwords_prompt_title))
-                    .setSubtitle(activity.getString(R.string.passwords_prompt_subtitle))
-                    .setAllowedAuthenticators(authenticators)
-                    .build(),
+                },
+                onNoScreenLock = {
+                    if (finished.compareAndSet(false, true)) {
+                        tell(R.string.passwords_no_screen_lock)
+                        onFailed()
+                    }
+                },
+                onKeyLostOrRefused = { outcome ->
+                    if (finished.compareAndSet(false, true)) {
+                        if (!closed) {
+                            when (outcome) {
+                                VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
+                                else -> tell(R.string.passwords_failed)
+                            }
+                        }
+                        onFailed()
+                    }
+                },
+                onError = { message ->
+                    if (finished.compareAndSet(false, true)) {
+                        message?.let(::tell)
+                        onFailed()
+                    }
+                },
             )
-        }.onFailure {
-            if (activeBiometricPrompt === prompt) activeBiometricPrompt = null
-            if (finished.compareAndSet(false, true)) onFailed()
         }
     }
 

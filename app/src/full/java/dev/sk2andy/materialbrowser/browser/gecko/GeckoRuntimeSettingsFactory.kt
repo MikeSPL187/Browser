@@ -110,14 +110,29 @@ internal fun GeckoRuntimeSettings.applyEngineProtections() {
         )
     setCertificateTransparencyMode(GeckoEngineProtections.CERTIFICATE_TRANSPARENCY_ENFORCE)
     setPostQuantumKeyExchangeEnabled(true)
+    applyEchPrefs()
     // Public sites may not reach the local network or this device; Gecko denies unless allowed.
     setLnaEnabled(true)
     setLnaBlocking(true)
 }
 
+@UiThread
+internal fun GeckoRuntimeSettings.applyEchPrefs() {
+    GeckoEngineProtections.echStartupPrefs.forEach { (name, value) ->
+        CandyGeckoPrefsBridge.setStartupPref(this, name, value)
+    }
+}
+
 internal object GeckoEngineProtections {
     /** security.pki.certificate_transparency.mode: 2 rejects certificates without CT proofs. */
     const val CERTIFICATE_TRANSPARENCY_ENFORCE = 2
+    const val ECH_CONFIG_PREF = "network.dns.echconfig.enabled"
+    const val HTTP3_ECH_CONFIG_PREF = "network.dns.http3_echconfig.enabled"
+
+    val echStartupPrefs: Map<String, Boolean> = linkedMapOf(
+        ECH_CONFIG_PREF to true,
+        HTTP3_ECH_CONFIG_PREF to true,
+    )
 
     /**
      * Click and campaign identifiers removed from links before a page loads, after the lists of
