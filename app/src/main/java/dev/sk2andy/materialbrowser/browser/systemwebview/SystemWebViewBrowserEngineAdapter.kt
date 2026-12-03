@@ -680,7 +680,7 @@ private class SystemWebViewBrowserEngineSession(
         )
         webView.isVerticalScrollBarEnabled = nativeVerticalScrollBarEnabled
         if (desktopMode) {
-            webView.settings.userAgentString = DesktopSiteRules.userAgent(defaultUserAgent, desktop = true)
+            webView.settings.userAgentString = DesktopSiteRules.desktopUserAgent(defaultUserAgent)
             webView.settings.useWideViewPort = true
             webView.settings.loadWithOverviewMode = true
             installDesktopViewportPolicy()
