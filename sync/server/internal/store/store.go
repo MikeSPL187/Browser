@@ -57,6 +57,12 @@ type EnrollDeviceParams struct {
 	Recovery                *RecoveryEnvelope
 }
 
+type EnrollResult struct {
+	Device      Device
+	WorkspaceID string
+	ServerEpoch string
+}
+
 type Device struct {
 	ID                      string
 	PublicKeyAlgorithm      string
@@ -166,7 +172,7 @@ type Repository interface {
 	Close() error
 	Ready(context.Context) error
 	Bootstrap(context.Context) (Bootstrap, error)
-	EnrollDevice(context.Context, EnrollDeviceParams) (Device, error)
+	EnrollDevice(context.Context, EnrollDeviceParams) (EnrollResult, error)
 	Token(context.Context, string) (Token, error)
 	TouchDeviceLastSeen(context.Context, string) error
 	ListDevices(context.Context) ([]Device, error)
@@ -177,7 +183,7 @@ type Repository interface {
 	Push(context.Context, string, []Change) ([]PushResult, string, error)
 	Pull(context.Context, string, int64, int) (PullResult, error)
 	PullForWorkspace(context.Context, string, string, int64, int) (PullResult, error)
-	Ack(context.Context, string, string, int64) error
+	Ack(context.Context, AuthContext, string, int64) error
 	Snapshot(context.Context) (Snapshot, error)
 	SnapshotForWorkspace(context.Context, string) (Snapshot, error)
 	PutTabSnapshot(context.Context, string, string, int64, TabSnapshot) (TabSnapshot, string, error)

@@ -7,6 +7,7 @@ import type {
   CommittedTabDelta, EncryptedChange, StoredSettings, SyncSelection, SyncStatus,
   TabDeltaOutbox, TabMutation, TabMutationDraft, VaultSecrets,
 } from "../core/models.js";
+import { parseDeviceTabSnapshot } from "../core/snapshot-rules.js";
 import {
   classifyDeltaRevision, classifyRealtimeCursor, emptyTabMutationState, monotonicCursor, mutationCandyId,
   nextOutboxAction, PullCursorGuard, reconciliationDrafts, reduceTabMutation, shouldApplyMutationToBrowser,
@@ -17,12 +18,12 @@ import {
 } from "../crypto/crypto.js";
 import { base64UrlToBytes } from "../crypto/encoding.js";
 import { extensionApi } from "../platform/webextension.js";
-import { ApiError, CandySyncApiClient, type DiscoveryResponse } from "../protocol/api-client.js";
+import { ApiError, CandySyncApiClient, type DiscoveryResponse, type PulledChange } from "../protocol/api-client.js";
 import { CandySyncRealtimeClient, type RealtimeChangeFrame } from "../realtime/realtime-client.js";
 import {
   clearAllSyncData, clearSessionSecrets, loadSessionSecrets, loadSettings, loadSyncedTabCandyIds,
-  loadTabDeltaOutbox, loadTabMutationState, MAX_TAB_DELTA_OUTBOX_ITEMS, saveSettings, saveSettingsAndTabDeltaOutbox,
-  saveStatus, saveSyncedTabCandyIds, saveTabDeltaOutbox, saveTabMutationState,
+  loadTabDeltaOutbox, loadTabMutationState, MAX_SYNCED_TAB_IDS, MAX_TAB_DELTA_OUTBOX_ITEMS, saveSettings,
+  saveSettingsAndTabDeltaOutbox, saveStatus, saveSyncedTabCandyIds, saveTabDeltaOutbox, saveTabMutationState,
 } from "../storage/stores.js";
 
 const PERIODIC_ALARM = "candy-sync-periodic";
@@ -86,6 +87,10 @@ function supportsV2(discovery: DiscoveryResponse): boolean {
 
 function supportsCheckpoints(discovery: DiscoveryResponse): boolean {
   return discovery.features.includes("v2-checkpoints");
+}
+
+function supportsSnapshot(discovery: DiscoveryResponse): boolean {
+  return discovery.features.includes("encrypted-snapshot");
 }
 
 async function applyMutationsToSyncedTabIds(mutations: readonly TabMutation[]): Promise<void> {
@@ -199,6 +204,81 @@ async function applyCommittedDelta(
   return { settings: nextSettings, gap: false, applied: applyToBrowser, mutation };
 }
 
+async function hydrateV1SnapshotRevision(
+  api: CandySyncApiClient,
+  settings: StoredSettings,
+  secrets: VaultSecrets,
+  workspaceKey: Uint8Array,
+  isActive: () => boolean = () => true,
+  options: { applyRemoteTabs?: boolean } = {},
+): Promise<{ settings: StoredSettings; recovered: boolean }> {
+  let ownSnapshot: PulledChange | undefined;
+  try {
+    const snapshot = await api.snapshot(secrets.deviceToken);
+    if (!isActive()) return { settings, recovered: false };
+    ownSnapshot = snapshot.tabSnapshots.find((item) => item.entityId === settings.deviceId);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error;
+    if (error instanceof ApiError && error.status === 413) {
+      const pagination = new PullCursorGuard();
+      let cursor = "";
+      while (true) {
+        if (!isActive()) return { settings, recovered: false };
+        const page = await api.pull(secrets.deviceToken, cursor);
+        if (!isActive()) return { settings, recovered: false };
+        pagination.accept(cursor, page.nextCursor, page.hasMore);
+        for (const change of page.changes) {
+          if (
+            change.entityId === settings.deviceId &&
+            (!ownSnapshot || revision(change.revision) > revision(ownSnapshot.revision))
+          ) {
+            ownSnapshot = change;
+          }
+        }
+        cursor = page.nextCursor;
+        if (!page.hasMore) break;
+      }
+    } else {
+      return { settings, recovered: false };
+    }
+  }
+  if (!ownSnapshot || revision(ownSnapshot.revision) <= revision(settings.v2TabRevision ?? "0")) {
+    return { settings, recovered: false };
+  }
+  const plaintext = parseDeviceTabSnapshot(await decryptTabSnapshot(workspaceKey, ownSnapshot));
+  if (!isActive()) return { settings, recovered: false };
+  const snapshotCandyIds = plaintext.tabs.map((tab) => tab.candyId).slice(0, MAX_SYNCED_TAB_IDS);
+  await saveSyncedTabCandyIds(snapshotCandyIds);
+  const reconcileOwnSnapshot =
+    options.applyRemoteTabs === true &&
+    !settings.v2ReconciliationPending &&
+    ownSnapshot.deviceId === settings.deviceId;
+  if (
+    options.applyRemoteTabs === true &&
+    !settings.v2ReconciliationPending &&
+    ownSnapshot.deviceId !== settings.deviceId &&
+    typeof extensionApi().tabs?.query === "function"
+  ) {
+    applyingRemoteChange = true;
+    try {
+      await applyTabSnapshot(plaintext);
+    } finally {
+      applyingRemoteChange = false;
+    }
+  }
+  if (!isActive()) return { settings, recovered: false };
+  const needsReconciliation = Boolean(settings.v2ReconciliationPending || reconcileOwnSnapshot);
+  const next: StoredSettings = {
+    ...settings,
+    tabRevision: ownSnapshot.revision,
+    v2TabRevision: ownSnapshot.revision,
+    v2Initialized: true,
+    ...(needsReconciliation ? { v2ReconciliationPending: true, v2DisabledTabIds: snapshotCandyIds } : {}),
+  };
+  await saveSettings(next);
+  return { settings: next, recovered: true };
+}
+
 async function hydrateCheckpointIfNeeded(
   api: CandySyncApiClient,
   settings: StoredSettings,
@@ -211,14 +291,19 @@ async function hydrateCheckpointIfNeeded(
     return settings;
   }
   const checkpoint = await api.getCheckpoint(secrets.deviceToken, settings.deviceId);
-  if (!checkpoint || !isActive()) return settings;
+  if (!isActive()) return settings;
+  if (!checkpoint) {
+    if (!supportsSnapshot(discovery)) return settings;
+    const v1 = await hydrateV1SnapshotRevision(api, settings, secrets, workspaceKey, isActive, { applyRemoteTabs: true });
+    return v1.settings;
+  }
   if (checkpoint.workspaceId !== settings.workspaceId || checkpoint.targetDeviceId !== settings.deviceId) {
     throw new Error("Server returned a checkpoint for another workspace or device.");
   }
   if (revision(checkpoint.revision) <= revision(settings.v2TabRevision ?? "0")) return settings;
   const payload = await decryptTabCheckpoint(workspaceKey, checkpoint);
   if (!isActive()) return settings;
-  const checkpointCandyIds = payload.tabs.map((tab) => tab.candyId);
+  const checkpointCandyIds = payload.tabs.map((tab) => tab.candyId).slice(0, MAX_SYNCED_TAB_IDS);
   await saveSyncedTabCandyIds(checkpointCandyIds);
   if (!settings.v2ReconciliationPending && typeof extensionApi().tabs.query === "function") {
     if (!isActive()) return settings;
@@ -243,6 +328,65 @@ async function hydrateCheckpointIfNeeded(
   };
   await saveSettings(next);
   return next;
+}
+
+async function recoverFromV2RevisionConflict(
+  api: CandySyncApiClient,
+  settings: StoredSettings,
+  secrets: VaultSecrets,
+  workspaceKey: Uint8Array,
+  discovery: DiscoveryResponse,
+  isActive: () => boolean,
+): Promise<boolean> {
+  const initialRevision = revision(settings.v2TabRevision ?? "0");
+  let current = settings;
+
+  // Step 1: pull any newly committed v2 deltas for this device.
+  const pulled = await pullV2(api, current, secrets, workspaceKey, isActive);
+  if (!isActive()) return false;
+  current = { ...pulled.settings, protocolVersion: 2 };
+
+  // Step 2: if no v2 deltas advanced own revision, check server checkpoint.
+  if (revision(current.v2TabRevision ?? "0") <= initialRevision && supportsCheckpoints(discovery)) {
+    const checkpoint = await api.getCheckpoint(secrets.deviceToken, current.deviceId);
+    if (!isActive()) return false;
+    if (checkpoint) {
+      if (checkpoint.workspaceId !== current.workspaceId || checkpoint.targetDeviceId !== current.deviceId) {
+        throw new Error("Server returned a checkpoint for another workspace or device.");
+      }
+      if (revision(checkpoint.revision) > revision(current.v2TabRevision ?? "0")) {
+        const payload = await decryptTabCheckpoint(workspaceKey, checkpoint);
+        if (!isActive()) return false;
+        const checkpointCandyIds = payload.tabs.map((tab) => tab.candyId).slice(0, MAX_SYNCED_TAB_IDS);
+        await saveSyncedTabCandyIds(checkpointCandyIds);
+        current = {
+          ...current,
+          v2TabRevision: checkpoint.revision,
+          v2Initialized: true,
+          lastCheckpointRevision: checkpoint.revision,
+          ...(current.v2ReconciliationPending ? { v2DisabledTabIds: checkpointCandyIds } : {}),
+        };
+      }
+    }
+  }
+
+  // Step 3: if still not advanced (e.g. v1->v2 migrated v2_tab_heads without v2_checkpoints),
+  // recover own server tab revision from /v1/sync/snapshot.
+  if (revision(current.v2TabRevision ?? "0") <= initialRevision && supportsSnapshot(discovery)) {
+    const v1 = await hydrateV1SnapshotRevision(api, current, secrets, workspaceKey, isActive, { applyRemoteTabs: false });
+    if (!isActive()) return false;
+    current = v1.settings;
+  }
+
+  if (revision(current.v2TabRevision ?? "0") <= initialRevision) {
+    return false;
+  }
+  const latestOutbox = await loadTabDeltaOutbox();
+  const rebased = latestOutbox.items.length > 0
+    ? await rebaseOutbox(current, workspaceKey, latestOutbox)
+    : latestOutbox;
+  await saveSettingsAndTabDeltaOutbox(current, rebased);
+  return true;
 }
 
 interface RemoteAppliedSummary {
@@ -314,10 +458,17 @@ async function reconcileV2AfterOptIn(
     else if (item.mutationType === "navigate") queuedNavigates.add(item.candyId);
     else if (item.mutationType === "set-pinned") queuedPins.add(item.candyId);
   }
+  const progressedIds = new Set(previousIds.slice(0, MAX_SYNCED_TAB_IDS));
   let overflowed = false;
-  for (const draft of reconciliationDrafts(previousIds, snapshot.tabs)) {
-    if (draft.type === "open" && queuedOpens.has(draft.tab.candyId)) continue;
-    if (draft.type === "close" && queuedCloses.has(draft.candyId)) continue;
+  for (const draft of reconciliationDrafts(previousIds.slice(0, MAX_SYNCED_TAB_IDS), snapshot.tabs)) {
+    if (draft.type === "open" && queuedOpens.has(draft.tab.candyId)) {
+      progressedIds.add(draft.tab.candyId);
+      continue;
+    }
+    if (draft.type === "close" && queuedCloses.has(draft.candyId)) {
+      progressedIds.delete(draft.candyId);
+      continue;
+    }
     if (
       draft.type === "navigate" &&
       (queuedNavigates.has(draft.candyId) || queuedOpens.has(draft.candyId) || queuedCloses.has(draft.candyId) ||
@@ -332,12 +483,20 @@ async function reconcileV2AfterOptIn(
       overflowed = true;
       break;
     }
+    if (draft.type === "open") progressedIds.add(draft.tab.candyId);
+    else if (draft.type === "close") progressedIds.delete(draft.candyId);
   }
   const latest = await loadSettings();
   if (!latest || latest.deviceId !== settings.deviceId) throw new Error("Sync configuration changed during tab reconciliation.");
   if (overflowed) {
+    const nextLatest: StoredSettings = {
+      ...latest,
+      v2DisabledTabIds: [...progressedIds].slice(0, MAX_SYNCED_TAB_IDS),
+      v2ReconciliationPending: true,
+    };
+    await saveSettings(nextLatest);
     syncRequested = true;
-    return latest;
+    return nextLatest;
   }
   await saveSyncedTabCandyIds(snapshot.tabs.map((tab) => tab.candyId));
   const { v2DisabledTabIds: _baseline, v2ReconciliationPending: _pending, ...reconciled } = latest;
@@ -420,7 +579,23 @@ async function synchronizeV2(
     if (verifiedMutation.type !== item.mutationType || mutationCandyId(verifiedMutation) !== item.candyId) {
       throw new Error("Stored tab delta metadata does not match its ciphertext.");
     }
-    const response = await api.pushDelta(secrets.deviceToken, item.envelope);
+    let response;
+    try {
+      response = await api.pushDelta(secrets.deviceToken, item.envelope);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        const recovered = await recoverFromV2RevisionConflict(
+          api, settings, secrets, workspaceKey, discovery, isActive,
+        );
+        if (recovered) {
+          await applyMutationsToSyncedTabIds(pushedMutations);
+          syncRequested = true;
+          return;
+        }
+        throw new Error(error.message || "Server rejected tab delta due to revision conflict.");
+      }
+      throw error;
+    }
     const confirmedRevision = response.results.find((result) => result.changeId === item.envelope.changeId)?.revision;
     if (!confirmedRevision) throw new Error("Server response contains no confirmed delta revision.");
     settings = { ...settings, v2Cursor: monotonicCursor(settings.v2Cursor ?? "", response.cursor), v2TabRevision: confirmedRevision };

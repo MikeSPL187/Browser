@@ -226,7 +226,11 @@ func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Chang
 			Revision: change.Revision,
 		})
 	}
-	head, err := headFrom(tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM changes`))
+	head, err := headFrom(tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(c.sequence), 0)
+		FROM changes c
+		JOIN devices d ON d.id = c.device_id
+		WHERE d.workspace_id = ?`, writerWorkspaceID))
 	if err != nil {
 		return nil, "", err
 	}
@@ -241,16 +245,22 @@ func (s *Store) Pull(ctx context.Context, epoch string, after int64, limit int) 
 }
 
 func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string, after int64, limit int) (store.PullResult, error) {
-	currentEpoch, head, err := s.epochAndHead(ctx)
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return store.PullResult{}, err
 	}
-	if epoch != "" && epoch != currentEpoch || after < 0 || after > head {
+	defer tx.Rollback()
+
+	currentEpoch, head, err := epochAndHeadTx(ctx, tx, workspaceID)
+	if err != nil {
+		return store.PullResult{}, err
+	}
+	if (epoch != "" && epoch != currentEpoch) || after < 0 || after > head {
 		return store.PullResult{}, store.ErrCursorReset
 	}
 	var rows *sql.Rows
 	if workspaceID == "" {
-		rows, err = s.reader.QueryContext(ctx, `
+		rows, err = tx.QueryContext(ctx, `
 			SELECT sequence, change_id, device_id, entity, entity_id, operation,
 			       base_revision, revision, schema_version, crypto_version,
 			       key_version, nonce, ciphertext
@@ -259,7 +269,7 @@ func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string,
 			ORDER BY sequence
 			LIMIT ?`, after, limit+1)
 	} else {
-		rows, err = s.reader.QueryContext(ctx, `
+		rows, err = tx.QueryContext(ctx, `
 			SELECT c.sequence, c.change_id, c.device_id, c.entity, c.entity_id, c.operation,
 			       c.base_revision, c.revision, c.schema_version, c.crypto_version,
 			       c.key_version, c.nonce, c.ciphertext
@@ -302,23 +312,39 @@ func (s *Store) PullForWorkspace(ctx context.Context, workspaceID, epoch string,
 	return store.PullResult{Epoch: currentEpoch, Changes: changes, Head: head, HasMore: hasMore}, nil
 }
 
-func (s *Store) Ack(ctx context.Context, deviceID, epoch string, sequence int64) error {
-	currentEpoch, head, err := s.epochAndHead(ctx)
+func (s *Store) Ack(ctx context.Context, auth store.AuthContext, epoch string, sequence int64) error {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if err := requireActiveDevice(ctx, tx, auth.WorkspaceID, auth.AccountID, auth.DeviceID); err != nil {
+		return err
+	}
+	currentEpoch, head, err := epochAndHeadTx(ctx, tx, auth.WorkspaceID)
 	if err != nil {
 		return err
 	}
 	if epoch != currentEpoch || sequence < 0 || sequence > head {
 		return store.ErrCursorReset
 	}
-	_, err = s.writer.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO device_cursors(device_id, server_epoch, sequence, acknowledged_at)
 		VALUES(?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
 			server_epoch = excluded.server_epoch,
-			sequence = MAX(device_cursors.sequence, excluded.sequence),
+			sequence = CASE
+				WHEN device_cursors.server_epoch = excluded.server_epoch
+				THEN MAX(device_cursors.sequence, excluded.sequence)
+				ELSE excluded.sequence
+			END,
 			acknowledged_at = excluded.acknowledged_at`,
-		deviceID, epoch, sequence, time.Now().UnixMilli())
-	return err
+		auth.DeviceID, epoch, sequence, time.Now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Snapshot(ctx context.Context) (store.Snapshot, error) {
@@ -331,12 +357,7 @@ func (s *Store) SnapshotForWorkspace(ctx context.Context, workspaceID string) (s
 		return store.Snapshot{}, err
 	}
 	defer tx.Rollback()
-	var epoch string
-	var head int64
-	err = tx.QueryRowContext(ctx, `
-		SELECT ss.server_epoch, COALESCE(MAX(c.sequence), 0)
-		FROM server_state ss LEFT JOIN changes c
-		WHERE ss.singleton = 1`).Scan(&epoch, &head)
+	epoch, head, err := epochAndHeadTx(ctx, tx, workspaceID)
 	if err != nil {
 		return store.Snapshot{}, err
 	}
@@ -470,13 +491,25 @@ func (s *Store) PutTabSnapshot(ctx context.Context, writerDeviceID, targetDevice
 	return tab, cursor, nil
 }
 
-func (s *Store) epochAndHead(ctx context.Context) (string, int64, error) {
+func epochAndHeadTx(ctx context.Context, tx *sql.Tx, workspaceID string) (string, int64, error) {
 	var epoch string
 	var head int64
-	err := s.reader.QueryRowContext(ctx, `
-		SELECT ss.server_epoch, COALESCE(MAX(c.sequence), 0)
-		FROM server_state ss LEFT JOIN changes c
-		WHERE ss.singleton = 1`).Scan(&epoch, &head)
+	if workspaceID == "" {
+		err := tx.QueryRowContext(ctx, `
+			SELECT ss.server_epoch, COALESCE((SELECT MAX(sequence) FROM changes), 0)
+			FROM server_state ss
+			WHERE ss.singleton = 1`).Scan(&epoch, &head)
+		return epoch, head, err
+	}
+	err := tx.QueryRowContext(ctx, `
+		SELECT ss.server_epoch, COALESCE((
+			SELECT MAX(c.sequence)
+			FROM changes c
+			JOIN devices d ON d.id = c.device_id
+			WHERE d.workspace_id = ?
+		), 0)
+		FROM server_state ss
+		WHERE ss.singleton = 1`, workspaceID).Scan(&epoch, &head)
 	return epoch, head, err
 }
 

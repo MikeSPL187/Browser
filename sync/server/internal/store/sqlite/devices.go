@@ -57,27 +57,30 @@ func (s *Store) DefaultAuthContext(ctx context.Context) (store.AuthContext, erro
 	return result, err
 }
 
-func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParams) (store.Device, error) {
+func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParams) (store.EnrollResult, error) {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return store.Device{}, err
+		return store.EnrollResult{}, err
 	}
 	defer tx.Rollback()
 
 	var workspaceID string
 	var accountID string
+	var serverEpoch string
 	var recoveryNonce sql.NullString
 	if err := tx.QueryRowContext(ctx, `
-		SELECT w.id, wm.account_id, w.recovery_nonce
+		SELECT w.id, wm.account_id, ss.server_epoch, w.recovery_nonce
 		FROM workspaces w
 		JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.role = 'owner'
+		CROSS JOIN server_state ss
+		WHERE ss.singleton = 1
 		ORDER BY w.created_at, w.id
-		LIMIT 1`).Scan(&workspaceID, &accountID, &recoveryNonce); err != nil {
-		return store.Device{}, err
+		LIMIT 1`).Scan(&workspaceID, &accountID, &serverEpoch, &recoveryNonce); err != nil {
+		return store.EnrollResult{}, err
 	}
 	if !recoveryNonce.Valid {
 		if params.Recovery == nil {
-			return store.Device{}, fmt.Errorf("%w: first device must initialize immutable recovery envelope", store.ErrConflict)
+			return store.EnrollResult{}, fmt.Errorf("%w: first device must initialize immutable recovery envelope", store.ErrConflict)
 		}
 		if params.Recovery != nil {
 			result, err := tx.ExecContext(ctx, `
@@ -90,23 +93,23 @@ func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParam
 				workspaceID,
 			)
 			if err != nil {
-				return store.Device{}, err
+				return store.EnrollResult{}, err
 			}
 			updated, err := result.RowsAffected()
 			if err != nil || updated != 1 {
-				return store.Device{}, fmt.Errorf("%w: workspace was initialized concurrently", store.ErrConflict)
+				return store.EnrollResult{}, fmt.Errorf("%w: workspace was initialized concurrently", store.ErrConflict)
 			}
 		}
 	} else if params.Recovery != nil {
-		return store.Device{}, fmt.Errorf("%w: recovery envelope is immutable", store.ErrConflict)
+		return store.EnrollResult{}, fmt.Errorf("%w: recovery envelope is immutable", store.ErrConflict)
 	}
 
 	var deviceCount int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM devices WHERE workspace_id = ?`, workspaceID).Scan(&deviceCount); err != nil {
-		return store.Device{}, err
+		return store.EnrollResult{}, err
 	}
 	if deviceCount >= 1000 {
-		return store.Device{}, store.ErrDeviceLimitReached
+		return store.EnrollResult{}, store.ErrDeviceLimitReached
 	}
 
 	now := time.Now().UTC()
@@ -132,9 +135,9 @@ func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParam
 	)
 	if err != nil {
 		if isConstraintError(err) {
-			return store.Device{}, fmt.Errorf("%w: device or token already exists", store.ErrConflict)
+			return store.EnrollResult{}, fmt.Errorf("%w: device or token already exists", store.ErrConflict)
 		}
-		return store.Device{}, err
+		return store.EnrollResult{}, err
 	}
 	var expiresAt any
 	if params.TokenExpiresAt != nil {
@@ -151,24 +154,28 @@ func (s *Store) EnrollDevice(ctx context.Context, params store.EnrollDeviceParam
 	)
 	if err != nil {
 		if isConstraintError(err) {
-			return store.Device{}, fmt.Errorf("%w: device or token already exists", store.ErrConflict)
+			return store.EnrollResult{}, fmt.Errorf("%w: device or token already exists", store.ErrConflict)
 		}
-		return store.Device{}, err
+		return store.EnrollResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return store.Device{}, err
+		return store.EnrollResult{}, err
 	}
-	return store.Device{
-		ID:                      params.DeviceID,
-		PublicKeyAlgorithm:      params.PublicKeyAlgorithm,
-		PublicKey:               params.PublicKey,
-		EncryptedNameNonce:      params.EncryptedNameNonce,
-		EncryptedNameCiphertext: params.EncryptedNameCiphertext,
-		EncryptedIconNonce:      params.EncryptedIconNonce,
-		EncryptedIconCiphertext: params.EncryptedIconCiphertext,
-		CapabilitiesJSON:        params.CapabilitiesJSON,
-		CreatedAt:               now,
-		LastSeenAt:              now,
+	return store.EnrollResult{
+		Device: store.Device{
+			ID:                      params.DeviceID,
+			PublicKeyAlgorithm:      params.PublicKeyAlgorithm,
+			PublicKey:               params.PublicKey,
+			EncryptedNameNonce:      params.EncryptedNameNonce,
+			EncryptedNameCiphertext: params.EncryptedNameCiphertext,
+			EncryptedIconNonce:      params.EncryptedIconNonce,
+			EncryptedIconCiphertext: params.EncryptedIconCiphertext,
+			CapabilitiesJSON:        params.CapabilitiesJSON,
+			CreatedAt:               now,
+			LastSeenAt:              now,
+		},
+		WorkspaceID: workspaceID,
+		ServerEpoch: serverEpoch,
 	}, nil
 }
 

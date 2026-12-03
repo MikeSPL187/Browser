@@ -54,6 +54,12 @@ interface SyncCryptoProvider {
     fun encryptTabMutation(workspaceKey: ByteArray, metadata: SyncEncryptedDelta, mutation: SyncPendingMutation): SyncEncryptedDelta
     @Throws(Exception::class)
     fun decryptTabMutation(workspaceKey: ByteArray, change: SyncEncryptedDelta): SyncPendingMutation
+    @Throws(Exception::class)
+    fun encryptTabCheckpoint(workspaceKey: ByteArray, metadata: SyncEncryptedCheckpoint, checkpoint: SyncTabCheckpoint): SyncEncryptedCheckpoint =
+        throw UnsupportedOperationException("Tab checkpoints are unavailable")
+    @Throws(Exception::class)
+    fun decryptTabCheckpoint(workspaceKey: ByteArray, checkpoint: SyncEncryptedCheckpoint): SyncTabCheckpoint =
+        throw UnsupportedOperationException("Tab checkpoints are unavailable")
 }
 
 data class SyncEnrollmentResponse(
@@ -89,11 +95,16 @@ interface SyncTransport {
     @Throws(Exception::class)
     fun acknowledge(token: String, cursor: String)
     fun supportsTabMutationsV2(): Boolean = false
+    fun supportsCheckpointsV2(): Boolean = false
     fun supportsRealtime(): Boolean = false
     @Throws(Exception::class)
     fun pullDeltas(token: String, cursor: String): SyncDeltaPullPage = throw UnsupportedOperationException("Protocol v2 is unavailable")
     @Throws(Exception::class)
     fun pushDelta(token: String, change: SyncEncryptedDelta): SyncPutResponse = throw UnsupportedOperationException("Protocol v2 is unavailable")
+    @Throws(Exception::class)
+    fun getCheckpoint(token: String, targetDeviceId: String): SyncEncryptedCheckpoint? = null
+    @Throws(Exception::class)
+    fun putCheckpoint(token: String, checkpoint: SyncEncryptedCheckpoint): SyncPutResponse = throw UnsupportedOperationException("Protocol v2 checkpoints are unavailable")
     @Throws(Exception::class)
     fun requestRealtimeTicket(token: String): SyncRealtimeTicket = throw UnsupportedOperationException("Realtime is unavailable")
     @Throws(Exception::class)

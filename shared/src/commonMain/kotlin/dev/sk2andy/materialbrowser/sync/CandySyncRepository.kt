@@ -244,6 +244,18 @@ class CandySyncRepository(
                     }
                 }
             }
+            if (transport.supportsCheckpointsV2()) {
+                val checkpointTargets = if (working.deltaCursor.isEmpty()) {
+                    metadata.keys
+                } else {
+                    working.profiles.values
+                        .filter { it.revision == 0L }
+                        .mapTo(linkedSetOf()) { it.deviceId }
+                }
+                if (checkpointTargets.isNotEmpty()) {
+                    working = hydrateCheckpoints(transport, secrets, working, checkpointTargets)
+                }
+            }
             working = try {
                 pullDeltas(transport, secrets, working, metadata.keys)
             } catch (error: SyncTransportException) {
@@ -253,7 +265,7 @@ class CandySyncRepository(
                     deltaCursor = "",
                     profiles = working.profiles.mapValues { (_, profile) -> profile.copy(revision = 0, tabs = emptyList()) },
                 )
-                val hydrated = try {
+                val hydratedV1 = try {
                     val snapshot = transport.snapshot(secrets.deviceToken)
                     applyChanges(reset, snapshot.changes, metadata.keys, secrets.workspaceKey)
                         .copy(cursor = snapshot.cursor)
@@ -262,6 +274,11 @@ class CandySyncRepository(
                         throw snapshotError
                     }
                     pullSnapshots(transport, secrets, reset, metadata.keys)
+                }
+                val hydrated = if (transport.supportsCheckpointsV2()) {
+                    hydrateCheckpoints(transport, secrets, hydratedV1, metadata.keys)
+                } else {
+                    hydratedV1
                 }
                 pullDeltas(transport, secrets, hydrated, metadata.keys)
             }
@@ -301,10 +318,45 @@ class CandySyncRepository(
         repeat(MAX_PULL_PAGES) {
             val page = transport.pullDeltas(secrets.deviceToken, working.deltaCursor)
             require(page.nextCursor != working.deltaCursor || !page.hasMore); require(cursors.add(page.nextCursor) || !page.hasMore)
-            working = applyDeltas(working, page.changes, ids, secrets).copy(deltaCursor = page.nextCursor)
+            working = applyDeltas(working, page.changes, ids, secrets, transport).copy(deltaCursor = page.nextCursor)
             if (!page.hasMore) return working
         }
         throw IllegalArgumentException("Too many delta pages")
+    }
+
+    private fun hydrateCheckpoints(
+        transport: SyncTransport,
+        secrets: SyncVaultSecrets,
+        initial: SyncCache,
+        targetDeviceIds: Set<String>,
+    ): SyncCache {
+        var profiles = initial.profiles
+        targetDeviceIds.forEach { deviceId ->
+            val current = profiles[deviceId] ?: return@forEach
+            val hydrated = hydrateProfileCheckpoint(transport, secrets, current)
+            if (hydrated !== current) {
+                profiles += deviceId to hydrated
+            }
+        }
+        return initial.copy(profiles = profiles)
+    }
+
+    private fun hydrateProfileCheckpoint(
+        transport: SyncTransport,
+        secrets: SyncVaultSecrets,
+        current: SyncProfile,
+    ): SyncProfile {
+        val encrypted = try {
+            transport.getCheckpoint(secrets.deviceToken, current.deviceId)
+        } catch (error: SyncTransportException) {
+            if (error.statusCode == 404) null else throw error
+        } ?: return current
+        require(encrypted.workspaceId == secrets.workspaceId)
+        require(encrypted.targetDeviceId == current.deviceId)
+        if (encrypted.revision <= current.revision) return current
+        val checkpoint = crypto.decryptTabCheckpoint(secrets.workspaceKey, encrypted)
+        require(checkpoint.targetDeviceId == current.deviceId && checkpoint.revision == encrypted.revision)
+        return current.copy(revision = checkpoint.revision, tabs = checkpoint.tabs)
     }
 
     private fun applyChanges(initial: SyncCache, changes: List<SyncEncryptedChange>, ids: Set<String>, key: ByteArray): SyncCache {
@@ -317,13 +369,27 @@ class CandySyncRepository(
         return initial.copy(profiles = profiles)
     }
 
-    private fun applyDeltas(initial: SyncCache, changes: List<SyncEncryptedDelta>, ids: Set<String>, secrets: SyncVaultSecrets): SyncCache {
+    private fun applyDeltas(
+        initial: SyncCache,
+        changes: List<SyncEncryptedDelta>,
+        ids: Set<String>,
+        secrets: SyncVaultSecrets,
+        transport: SyncTransport? = null,
+    ): SyncCache {
         var profiles = initial.profiles
         changes.forEach { change ->
             require(change.workspaceId == secrets.workspaceId)
-            val current = profiles[change.targetDeviceId] ?: return@forEach
+            var current = profiles[change.targetDeviceId] ?: return@forEach
             val revision = requireNotNull(change.revision)
             if (change.targetDeviceId !in ids || revision <= current.revision) return@forEach
+            if (revision > current.revision + 1 && transport != null && transport.supportsCheckpointsV2()) {
+                val hydrated = hydrateProfileCheckpoint(transport, secrets, current)
+                if (hydrated !== current) {
+                    current = hydrated
+                    profiles += current.deviceId to current
+                    if (revision <= current.revision) return@forEach
+                }
+            }
             require(revision == current.revision + 1)
             val next = when (val result = SyncTabRules.apply(current, crypto.decryptTabMutation(secrets.workspaceKey, change))) {
                 is SyncMutationResult.Applied -> result.profile

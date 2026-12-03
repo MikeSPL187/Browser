@@ -300,6 +300,60 @@ class SyncCrypto(
         }
     }
 
+    override fun encryptTabCheckpoint(
+        workspaceKey: ByteArray,
+        metadata: SyncEncryptedCheckpoint,
+        checkpoint: SyncTabCheckpoint,
+    ): SyncEncryptedCheckpoint {
+        require(metadata.targetDeviceId == checkpoint.targetDeviceId)
+        require(metadata.revision == checkpoint.revision)
+        val plaintext = SyncProtocolCodec.encodeTabCheckpoint(checkpoint).utf8()
+        val key = deriveCheckpointPayloadKey(
+            workspaceKey = workspaceKey,
+            workspaceId = metadata.workspaceId,
+            targetDeviceId = metadata.targetDeviceId,
+        )
+        return try {
+            val encrypted = try {
+                encryptAes(key = key, plaintext = plaintext, aad = checkpointAad(metadata))
+            } finally {
+                key.fill(0)
+            }
+            metadata.copy(nonce = encrypted.nonce, ciphertext = encrypted.ciphertext)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    override fun decryptTabCheckpoint(
+        workspaceKey: ByteArray,
+        checkpoint: SyncEncryptedCheckpoint,
+    ): SyncTabCheckpoint {
+        val key = deriveCheckpointPayloadKey(
+            workspaceKey = workspaceKey,
+            workspaceId = checkpoint.workspaceId,
+            targetDeviceId = checkpoint.targetDeviceId,
+        )
+        val plaintext = try {
+            decryptAes(
+                key = key,
+                encrypted = SyncEncryptedValue(checkpoint.nonce, checkpoint.ciphertext),
+                aad = checkpointAad(checkpoint),
+                maxCiphertextBytes = 393_216,
+            )
+        } finally {
+            key.fill(0)
+        }
+        return try {
+            SyncProtocolCodec.decodeTabCheckpoint(plaintext.decodeUtf8()).also { decoded ->
+                require(decoded.targetDeviceId == checkpoint.targetDeviceId)
+                require(decoded.revision == checkpoint.revision)
+            }
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
     private fun deriveDeviceKey(
         workspaceKey: ByteArray,
         workspaceId: String,
@@ -330,6 +384,16 @@ class SyncCrypto(
         info = "candy-sync/v2/payload/tab-delta".utf8(),
     )
 
+    private fun deriveCheckpointPayloadKey(
+        workspaceKey: ByteArray,
+        workspaceId: String,
+        targetDeviceId: String,
+    ): ByteArray = hkdf(
+        inputKey = workspaceKey,
+        salt = jsonArray(workspaceId, targetDeviceId).utf8(),
+        info = "candy-sync/v2/payload/tab-checkpoint".utf8(),
+    )
+
     private fun changeAad(change: SyncEncryptedChange): ByteArray = jsonArray(
         "candy-sync-change",
         1,
@@ -356,6 +420,16 @@ class SyncCrypto(
         change.targetDeviceId,
         "delta",
         change.baseRevision.toString(),
+    ).utf8()
+
+    private fun checkpointAad(checkpoint: SyncEncryptedCheckpoint): ByteArray = jsonArray(
+        "candy-sync-checkpoint",
+        1,
+        1,
+        2,
+        checkpoint.workspaceId,
+        checkpoint.targetDeviceId,
+        checkpoint.revision.toString(),
     ).utf8()
 
     private fun encryptAes(key: ByteArray, plaintext: ByteArray, aad: ByteArray): SyncEncryptedValue {

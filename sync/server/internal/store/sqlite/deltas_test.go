@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -287,6 +288,162 @@ func TestV2OutOfOrderCheckpointDoesNotDeleteChangesAheadOfCompactedPrefix(t *tes
 	}
 	if len(pulledAfterAll.Changes) != 0 || pulledAfterAll.CompactedBeforeSequence != 2 {
 		t.Fatalf("expected all covered rows compacted: %+v", pulledAfterAll)
+	}
+}
+
+func TestV2PullExplicitEpochZeroReturnsCursorResetAfterCompaction(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	bootstrap, err := repository.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("c_ez_1", "m_ez_1", "device_a", 0, "ct_ez_1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("c_ez_2", "m_ez_2", "device_a", 1, "ct_ez_2")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before compaction, explicit epoch.0 cursor succeeds.
+	beforeCompaction, err := repository.PullDeltas(ctx, authA, bootstrap.ServerEpoch, 0, 10)
+	if err != nil {
+		t.Fatalf("pull epoch.0 before compaction: %v", err)
+	}
+	if len(beforeCompaction.Changes) != 2 {
+		t.Fatalf("changes before compaction = %d, want 2", len(beforeCompaction.Changes))
+	}
+
+	// Compact sequence 1 via checkpoint at rev 1.
+	if _, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+		WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: 1,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_ez", Ciphertext: "cp_ez_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit epoch.0 cursor MUST trigger ErrCursorReset once compactedBefore > 0.
+	if _, err := repository.PullDeltas(ctx, authA, bootstrap.ServerEpoch, 0, 10); !errors.Is(err, store.ErrCursorReset) {
+		t.Fatalf("explicit epoch.0 after compaction error = %v, want ErrCursorReset", err)
+	}
+
+	// Empty recovery cursor ("", 0) still succeeds and returns remaining delta rev 2.
+	recovery, err := repository.PullDeltas(ctx, authA, "", 0, 10)
+	if err != nil {
+		t.Fatalf("recovery pull after compaction: %v", err)
+	}
+	if recovery.CompactedBeforeSequence != 1 || len(recovery.Changes) != 1 || recovery.Changes[0].Revision != 2 {
+		t.Fatalf("unexpected recovery pull: %+v", recovery)
+	}
+}
+
+func TestV2ConcurrentPullDeltasAndPutCheckpointNeverDropsChanges(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	bootstrap, err := repository.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+
+	const totalDeltas = 60
+	// Seed initial delta so seq 1 exists before concurrent pullers start.
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("c_conc_0", "m_conc_0", "device_a", 0, "ct_conc_0")); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	errCh := make(chan error, 8)
+	var wg sync.WaitGroup
+
+	// Concurrent readers pulling from varying sequences across the compaction boundary.
+	for readerIdx := range 4 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			after := int64(0)
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				res, err := repository.PullDeltas(ctx, authA, bootstrap.ServerEpoch, after, 10)
+				if errors.Is(err, store.ErrCursorReset) {
+					// Reset and catch up via checkpoint + empty cursor.
+					cp, cpErr := repository.GetCheckpoint(ctx, authA, "device_a")
+					if cpErr != nil && !errors.Is(cpErr, store.ErrCheckpointNotFound) {
+						errCh <- fmt.Errorf("reader %d GetCheckpoint: %w", idx, cpErr)
+						return
+					}
+					_ = cp
+					rec, recErr := repository.PullDeltas(ctx, authA, "", 0, 10)
+					if recErr != nil {
+						errCh <- fmt.Errorf("reader %d recovery PullDeltas: %w", idx, recErr)
+						return
+					}
+					if len(rec.Changes) > 0 {
+						after = rec.Changes[len(rec.Changes)-1].Sequence
+					} else {
+						after = rec.Head
+					}
+					continue
+				}
+				if err != nil {
+					errCh <- fmt.Errorf("reader %d PullDeltas(after=%d): %w", idx, after, err)
+					return
+				}
+				// Invariant: if PullDeltas succeeded with after < res.Head, the snapshot
+				// guaranteed after >= res.CompactedBeforeSequence, so all changes in
+				// (after, res.Head] must still exist and res.Changes cannot be empty!
+				if after < res.Head && len(res.Changes) == 0 {
+					errCh <- fmt.Errorf("reader %d TOCTOU drop: after=%d head=%d compacted=%d returned 0 changes", idx, after, res.Head, res.CompactedBeforeSequence)
+					return
+				}
+				if len(res.Changes) > 0 && res.Changes[0].Sequence != after+1 {
+					errCh <- fmt.Errorf("reader %d sequence gap: after=%d first=%d head=%d compacted=%d", idx, after, res.Changes[0].Sequence, res.Head, res.CompactedBeforeSequence)
+					return
+				}
+				if len(res.Changes) > 0 {
+					after = res.Changes[len(res.Changes)-1].Sequence
+				}
+			}
+		}(readerIdx)
+	}
+
+	// Writer continuously pushes deltas and immediately checkpoints/compacts them.
+	for i := int64(1); i < totalDeltas; i++ {
+		if _, _, err := repository.PushDelta(ctx, authA, testDelta(
+			fmt.Sprintf("c_conc_%d", i), fmt.Sprintf("m_conc_%d", i), "device_a", i, fmt.Sprintf("ct_conc_%d", i),
+		)); err != nil {
+			close(done)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		if _, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+			WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: i + 1,
+			SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_conc", Ciphertext: fmt.Sprintf("cp_conc_%d", i+1),
+		}); err != nil {
+			close(done)
+			wg.Wait()
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }
 

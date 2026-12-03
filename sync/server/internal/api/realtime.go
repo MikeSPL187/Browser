@@ -214,6 +214,11 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnauthorized, "invalid_realtime_ticket", "valid single-use realtime ticket required")
 		return
 	}
+	// Clear net/http server ReadTimeout/WriteTimeout deadlines before Hijack()
+	// so long-lived WebSocket connections are not killed by HTTP request timeouts.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// Authentication uses a one-time ticket, never ambient browser cookies.
 		// WebExtension origins therefore do not create a cross-site request risk.

@@ -227,10 +227,15 @@ func TestPushPullAckAndSnapshot(t *testing.T) {
 	if len(pulled.Changes) != 1 || pulled.Changes[0].Ciphertext != "ciphertext_a" || pulled.HasMore {
 		t.Fatalf("unexpected pull: %+v", pulled)
 	}
-	if err := repository.Ack(ctx, "device_a", bootstrap.ServerEpoch, pulled.Head); err != nil {
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.Ack(ctx, "device_a", "wrong_epoch", 0); !errors.Is(err, store.ErrCursorReset) {
+	authA.DeviceID = "device_a"
+	if err := repository.Ack(ctx, authA, bootstrap.ServerEpoch, pulled.Head); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Ack(ctx, authA, "wrong_epoch", 0); !errors.Is(err, store.ErrCursorReset) {
 		t.Fatalf("wrong epoch ack error = %v", err)
 	}
 	snapshot, err := repository.Snapshot(ctx)
@@ -797,6 +802,122 @@ func TestPushChecksWriterRevocationAndPutTabSnapshotRespectsProtocolFloorAndTena
 	// Push from a revoked writer device must fail inside transaction with ErrDeviceRevoked.
 	if _, _, err := repository.Push(ctx, "device_c", []store.Change{testChange("revoked_writer_push", "bookmark_1", 0, "ct")}); !errors.Is(err, store.ErrDeviceRevoked) {
 		t.Fatalf("revoked writer Push error = %v, want ErrDeviceRevoked", err)
+	}
+}
+
+func TestAckRejectsRevokedDeviceAndScopesHeadToWorkspace(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	bootstrap, err := repository.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+	authB := addSecondTenant(t, repository)
+
+	// Push 1 change in workspace A (seq 1) and 2 changes in workspace B (seq 2, 3).
+	if _, _, err := repository.Push(ctx, "device_a", []store.Change{testChange("ch_a_1", "bm_a_1", 0, "ct_a_1")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repository.Push(ctx, "device_b", []store.Change{testChange("ch_b_1", "bm_b_1", 0, "ct_b_1")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repository.Push(ctx, "device_b", []store.Change{testChange("ch_b_2", "bm_b_2", 0, "ct_b_2")}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Workspace A head must be 1, not workspace B's 3.
+	snapA, err := repository.SnapshotForWorkspace(ctx, authA.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapA.Head != 1 {
+		t.Fatalf("workspace A snapshot head = %d, want 1", snapA.Head)
+	}
+	if _, err := repository.PullForWorkspace(ctx, authA.WorkspaceID, bootstrap.ServerEpoch, 3, 10); !errors.Is(err, store.ErrCursorReset) {
+		t.Fatalf("workspace A pull at workspace B sequence error = %v, want ErrCursorReset", err)
+	}
+	if err := repository.Ack(ctx, authA, bootstrap.ServerEpoch, 3); !errors.Is(err, store.ErrCursorReset) {
+		t.Fatalf("workspace A ack at workspace B sequence error = %v, want ErrCursorReset", err)
+	}
+	if err := repository.Ack(ctx, authA, bootstrap.ServerEpoch, 1); err != nil {
+		t.Fatalf("workspace A valid ack error = %v", err)
+	}
+	if err := repository.Ack(ctx, authB, bootstrap.ServerEpoch, 3); err != nil {
+		t.Fatalf("workspace B valid ack error = %v", err)
+	}
+
+	// Revoked device must not be able to Ack.
+	if err := repository.RevokeDeviceForWorkspace(ctx, authA.WorkspaceID, authA.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Ack(ctx, authA, bootstrap.ServerEpoch, 1); !errors.Is(err, store.ErrWriterDeviceRevoked) {
+		t.Fatalf("revoked device ack error = %v, want ErrWriterDeviceRevoked", err)
+	}
+}
+
+func TestAckResetsSequenceOnServerEpochRotation(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	bootstrap, err := repository.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+
+	for i := range 3 {
+		if _, _, err := repository.Push(ctx, "device_a", []store.Change{
+			testChange(fmt.Sprintf("ch_rot_%d", i), fmt.Sprintf("bm_rot_%d", i), 0, "ct"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repository.Ack(ctx, authA, bootstrap.ServerEpoch, 3); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotate server_epoch and ack sequence 1 under the new epoch.
+	newEpoch := "epoch_rotated_2"
+	if _, err := repository.writer.ExecContext(ctx, `UPDATE server_state SET server_epoch = ? WHERE singleton = 1`, newEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.Ack(ctx, authA, newEpoch, 1); err != nil {
+		t.Fatalf("ack under rotated epoch error = %v", err)
+	}
+
+	var storedEpoch string
+	var storedSeq int64
+	if err := repository.reader.QueryRowContext(ctx, `SELECT server_epoch, sequence FROM device_cursors WHERE device_id = ?`, authA.DeviceID).Scan(&storedEpoch, &storedSeq); err != nil {
+		t.Fatal(err)
+	}
+	if storedEpoch != newEpoch || storedSeq != 1 {
+		t.Fatalf("device_cursors after epoch rotation = (%q, %d), want (%q, 1)", storedEpoch, storedSeq, newEpoch)
+	}
+}
+
+func TestEnrollDeviceReturnsWorkspaceIDAndServerEpoch(t *testing.T) {
+	repository := openTestStore(t)
+	ctx := context.Background()
+	bootstrap, err := repository.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := testEnrollment("device_enroll_meta", "selector_enroll_meta")
+	params.Recovery = &store.RecoveryEnvelope{CryptoVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext"}
+	enrolled, err := repository.EnrollDevice(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enrolled.WorkspaceID != bootstrap.WorkspaceID || enrolled.ServerEpoch != bootstrap.ServerEpoch || enrolled.Device.ID != "device_enroll_meta" {
+		t.Fatalf("unexpected EnrollResult: %+v vs bootstrap=%+v", enrolled, bootstrap)
 	}
 }
 

@@ -259,11 +259,28 @@ class WebDavRemoteSync(
                         return@background
                     }
                     val pushed = engine.push(account.account, pulled.plan, applied, nowMillis())
+                    val saved = if (stored === account) {
+                        store.saveMemory(pushed.memory)
+                    } else {
+                        false
+                    }
                     runner.main {
-                        if (stored !== account) return@main done()
+                        if (stored !== account) {
+                            if (!disconnectInFlight && stored == null) {
+                                runner.background { store.clear() }
+                            }
+                            return@main done()
+                        }
+                        if (!saved) {
+                            retries = 0
+                            finishSync(
+                                failure = RemoteSyncFailure.LocalStorageError,
+                                devices = state.devices,
+                                markSynced = false,
+                            )
+                            return@main
+                        }
                         memory = pushed.memory
-                        // Saved from the main thread's side, so a disconnect queued meanwhile clears it after.
-                        runner.background { store.saveMemory(pushed.memory) }
                         retries = if (pushed.again) retries + 1 else 0
                         val willRetry = pushed.again && retries <= MAX_RETRIES
                         if (willRetry) syncAgain = true
