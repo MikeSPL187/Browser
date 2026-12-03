@@ -853,6 +853,7 @@ private class FakeGeckoBrowserSession(
     private var contentTargetListener: BrowserContentTargetListener? = null
     private var navigationRequestListener: GeckoNavigationRequestListener? = null
     private var fullscreenStateListener: GeckoFullscreenStateListener? = null
+    @JvmField
     var notificationPermissionDecisionProvider: ((String) -> dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision)? = null
 
     override fun setNotificationPermissionDecisionProvider(
