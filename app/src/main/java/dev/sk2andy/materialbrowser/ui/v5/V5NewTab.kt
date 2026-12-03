@@ -535,7 +535,7 @@ private fun PinnedTile(
     site: V5PinnedSite,
     editing: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     modifier: Modifier,
 ) {
     val colors = V5Theme.colors
