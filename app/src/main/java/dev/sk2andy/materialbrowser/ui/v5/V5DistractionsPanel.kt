@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,9 +82,11 @@ fun V5DistractionsPanel(
     onShowHidden: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Set false when the caller's top clearance already includes the status bar (tablet/top bar). */
+    includeStatusBarPadding: Boolean = true,
 ) {
     // Without system animations the panel only fades (plan-v5.md, section 5).
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -94,7 +99,8 @@ fun V5DistractionsPanel(
         val title = stringResource(R.string.v5_distractions_hint)
         Column(
             Modifier
-                .statusBarsPadding()
+                .then(if (includeStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
+                .windowInsetsPadding(V5SafeSides)
                 .padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space2)
                 .fillMaxWidth()
                 .clip(shape)
@@ -195,7 +201,7 @@ fun V5DistractionChoice(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -207,7 +213,7 @@ fun V5DistractionChoice(
         val title = stringResource(R.string.v5_distractions_selected)
         Column(
             Modifier
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(V5SafeSides))
                 .padding(horizontal = V5Spacing.space3)
                 .padding(bottom = V5Sizes.bar + V5Spacing.space4)
                 .fillMaxWidth()

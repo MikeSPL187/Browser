@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -63,4 +64,6 @@ internal object VolaReader {
     val cardPaddingVertical = 10.dp
     val buttonHeight = 56.dp
     val iconSize = 20.dp
+    val maxArticleWidth = 680.dp
+    val maxSheetWidth = V5Sizes.wideColumnMax
 }

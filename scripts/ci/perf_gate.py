@@ -102,7 +102,8 @@ def budget_row(name: str, budget: str, base: list[float], head: list[float], sta
         and after > before * max_ratio and after - before > min_delta and p_value < MAX_P_VALUE
     )
     return {"benchmark": name, "budget": budget, "base": before, "head": after, "p": p_value,
-            "worse": worse, "missing": after is None}
+            "worse": worse, "missing": before is None or after is None,
+            "missing_base": before is None, "missing_head": after is None}
 
 
 def evaluate(base: dict, head: dict) -> list[dict]:
@@ -146,9 +147,13 @@ def report(rows: list[dict], approved: bool) -> tuple[list[str], list[str]]:
         mark = " ⚠️" if row["worse"] else ""
         lines.append(f"| {row['benchmark']} | {row['budget']} | {number(row['base'])} | "
                      f"{number(row['head'])} | {change}{mark} | {row['p']:.3f} |")
-        if row["missing"]:
+        missing_head = row.get("missing_head", row["head"] is None)
+        missing_base = row.get("missing_base", row["base"] is None)
+        if missing_head:
             errors.append(f"{row['benchmark']}: no {row['budget']} result for this pull request")
-        elif row["worse"] and not approved:
+        if missing_base:
+            errors.append(f"{row['benchmark']}: no {row['budget']} result for the base build")
+        if not missing_head and not missing_base and row["worse"] and not approved:
             errors.append(f"{row['benchmark']}: {row['budget']} went from {number(row['base'])} "
                           f"to {number(row['head'])}")
     if not rows:

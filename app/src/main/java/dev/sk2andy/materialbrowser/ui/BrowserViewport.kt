@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -107,6 +106,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserPullToRefreshRules
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewCommitResult
 import dev.sk2andy.materialbrowser.browser.ExternalLinkPreviewState
+import dev.sk2andy.materialbrowser.ui.theme.rememberSystemHighContrast
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
@@ -357,17 +357,19 @@ internal fun BrowserViewport(
     val darkAppearance = selectedTab.isIncognito ||
         controller.appearanceSettings.usesDarkColors(isSystemInDarkTheme())
     val defaultStatusBarUsesDarkIcons = !darkAppearance
+    val highContrast = rememberSystemHighContrast()
     val v5Colors = if (
         V5Theme.colors.isDark == darkAppearance &&
         V5Theme.colors.isPrivate == selectedTab.isIncognito
     ) {
         V5Theme.colors
     } else {
-        when {
+        val base = when {
             selectedTab.isIncognito -> V5Colors.privateBrowsing()
             darkAppearance -> V5Colors.dark(controller.v5Accent)
             else -> V5Colors.light(controller.v5Accent)
         }
+        if (highContrast) with(V5Colors) { base.highContrast() } else base
     }
     val siteTintEnabled by rememberV5Preference(V5SiteTintSetting)
     val siteColor = controller.selectedSiteThemeColor
@@ -1042,21 +1044,26 @@ private fun TabSwitchPreview(
     bottomBarTopPx: FloatState,
 ) {
     val density = LocalDensity.current
+    val cornerSteps = remember { V5Shapes.smoothCornerSteps(V5Shapes.radiusXl) }
     val startOffset = if (dragDirection < 0) travelDistance else -travelDistance
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 val offset = dragOffset.floatValue
-                val travelProgress = (offset.absoluteValue / travelDistance).coerceIn(0f, 1f)
+                val travelProgress = if (travelDistance > 0f) {
+                    (offset.absoluteValue / travelDistance).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 val cardProgress = (4f * travelProgress * (1f - travelProgress)).coerceIn(0f, 1f)
                 translationX = startOffset + offset
                 val scale = 1f - 0.03f * cardProgress
                 scaleX = scale
                 scaleY = scale
-                shape = RoundedCornerShape((32f * cardProgress).dp)
+                shape = V5Shapes.stepShape(cornerSteps, cardProgress)
                 clip = cardProgress > 0f
-                shadowElevation = with(density) { (8f * cardProgress).dp.toPx() }
+                shadowElevation = with(density) { (V5Spacing.space2 * cardProgress).toPx() }
             }
             .background(V5Theme.colors.background),
     ) {

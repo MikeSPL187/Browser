@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -108,7 +109,7 @@ internal fun BrowserTabOverviewV5(
         }
     }
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_SHELL_LUMINANCE
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     val heroOnEntry = moves && heroPreview(controller, controller.selectedTabId) != null
     AnimatedVisibility(
         visible = visible,
@@ -148,6 +149,7 @@ private fun OverviewContent(
     val rootView = LocalView.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val moves = V5Motion.rememberAnimationsEnabled()
     // The hero: 0 is the page filling the overview, 1 is the page in its card.
     val cardBounds = remember { mutableStateMapOf<String, Rect>() }
     var overviewBounds by remember { mutableStateOf(Rect.Zero) }
@@ -183,23 +185,49 @@ private fun OverviewContent(
         heroTabId = null
         heroFades = false
     }
-    val browserTabs = controller.activeTabs
-    val allTabsById = controller.tabs.associateBy { it.id }
-    val profileNames = controller.profiles.associate { item ->
-        item.id to (item.name.ifBlank { null } ?: stringResource(R.string.v5_profile_untitled))
+    val untitledProfile = stringResource(R.string.v5_profile_untitled)
+    val allTabsById by remember(controller) {
+        derivedStateOf { controller.tabs.associateBy { it.id } }
     }
-    val unlockedProfiles = controller.profiles.filterNot { it.id in controller.lockedProfileIds }
-    val unlockedProfileIds = unlockedProfiles.mapTo(hashSetOf()) { it.id }
-    val activeTabsModel = browserTabs.map {
-        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    val profileNames by remember(controller, untitledProfile) {
+        derivedStateOf {
+            controller.profiles.associate { item ->
+                item.id to (item.name.ifBlank { null } ?: untitledProfile)
+            }
+        }
     }
-    val allTabsModel = controller.tabs.map {
-        V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+    val unlockedProfiles by remember(controller) {
+        derivedStateOf { controller.profiles.filterNot { it.id in controller.lockedProfileIds } }
     }
-    val lockedIds = controller.tabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
-    val hidden: (V5OverviewTab) -> Boolean = { it.id in lockedIds }
-    val counts = V5TabOverviewRules.counts(activeTabsModel)
-    val lockedPrivate = V5TabOverviewRules.lockedPrivate(activeTabsModel, hidden)
+    val unlockedProfileIds by remember(controller) {
+        derivedStateOf { unlockedProfiles.mapTo(hashSetOf()) { it.id } }
+    }
+    val activeTabsModel by remember(controller, untitledProfile) {
+        derivedStateOf {
+            controller.activeTabs.map {
+                V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+            }
+        }
+    }
+    val allTabsModel by remember(controller, untitledProfile) {
+        derivedStateOf {
+            controller.tabs.map {
+                V5OverviewTab(it.id, it.title, it.url, it.isIncognito, it.profileId, profileNames[it.profileId])
+            }
+        }
+    }
+    val lockedIds by remember(controller) {
+        derivedStateOf {
+            controller.tabs.filter(controller.privateTabsLock::hides).mapTo(hashSetOf()) { it.id }
+        }
+    }
+    val hidden: (V5OverviewTab) -> Boolean = remember(lockedIds) { { it.id in lockedIds } }
+    val counts by remember(controller, untitledProfile) {
+        derivedStateOf { V5TabOverviewRules.counts(activeTabsModel) }
+    }
+    val lockedPrivate by remember(controller, untitledProfile, hidden) {
+        derivedStateOf { V5TabOverviewRules.lockedPrivate(activeTabsModel, hidden) }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var privateSegment by rememberSaveable {
         mutableStateOf(V5TabOverviewRules.initialSegmentIsPrivate(controller.selectedTab.isIncognito, counts))
@@ -210,24 +238,37 @@ private fun OverviewContent(
     }
     // The tabs «Close all» asked about: the ones on screen when it was chosen (О-1).
     var closeAllIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    val visibleModel = if (controller.profilesEnabled) {
-        V5TabOverviewRules.crossProfileVisibleTabs(
-            allTabs = allTabsModel,
-            activeProfileId = controller.activeProfileId,
-            unlockedProfileIds = unlockedProfileIds,
-            privateSegment = privateSegment,
-            query = query,
-            hidden = hidden,
-        )
-    } else {
-        V5TabOverviewRules.visibleTabs(activeTabsModel, privateSegment, query, hidden)
+    val visibleModel = remember(
+        controller.profilesEnabled,
+        controller.activeProfileId,
+        allTabsModel,
+        activeTabsModel,
+        unlockedProfileIds,
+        privateSegment,
+        query,
+        hidden,
+    ) {
+        if (controller.profilesEnabled) {
+            V5TabOverviewRules.crossProfileVisibleTabs(
+                allTabs = allTabsModel,
+                activeProfileId = controller.activeProfileId,
+                unlockedProfileIds = unlockedProfileIds,
+                privateSegment = privateSegment,
+                query = query,
+                hidden = hidden,
+            )
+        } else {
+            V5TabOverviewRules.visibleTabs(activeTabsModel, privateSegment, query, hidden)
+        }
     }
     val previewCache = remember { HashMap<Bitmap, ImageBitmap>() }
     val faviconCache = remember { HashMap<Bitmap, ImageBitmap>() }
-    val activePreviewBitmaps = controller.previews.values.toSet()
-    val activeFaviconBitmaps = controller.favicons.values.toSet()
-    previewCache.keys.retainAll(activePreviewBitmaps)
-    faviconCache.keys.retainAll(activeFaviconBitmaps)
+    val activePreviewBitmaps by remember(controller) { derivedStateOf { controller.previews.values.toSet() } }
+    val activeFaviconBitmaps by remember(controller) { derivedStateOf { controller.favicons.values.toSet() } }
+    SideEffect {
+        previewCache.keys.retainAll(activePreviewBitmaps)
+        faviconCache.keys.retainAll(activeFaviconBitmaps)
+    }
     val cards = visibleModel.mapNotNull { item ->
         val tab = allTabsById[item.id] ?: return@mapNotNull null
         val otherProfile = tab.profileId != controller.activeProfileId
@@ -305,7 +346,7 @@ private fun OverviewContent(
                         return@select
                     }
                     exiting = true
-                    if (V5Motion.animationsEnabled && heroTabId == null &&
+                    if (moves && heroTabId == null &&
                         heroPreview(controller, tabId) != null && cardBounds[tabId] != null
                     ) {
                         selectJob?.cancel()

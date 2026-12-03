@@ -128,6 +128,22 @@ def wait_for_boot(timeout=300):
     raise SystemExit("the emulator did not boot")
 
 
+def enable_adb_root(timeout=300, sleep=None, attempts=10):
+    """Restarts adbd as root and waits out its asynchronous disconnect/reconnect cycle."""
+    sleep = sleep or time.sleep
+    out = adb("root")  # tombstones are readable only as root; google_apis images allow it
+    if "already running as root" not in out.lower():
+        sleep(2)
+    for attempt in range(attempts):
+        try:
+            wait_for_boot(timeout)
+            return
+        except EmulatorStuck:
+            if attempt + 1 >= attempts:
+                raise
+            sleep(2)
+
+
 # The workflow's own emulator command (nightly-smoke.yml), so a dead system can be started again cold.
 EMULATOR_COMMAND = "SMOKE_EMULATOR_COMMAND"
 EMULATOR_LOG = "SMOKE_EMULATOR_LOG"
@@ -189,9 +205,11 @@ def recover(reason="", timeout=240):
             restart_emulator(step)
             step("waiting for the restart")
             wait_for_boot(timeout)
-            adb("root")  # adbd comes back unprivileged; tombstones are readable only as root
-        step("waiting for boot")
-        wait_for_boot(timeout)
+            step("waiting for boot")
+            enable_adb_root(timeout)
+        else:
+            step("waiting for boot")
+            wait_for_boot(timeout)
         answered = adb("shell", "echo", "ok", timeout=30).strip() == "ok"
         step("the emulator answers" if answered else "the emulator does not answer")
         return answered
@@ -449,8 +467,7 @@ def main(argv):
     args = parser.parse_args(argv)
 
     wait_for_boot()
-    adb("root")  # tombstones are readable only as root; google_apis images allow it
-    wait_for_boot()
+    enable_adb_root()
     adb("install", "-r", "-g", args.apk, check=True, timeout=600)
     adb("shell", "pm", "grant", args.package, "android.permission.POST_NOTIFICATIONS")
 

@@ -85,8 +85,15 @@ internal object V5PullRefreshRules {
  * animations it stays put during the gesture and the indicator only fades in (system-v5.md 7).
  */
 @Stable
-internal class V5PullRefreshState(private val scope: CoroutineScope, private val view: View) {
+internal class V5PullRefreshState(
+    private val scope: CoroutineScope,
+    private val onHaptic: (V5Haptic) -> Unit,
+) {
+    constructor(scope: CoroutineScope, view: View) : this(scope, { haptic -> view.performV5Haptic(haptic) })
+
     var offsetPx by mutableFloatStateOf(0f)
+        private set
+    var pullDistancePx by mutableFloatStateOf(0f)
         private set
     var refreshing by mutableStateOf(false)
         private set
@@ -106,11 +113,11 @@ internal class V5PullRefreshState(private val scope: CoroutineScope, private val
 
         override fun onRelease() = release()
 
-        override fun onCancel() {
-            armed = false
-            settleTo(if (refreshing) holdPx else 0f)
-        }
+        override fun onCancel() = cancel()
     }
+
+    fun effectivePullOffsetPx(animated: Boolean): Float =
+        if (animated) offsetPx else pullDistancePx * V5Motion.PULL_RESISTANCE
 
     fun bind(
         layout: V5PullGestureLayout,
@@ -151,21 +158,24 @@ internal class V5PullRefreshState(private val scope: CoroutineScope, private val
         watchdog?.cancel()
         armed = false
         refreshing = false
+        pullDistancePx = 0f
         move(0f)
     }
 
-    private fun pull(distancePx: Float) {
+    internal fun pull(distancePx: Float) {
         settle?.cancel()
-        val target = V5PullRefreshRules.pageOffset(distancePx, thresholdPx)
+        pullDistancePx = if (distancePx.isFinite()) distancePx.coerceAtLeast(0f) else 0f
+        val target = V5PullRefreshRules.pageOffset(pullDistancePx, thresholdPx)
         val nowArmed = V5PullRefreshRules.armed(target, thresholdPx)
-        if (nowArmed != armed) view.performV5Haptic(if (nowArmed) V5Haptic.ThresholdReached else V5Haptic.ThresholdLeft)
+        if (nowArmed != armed) onHaptic(if (nowArmed) V5Haptic.ThresholdReached else V5Haptic.ThresholdLeft)
         armed = nowArmed
         if (animated) move(target)
     }
 
-    private fun release() {
+    internal fun release() {
         val start = armed && onRefresh()
         armed = false
+        pullDistancePx = 0f
         if (start) {
             refreshing = true
             loadingSeen = false
@@ -176,6 +186,12 @@ internal class V5PullRefreshState(private val scope: CoroutineScope, private val
             }
         }
         settleTo(if (start) holdPx else 0f)
+    }
+
+    internal fun cancel() {
+        armed = false
+        pullDistancePx = 0f
+        settleTo(if (refreshing) holdPx else 0f)
     }
 
     private fun finish() {
@@ -208,7 +224,7 @@ internal fun rememberV5PullRefresh(selectedTabId: String, isLoading: Boolean, to
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val state = remember { V5PullRefreshState(scope, view) }
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     SideEffect {
         with(density) {
             state.thresholdPx = V5Motion.PULL_THRESHOLD_DP.dp.toPx()
@@ -246,8 +262,10 @@ internal fun V5PullRefreshOverlay(
         } else {
             colors.accent
         }
-        val animated = V5Motion.animationsEnabled
-        val shown by remember(state) { derivedStateOf { state.refreshing || state.offsetPx > 0f } }
+        val animated = V5Motion.rememberAnimationsEnabled()
+        val shown by remember(state, animated) {
+            derivedStateOf { state.refreshing || state.effectivePullOffsetPx(animated) > 0f }
+        }
         val density = LocalDensity.current
         val indicatorPx = with(density) { V5Sizes.pullRefreshIndicator.toPx() }
         val restingTopPx = topInsetPx + with(density) { V5Spacing.space3.toPx() }
@@ -264,7 +282,9 @@ internal fun V5PullRefreshOverlay(
                 exit = fadeOut(if (animated) V5Motion.effects.spec() else V5Motion.reducedFade()),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                val pullProgress = { V5PullRefreshRules.progress(state.offsetPx, state.thresholdPx) }
+                val pullProgress = {
+                    V5PullRefreshRules.progress(state.effectivePullOffsetPx(animated), state.thresholdPx)
+                }
                 V5PullRefreshIndicator(
                     progress = pullProgress.takeUnless { state.refreshing },
                     color = ink,

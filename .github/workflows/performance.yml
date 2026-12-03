@@ -192,6 +192,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          shopt -s nullglob
           options=()
           # Read now rather than from the event, so adding the label and re-running this job is enough.
           if [ -n "$PR_NUMBER" ] &&
@@ -201,8 +202,15 @@ jobs:
           # Both budgets report before the job fails, so one does not hide the other.
           status=0
           python3 scripts/ci/perf_gate.py --base perf/results/base --head perf/results/head "${options[@]}" || status=1
-          python3 scripts/ci/memory_budget.py compare \
-            --base perf/memory/base-*.json --head perf/memory/head-*.json "${options[@]}" || status=1
+          base_mem=(perf/memory/base-*.json)
+          head_mem=(perf/memory/head-*.json)
+          if [ "${#base_mem[@]}" -eq 0 ] || [ "${#head_mem[@]}" -eq 0 ]; then
+            echo "::error title=Memory budget::missing memory measurement files (base=${#base_mem[@]}, head=${#head_mem[@]})"
+            status=1
+          else
+            python3 scripts/ci/memory_budget.py compare \
+              --base "${base_mem[@]}" --head "${head_mem[@]}" --enforce "${options[@]}" || status=1
+          fi
           exit "$status"
 
       # Only the numbers: the traces Macrobenchmark leaves next to them weigh hundreds of megabytes.

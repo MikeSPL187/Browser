@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -115,10 +114,13 @@ internal class BrowserTabletChromeState(
     fun viewportHeightPx(chromeLayout: BrowserChromeLayoutState, fallbackPx: Float): Float =
         if (chromeLayout.tabletChromeVisible && contentHeightPx > 0f) contentHeightPx else fallbackPx
 
-    fun dismissOverlays() {
+    fun dismissOverlays(dockSidebarBesideContent: Boolean = false) {
         menuExpanded = false
         profileSheetVisible = false
         groupSheetTarget = null
+        if (!dockSidebarBesideContent) {
+            sidebarOpen = false
+        }
     }
 }
 
@@ -427,13 +429,20 @@ internal fun BrowserTabletWorkspace(
     onDownloads: () -> Unit,
     onPrivacyXRay: () -> Unit,
     onReaderStudio: () -> Unit,
+    modalCovered: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val showsTabStrip = chromeLayout.windowSizeClass.showsTabletTabStrip
-    LaunchedEffect(tabletState, chromeLayout.tabletChromeVisible, controller.findInPageState != null) {
-        if (!chromeLayout.tabletChromeVisible || controller.findInPageState != null) {
-            tabletState.dismissOverlays()
+    LaunchedEffect(
+        tabletState,
+        chromeLayout.tabletChromeVisible,
+        chromeLayout.dockSidebarBesideContent,
+        controller.findInPageState != null,
+        modalCovered,
+    ) {
+        if (!chromeLayout.tabletChromeVisible || controller.findInPageState != null || modalCovered) {
+            tabletState.dismissOverlays(dockSidebarBesideContent = chromeLayout.dockSidebarBesideContent)
         }
     }
     val tabletChromeModel = if (chromeLayout.tabletChromeVisible) {
@@ -508,7 +517,7 @@ internal fun BrowserTabletWorkspace(
                 }
             }
             if (tabletChromeModel != null && !chromeLayout.dockSidebarBesideContent) {
-                BackHandler(enabled = tabletState.sidebarOpen) { tabletState.sidebarOpen = false }
+                BackHandler(enabled = tabletState.sidebarOpen && !modalCovered) { tabletState.sidebarOpen = false }
                 BrowserTabletSidebarHost(
                     controller = controller,
                     selectedTab = selectedTab,
@@ -530,6 +539,7 @@ internal fun BoxScope.BrowserTabletOverlayHost(
     tabletState: BrowserTabletChromeState,
     showsTabStrip: Boolean,
     actions: V5MenuActions,
+    modalCovered: Boolean = false,
 ) {
     val darkShell = MaterialTheme.colorScheme.background.luminance() < DARK_LUMINANCE
     val downloadRing = rememberDownloadRing(controller)
@@ -559,7 +569,8 @@ internal fun BoxScope.BrowserTabletOverlayHost(
         )
         val distractions = controller.hiddenDistractions
         val picking = distractions.pickingTabId == selectedTab.id
-        BackHandler(enabled = picking) { distractions.stopPicking() }
+        BackHandler(enabled = picking && !modalCovered) { distractions.stopPicking() }
+        val hasMeasuredTopChrome = tabletState.topChromeBottomPx > 0f
         val measuredTopClearance = with(LocalDensity.current) { tabletState.topChromeBottomPx.toDp() }
         V5DistractionsPanel(
             visible = picking,
@@ -571,15 +582,10 @@ internal fun BoxScope.BrowserTabletOverlayHost(
             onUndo = distractions::undoLastHide,
             onShowHidden = { distractions.showAll(selectedTab) },
             onDone = distractions::stopPicking,
+            includeStatusBarPadding = !hasMeasuredTopChrome,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .then(
-                    if (tabletState.topChromeBottomPx > 0f) {
-                        Modifier.padding(top = measuredTopClearance)
-                    } else {
-                        Modifier.statusBarsPadding().padding(top = topBarClearance)
-                    },
-                ),
+                .padding(top = if (hasMeasuredTopChrome) measuredTopClearance else topBarClearance),
         )
         V5DistractionChoice(
             visible = picking && distractions.pickingStep == DistractionPickingStep.Selected,

@@ -189,5 +189,29 @@ class V5BottomBarTest {
         assertEquals(true, wide.showHidden)
         assertEquals(true, wide.mirrorRead)
         assertEquals(true, wide.mirrorHidden)
+
+        // Medium 600dp tablet leaves ~240dp for the capsule: keeps Read only, drops Hidden & mirrors.
+        val mediumTablet = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 240f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = true,
+        )
+        assertEquals(true, mediumTablet.showRead)
+        assertEquals(false, mediumTablet.showHidden)
+        assertEquals(false, mediumTablet.mirrorRead)
+        assertEquals(false, mediumTablet.mirrorHidden)
+
+        // At 200% font scale (roomy = false), both secondary icons drop so domain never collapses.
+        val largeFont = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 240f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = false,
+        )
+        assertEquals(false, largeFont.showRead)
+        assertEquals(false, largeFont.showHidden)
+        assertEquals(false, largeFont.mirrorRead)
+        assertEquals(false, largeFont.mirrorHidden)
     }
 }

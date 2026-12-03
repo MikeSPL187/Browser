@@ -299,34 +299,41 @@ internal fun BrowserMenuExpressiveToggleButton(
     uncheckedContentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
     checkedContainerColor: Color = MaterialTheme.colorScheme.secondary,
     checkedContentColor: Color = MaterialTheme.colorScheme.onSecondary,
+    animationsEnabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val cornerRadius by animateDpAsState(
-        targetValue = BrowserMenuExpressiveToggleRules.cornerRadius(
-            checked = checked,
-            pressed = pressed,
-            buttonHeight = minHeight,
-        ),
+    val targetCornerRadius = BrowserMenuExpressiveToggleRules.cornerRadius(
+        checked = checked,
+        pressed = pressed,
+        buttonHeight = minHeight,
+    )
+    val animatedCornerRadius by animateDpAsState(
+        targetValue = targetCornerRadius,
         label = "browser menu toggle corner radius",
     )
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> colors.onSurface.copy(alpha = 0.1f)
-            checked -> checkedContainerColor
-            else -> uncheckedContainerColor
-        },
+    val cornerRadius = if (animationsEnabled) animatedCornerRadius else targetCornerRadius
+    val targetContainerColor = when {
+        !enabled -> colors.onSurface.copy(alpha = 0.1f)
+        checked -> checkedContainerColor
+        else -> uncheckedContainerColor
+    }
+    val animatedContainerColor by animateColorAsState(
+        targetValue = targetContainerColor,
         label = "browser menu toggle container color",
     )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
-            checked -> checkedContentColor
-            else -> uncheckedContentColor
-        },
+    val containerColor = if (animationsEnabled) animatedContainerColor else targetContainerColor
+    val targetContentColor = when {
+        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+        checked -> checkedContentColor
+        else -> uncheckedContentColor
+    }
+    val animatedContentColor by animateColorAsState(
+        targetValue = targetContentColor,
         label = "browser menu toggle content color",
     )
+    val contentColor = if (animationsEnabled) animatedContentColor else targetContentColor
     Surface(
         checked = checked,
         onCheckedChange = onCheckedChange,
