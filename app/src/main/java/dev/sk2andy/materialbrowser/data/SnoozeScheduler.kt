@@ -16,7 +16,7 @@ class SnoozeScheduler(context: Context) {
     private val appContext = context.applicationContext
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
 
-    fun schedule(tabs: List<SnoozedTab>, nowMillis: Long = System.currentTimeMillis()) =
+    fun schedule(tabs: List<SnoozedTab>, nowMillis: Long = System.currentTimeMillis()) {
         synchronized(ALARM_LOCK) {
             val operation = wakeOperation(appContext)
             alarmManager.cancel(operation)
@@ -28,16 +28,19 @@ class SnoozeScheduler(context: Context) {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextWakeAt, operation)
             Log.i(LOG_TAG, "Inexact alarm scheduled; pending=${tabs.size}; triggerAt=$nextWakeAt")
         }
+    }
 
     /**
      * Comes back later without reading the stores: during a data transfer or browsing-data clear
      * the stores/in-memory tabs are in flux and the fired alarm is spent, so without this a due
      * tab would wait for the next start (M-06).
      */
-    fun retryLater(nowMillis: Long = System.currentTimeMillis()) = synchronized(ALARM_LOCK) {
-        val triggerAt = SnoozeScheduleRules.retryAt(nowMillis)
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, wakeOperation(appContext))
-        Log.i(LOG_TAG, "Retry scheduled while deferred; triggerAt=$triggerAt")
+    fun retryLater(nowMillis: Long = System.currentTimeMillis()) {
+        synchronized(ALARM_LOCK) {
+            val triggerAt = SnoozeScheduleRules.retryAt(nowMillis)
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, wakeOperation(appContext))
+            Log.i(LOG_TAG, "Retry scheduled while deferred; triggerAt=$triggerAt")
+        }
     }
 
     companion object {

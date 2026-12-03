@@ -136,12 +136,13 @@ internal fun <I, O> ComponentActivity.registerTransientExternalLauncher(
         val endHistoryFlow = BrowsingHistoryLifecycle.beginTransientExternalFlow()
         val endExtraFlow = extraFlow?.invoke()
         val ended = AtomicBoolean(false)
-        {
+        val endOnce: () -> Unit = {
             if (ended.compareAndSet(false, true)) {
                 endExtraFlow?.invoke()
                 endHistoryFlow()
             }
         }
+        endOnce
     }
     val launcher = registerForActivityResult(contract) { result ->
         flowStore().release(launcherKey)
