@@ -1,0 +1,7 @@
+12-03 06:08:11.798   551  2352 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=http://httpforever.com/... flg=0x10000000 pkg=io.github.mikespl187.vola.debug cmp=io.github.mikespl187.vola.debug/dev.sk2andy.materialbrowser.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+12-03 06:15:37.110 21655 21655 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://localhost:8765/touch.html
+12-03 06:15:37.110 21655 21655 D VolaLoadError: onLoadError httpsOnly=false uri=https://localhost:8765/touch.html category=3 code=67
+12-03 06:15:42.662 21655 21655 D GeckoSession: handleMessage GeckoView:OnLoadError uri=http://localhost:8765/touch.html
+12-03 06:15:42.662 21655 21655 D VolaLoadError: onLoadError httpsOnly=false uri=http://localhost:8765/touch.html category=3 code=67
+12-03 06:15:59.571 21655 21655 D GeckoSession: handleMessage GeckoView:OnLoadError uri=http://localhost:8765/form.html
+12-03 06:15:59.571 21655 21655 D VolaLoadError: onLoadError httpsOnly=false uri=http://localhost:8765/form.html category=3 code=67
