@@ -115,6 +115,8 @@
     return labels.length === 3 && labels[0] === "k12" && labels[1].length === 2 && labels[2] === "us";
   }
 
+  const IPV4_HOST = /^\d+(?:\.\d+){3}$/;
+
   function registrableDomain(host) {
     if (typeof host !== "string" || !host) return null;
     const cached = registrableDomainCache.get(host);
@@ -123,14 +125,16 @@
       registrableDomainCache.set(host, cached);
       return cached;
     }
-    const labels = host.split(".");
     let result = null;
-    if (labels.length >= 2) {
-      const lastTwo = labels.slice(-2).join(".");
-      const suffixLength = labels.length >= 4 && isUsK12Suffix(labels.slice(-3)) ? 3 :
-        MULTI_LABEL_SUFFIXES.has(lastTwo) ||
-          (labels[labels.length - 1].length === 2 && COMMON_SECOND_LEVEL.has(labels[labels.length - 2])) ? 2 : 1;
-      result = labels.length > suffixLength ? labels.slice(-(suffixLength + 1)).join(".") : null;
+    if (!host.includes(":") && !IPV4_HOST.test(host)) {
+      const labels = host.split(".");
+      if (labels.length >= 2) {
+        const lastTwo = labels.slice(-2).join(".");
+        const suffixLength = labels.length >= 3 && isUsK12Suffix(labels.slice(-3)) ? 3 :
+          MULTI_LABEL_SUFFIXES.has(lastTwo) ||
+            (labels[labels.length - 1].length === 2 && COMMON_SECOND_LEVEL.has(labels[labels.length - 2])) ? 2 : 1;
+        result = labels.length > suffixLength ? labels.slice(-(suffixLength + 1)).join(".") : null;
+      }
     }
     if (host.length <= 256) {
       if (registrableDomainCache.size >= REGISTRABLE_DOMAIN_CACHE_SIZE) {
@@ -255,8 +259,8 @@
       targetHost = target.hostname.toLowerCase().replace(/\.$/, "");
       pathnameSearch = target.pathname + target.search;
     }
-    const targetParty = registrableDomain(targetHost);
-    const pageParty = pageHost ? registrableDomain(pageHost) : null;
+    const targetParty = registrableDomain(targetHost) || targetHost;
+    const pageParty = pageHost ? (registrableDomain(pageHost) || pageHost) : null;
     const thirdParty = pageHost ? targetParty !== pageParty : null;
     let blocked = false;
     for (const rule of rules) {

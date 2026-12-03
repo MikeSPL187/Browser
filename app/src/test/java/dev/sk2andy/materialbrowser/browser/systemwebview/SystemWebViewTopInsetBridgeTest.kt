@@ -148,4 +148,30 @@ class SystemWebViewTopInsetBridgeTest {
     fun `script rejects invalid bridge token`() {
         SystemWebViewTopInsetBridge.script("short';alert(1);//", sampleState)
     }
+
+    @Test
+    fun `parseClientMessage accepts valid reader-available messages and rejects malformed ones`() {
+        val parsed = SystemWebViewTopInsetBridge.parseClientMessage(
+            """{"v":1,"token":"$validToken","type":"reader-available","navigationGeneration":5,"policyRevision":3,"available":true}""",
+            validToken,
+        ) as SystemWebViewTopInsetBridge.ClientMessage.ReaderAvailable
+        assertEquals(5, parsed.navigationGeneration)
+        assertEquals(3L, parsed.policyRevision)
+        assertTrue(parsed.available)
+
+        assertNull(
+            SystemWebViewTopInsetBridge.parseClientMessage(
+                """{"v":1,"token":"$validToken","type":"reader-available","navigationGeneration":5,"policyRevision":3,"available":"yes"}""",
+                validToken,
+            ),
+        )
+        assertNull(
+            SystemWebViewTopInsetBridge.parseClientMessage(
+                """{"v":1,"token":"$validToken","type":"reader-available","navigationGeneration":-1,"policyRevision":3,"available":true}""",
+                validToken,
+            ),
+        )
+        assertTrue(SystemWebViewTopInsetBridge.readerProbeScript.contains("__candyReportReaderAvailable"))
+        assertTrue(SystemWebViewTopInsetBridge.readerProbeScript.contains("readerAvailable"))
+    }
 }

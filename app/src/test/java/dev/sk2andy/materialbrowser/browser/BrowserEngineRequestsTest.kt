@@ -22,6 +22,18 @@ class BrowserEngineRequestsTest {
         assertEquals("manual.pdf", request?.fileName)
         assertEquals("application/pdf", request?.mimeType)
         assertEquals("https://downloads.example/start", request?.referrer)
+        val authenticatedRequest = BrowserEngineDownloadRules.request(
+            response = BrowserEngineDownloadResponse(
+                url = "https://downloads.example/private.zip",
+                contentDisposition = "attachment; filename=private.zip",
+                mimeType = "application/zip",
+                userAgent = "Vola/1.0",
+                cookies = "session=abc123",
+            ),
+            referrer = "https://downloads.example/account",
+        )
+        assertEquals("Vola/1.0", authenticatedRequest?.userAgent)
+        assertEquals("session=abc123", authenticatedRequest?.cookies)
         assertNull(
             BrowserEngineDownloadRules.request(
                 BrowserEngineDownloadResponse(

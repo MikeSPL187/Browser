@@ -110,4 +110,19 @@ class GeckoHttpsOnlyErrorPageTest {
             String(Base64.getDecoder().decode(uri.removePrefix(prefix)), StandardCharsets.UTF_8),
         )
     }
+
+    @Test
+    fun `v5 HTML sets dir attribute from locale language tag`() {
+        assertEquals("ltr", GeckoHttpsOnlyErrorPage.htmlDirection("en-US"))
+        assertEquals("ltr", GeckoHttpsOnlyErrorPage.htmlDirection("ru"))
+        assertEquals("rtl", GeckoHttpsOnlyErrorPage.htmlDirection("ar"))
+        assertEquals("rtl", GeckoHttpsOnlyErrorPage.htmlDirection("he-IL"))
+        assertEquals("rtl", GeckoHttpsOnlyErrorPage.htmlDirection("fa-IR"))
+        assertEquals("rtl", GeckoHttpsOnlyErrorPage.htmlDirection("ku-Arab"))
+
+        val rtlHtml = GeckoHttpsOnlyErrorPage.htmlV5(strings.copy(languageTag = "he"), host = "a.b")
+        val ltrHtml = GeckoHttpsOnlyErrorPage.htmlV5(strings.copy(languageTag = "en"), host = "a.b")
+        assertTrue(rtlHtml.contains("<html lang=\"he\" dir=\"rtl\">"))
+        assertTrue(ltrHtml.contains("<html lang=\"en\" dir=\"ltr\">"))
+    }
 }

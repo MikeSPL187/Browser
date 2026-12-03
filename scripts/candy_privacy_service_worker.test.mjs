@@ -461,3 +461,191 @@ test("onBeforeSendHeaders handles tabId = -1 only when matching a tab policy and
   });
   assert.equal(harness.hasBeforeSendHeadersListener(), false);
 });
+
+test("tabId = -1 fallback requires exact pageHost match and merges conflicting same-host tabs strictly without misattributing telemetry", async () => {
+  const harness = createServiceWorkerHarness();
+  // Older paused parent domain tab must NOT match a subdomain SW (evil.github.io != github.io).
+  await harness.publishPolicy({
+    token: "tab-parent",
+    tabId: 1,
+    pageHost: "github.io",
+    blockAds: true,
+    pausedHosts: ["github.io"],
+  });
+
+  const subdomainDecision = await harness.beforeRequest({
+    tabId: -1,
+    type: "xmlhttprequest",
+    url: "https://doubleclick.net/collect",
+    originUrl: "https://evil.github.io/sw.js",
+  });
+  assert.deepEqual(subdomainDecision, { cancel: true });
+  harness.flushEventTimers();
+  assert.equal(harness.posted.filter((m) => m.type === "events").length, 0);
+
+  // Two tabs on the exact same host: older paused tab + newer unpaused strict tab.
+  // Merged fallback must honor the stricter unpaused protection and emit no ambiguous tab telemetry.
+  await harness.publishPolicy({
+    token: "tab-a",
+    tabId: 2,
+    pageHost: "bank.example",
+    blockAds: true,
+    pausedHosts: ["bank.example"],
+    strictBlocking: false,
+  });
+  await harness.publishPolicy({
+    token: "tab-b",
+    tabId: 3,
+    pageHost: "bank.example",
+    blockAds: true,
+    pausedHosts: [],
+    strictBlocking: true,
+  });
+
+  const mergedDecision = await harness.beforeRequest({
+    tabId: -1,
+    type: "xmlhttprequest",
+    url: "https://doubleclick.net/collect",
+    originUrl: "https://bank.example/sw.js",
+  });
+  assert.deepEqual(mergedDecision, { cancel: true });
+  harness.flushEventTimers();
+  assert.equal(harness.posted.filter((m) => m.type === "events").length, 0);
+});
+
+test("flushEvents clears pendingEvents and schedules reconnect if nativePort.postMessage throws", async () => {
+  let nativeMessageListener = null;
+  let beforeRequestListener = null;
+  let connectCount = 0;
+  let throwOnEvents = true;
+  const posted = [];
+  const timers = [];
+  let nextTimerId = 1;
+
+  const context = vm.createContext({
+    URL,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Number,
+    String,
+    Boolean,
+    Date,
+    Uint8Array,
+    Uint32Array,
+    RegExp,
+    Math,
+    Error,
+    JSON,
+    atob,
+    TextDecoder,
+    console,
+    setTimeout: (fn, delay) => {
+      const entry = { id: nextTimerId++, fn, delay, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id) => {
+      const entry = timers.find((timer) => timer.id === id);
+      if (entry) entry.cleared = true;
+    },
+    fetch: async (url) => {
+      const name = String(url).split("/").pop();
+      if (Object.hasOwn(LIST_FIXTURES, name)) {
+        return { ok: true, text: async () => LIST_FIXTURES[name] };
+      }
+      return { ok: false, text: async () => "" };
+    },
+    browser: {
+      runtime: {
+        getURL: (path) => `moz-extension://ext-self/${path}`,
+        connectNative: () => {
+          connectCount += 1;
+          return {
+            postMessage: (msg) => {
+              if (throwOnEvents && msg.type === "events") {
+                throw new Error("Attempt to postMessage on disconnected port");
+              }
+              posted.push(msg);
+            },
+            onMessage: { addListener: (fn) => { nativeMessageListener = fn; } },
+            onDisconnect: { addListener: () => {} },
+          };
+        },
+        onMessage: { addListener: () => {} },
+      },
+      tabs: {
+        sendMessage: () => Promise.resolve(),
+        onRemoved: { addListener: () => {} },
+      },
+      contentScripts: { register: async () => ({ unregister: async () => {} }) },
+      webNavigation: { onCommitted: { addListener: () => {} } },
+      webRequest: {
+        onBeforeRequest: { addListener: (fn) => { beforeRequestListener = fn; } },
+        onBeforeSendHeaders: { addListener: () => {}, removeListener: () => {} },
+        onHeadersReceived: { addListener: () => {} },
+        onCompleted: { addListener: () => {} },
+        onErrorOccurred: { addListener: () => {} },
+      },
+    },
+  });
+
+  for (const script of [
+    "rules.js",
+    "host_blocker.js",
+    "network_filters.js",
+    "network_blocker.js",
+    "privacy_signals.js",
+    "animation_policy.js",
+    "background.js",
+  ]) {
+    vm.runInContext(asset(script), context);
+  }
+  nativeMessageListener({
+    type: "policy",
+    protocolVersion: 2,
+    token: "tab-1",
+    tabId: 1,
+    revision: 1,
+    privacySignalRevision: 1,
+    animationPolicyRevision: 1,
+    animationsEnabled: true,
+    doNotTrackEnabled: false,
+    globalPrivacyControlEnabled: true,
+    trimCrossSiteReferrer: false,
+    strictBlocking: false,
+    pageHost: "news.example",
+    blockAds: true,
+    globalBlockAds: true,
+    hideConsent: false,
+    cookieBannerRemovalDisabled: true,
+    pausedHosts: [],
+    rules: [],
+    cosmetics: [],
+  });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+
+  await beforeRequestListener({
+    tabId: -1,
+    type: "xmlhttprequest",
+    url: "https://doubleclick.net/collect",
+    originUrl: "https://news.example/sw.js",
+  });
+
+  // Trigger the 100ms flush timer while postMessage throws: must NOT throw and must schedule reconnect.
+  const flushTimer = timers.find((t) => !t.cleared && t.delay === 100);
+  assert.ok(flushTimer);
+  flushTimer.cleared = true;
+  assert.doesNotThrow(() => flushTimer.fn());
+
+  // Reconnect timer fires and reconnects without replaying stale dropped batches.
+  throwOnEvents = false;
+  const reconnectTimer = timers.find((t) => !t.cleared && t.id > flushTimer.id);
+  assert.ok(reconnectTimer);
+  reconnectTimer.cleared = true;
+  reconnectTimer.fn();
+  assert.equal(connectCount, 2);
+  assert.equal(posted.filter((m) => m.type === "events").length, 0);
+});

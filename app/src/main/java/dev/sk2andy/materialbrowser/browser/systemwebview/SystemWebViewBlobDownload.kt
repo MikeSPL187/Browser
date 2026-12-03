@@ -78,7 +78,7 @@ internal class SystemWebViewBlobDownloadTransfer(
             SystemWebViewBlobDownloadRules.isSameOriginBlob(blobUrl, it)
         }
         if (safePageUrl == null || closed || !installListener()) {
-            dispatch { listener.onFailed(GeckoDownloadFailure.InvalidRequest) }
+            mainHandler.post { listener.onFailed(GeckoDownloadFailure.InvalidRequest) }
             return null
         }
         val id = DownloadRuntimeRegistry.nextTransferId()

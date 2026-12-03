@@ -42,7 +42,8 @@ class GeckoInlineVideoOpenRequestInstrumentedTest {
                 )
                 try {
                     val nativeBinding = (field(host, "bindings") as Map<*, *>).values.single {
-                        it != null && field(it, "session") === session
+                        it != null &&
+                            (field(it, "session") as? GeckoPrivacySessionHandle)?.matches(session) == true
                     }!!
                     // Drive the real host receiver atomically on main, without racing Gecko's
                     // asynchronous transport. This isolated binding never navigates a page.

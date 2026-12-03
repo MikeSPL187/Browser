@@ -144,8 +144,13 @@ internal class GeckoViewDefaultExtensionInstaller(
     private val installMutex = Mutex()
     private val remoteSource = GeckoDefaultExtensionRemoteSource(context.applicationContext)
 
+    private data class PendingDefaultInstall(
+        val extension: GeckoDefaultExtension,
+        val installUri: String,
+    )
+
     @Volatile
-    private var pendingInstall: GeckoDefaultExtension? = null
+    private var pendingInstall: PendingDefaultInstall? = null
 
     override suspend fun listInstalled(): List<GeckoExtension> =
         controller.list().awaitDefaultExtensionResult().map(WebExtension::toDefaultExtension)
@@ -153,7 +158,6 @@ internal class GeckoViewDefaultExtensionInstaller(
     override suspend fun install(extension: GeckoDefaultExtension): GeckoExtension =
         installMutex.withLock {
             check(pendingInstall == null) { "Default Gecko extension install already active" }
-            pendingInstall = extension
             var downloaded: File? = null
             try {
                 val installUri = if (extension.delivery == GeckoDefaultExtensionDelivery.Remote) {
@@ -163,6 +167,7 @@ internal class GeckoViewDefaultExtensionInstaller(
                 } else {
                     extension.installUri
                 }
+                pendingInstall = PendingDefaultInstall(extension, installUri)
                 controller.install(
                     installUri,
                     WebExtensionController.INSTALLATION_METHOD_ONBOARDING,
@@ -182,9 +187,24 @@ internal class GeckoViewDefaultExtensionInstaller(
         controller.uninstall(installed).awaitDefaultExtensionCompletion()
     }
 
-    fun automaticPermissionDecision(extension: WebExtension): GeckoExtensionPermissionDecision? {
+    fun automaticPermissionDecision(
+        extension: WebExtension,
+        userInstallsInFlight: Int = 0,
+    ): GeckoExtensionPermissionDecision? {
         val expected = pendingInstall ?: return null
-        if (extension.id != expected.id || extension.metaData.version != expected.version) return null
+        if (
+            !GeckoDefaultExtensionDownloadRules.matchesPendingInstall(
+                expectedId = expected.extension.id,
+                expectedVersion = expected.extension.version,
+                expectedInstallUri = expected.installUri,
+                actualId = extension.id,
+                actualVersion = extension.metaData.version,
+                actualLocation = extension.location,
+                userInstallsInFlight = userInstallsInFlight,
+            )
+        ) {
+            return null
+        }
         return GeckoExtensionPermissionDecision(
             grantPermissions = true,
             allowInPrivateBrowsing = false,
@@ -201,30 +221,43 @@ private class GeckoDefaultExtensionRemoteSource(context: Context) {
         check(cacheDirectory.isDirectory) { "Default extension cache directory is unavailable" }
         val temporary = File.createTempFile("default-extension-", ".xpi", cacheDirectory)
         try {
-            val connection = URL(extension.installUri).openConnection() as HttpURLConnection
-            connection.connectTimeout = NETWORK_TIMEOUT_MILLIS
-            connection.readTimeout = NETWORK_TIMEOUT_MILLIS
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            try {
-                check(connection.responseCode == HttpURLConnection.HTTP_OK) {
-                    "Default extension download failed with HTTP ${connection.responseCode}"
-                }
-                GeckoDefaultExtensionDownloadRules.requirePinnedAmoUrl(connection.url.toString())
-                connection.inputStream.use { input ->
-                    temporary.outputStream().use { output ->
-                        GeckoDefaultExtensionDownloadRules.copyAndVerify(
-                            input = input,
-                            output = output,
-                            expectedSize = extension.size,
-                            expectedSha256 = extension.sha256,
-                        )
+            var currentUrl = extension.installUri
+            repeat(GeckoDefaultExtensionDownloadRules.MAX_REDIRECTS + 1) {
+                GeckoDefaultExtensionDownloadRules.requirePinnedAmoUrl(currentUrl)
+                val connection = URL(currentUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = NETWORK_TIMEOUT_MILLIS
+                connection.readTimeout = NETWORK_TIMEOUT_MILLIS
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                try {
+                    val status = connection.responseCode
+                    if (status == HttpURLConnection.HTTP_OK) {
+                        GeckoDefaultExtensionDownloadRules.requirePinnedAmoUrl(connection.url.toString())
+                        connection.inputStream.use { input ->
+                            temporary.outputStream().use { output ->
+                                GeckoDefaultExtensionDownloadRules.copyAndVerify(
+                                    input = input,
+                                    output = output,
+                                    expectedSize = extension.size,
+                                    expectedSha256 = extension.sha256,
+                                )
+                            }
+                        }
+                        return@withContext temporary
                     }
+                    if (GeckoDefaultExtensionDownloadRules.isRedirectStatus(status)) {
+                        currentUrl = GeckoDefaultExtensionDownloadRules.resolvePinnedRedirect(
+                            currentUrl = currentUrl,
+                            location = connection.getHeaderField("Location"),
+                        )
+                    } else {
+                        error("Default extension download failed with HTTP $status")
+                    }
+                } finally {
+                    connection.disconnect()
                 }
-                temporary
-            } finally {
-                connection.disconnect()
             }
+            error("Default extension download exceeded redirect limit")
         } catch (error: Throwable) {
             temporary.delete()
             throw error
@@ -239,6 +272,65 @@ private class GeckoDefaultExtensionRemoteSource(context: Context) {
 }
 
 internal object GeckoDefaultExtensionDownloadRules {
+    const val MAX_REDIRECTS = 5
+
+    fun isRedirectStatus(status: Int): Boolean = status == HttpURLConnection.HTTP_MOVED_PERM ||
+        status == HttpURLConnection.HTTP_MOVED_TEMP ||
+        status == HttpURLConnection.HTTP_SEE_OTHER ||
+        status == 307 ||
+        status == 308
+
+    fun resolvePinnedRedirect(currentUrl: String, location: String?): String {
+        check(!location.isNullOrBlank()) {
+            "Default extension download redirect missing Location header"
+        }
+        val resolved = URI(currentUrl).resolve(location.trim()).toASCIIString()
+        requirePinnedAmoUrl(resolved)
+        return resolved
+    }
+
+    fun matchesPendingInstall(
+        expectedId: String,
+        expectedVersion: String,
+        expectedInstallUri: String,
+        actualId: String?,
+        actualVersion: String?,
+        actualLocation: String?,
+        userInstallsInFlight: Int,
+    ): Boolean {
+        if (userInstallsInFlight != 0) return false
+        if (actualId != expectedId || actualVersion != expectedVersion) return false
+        val trimmedActual = actualLocation?.trim().orEmpty()
+        if (trimmedActual.isEmpty()) return true
+        if (normalizeInstallLocation(trimmedActual) == normalizeInstallLocation(expectedInstallUri)) {
+            return true
+        }
+        return isStagedLocalLocation(trimmedActual)
+    }
+
+    private fun isStagedLocalLocation(location: String): Boolean {
+        val parsed = runCatching { URI(location) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("jar", ignoreCase = true)) return false
+        val inner = parsed.rawSchemeSpecificPart ?: return false
+        val separator = inner.indexOf("!/")
+        if (separator <= 0) return false
+        val archiveUri = runCatching { URI(inner.substring(0, separator)) }.getOrNull() ?: return false
+        if (!archiveUri.scheme.equals("file", ignoreCase = true)) return false
+        if (!archiveUri.rawAuthority.isNullOrEmpty()) return false
+        val path = archiveUri.normalize().path.orEmpty()
+        return path.startsWith("/") &&
+            (path.endsWith(".xpi", ignoreCase = true) || path.endsWith(".apk", ignoreCase = true))
+    }
+
+    private fun normalizeInstallLocation(rawUri: String): String {
+        val parsed = runCatching { URI(rawUri.trim()) }.getOrNull()
+        if (parsed != null && parsed.scheme.equals("file", ignoreCase = true)) {
+            val normalizedPath = parsed.normalize().path
+            if (!normalizedPath.isNullOrBlank()) return "file://$normalizedPath"
+        }
+        return rawUri.trim()
+    }
+
     fun requirePinnedAmoUrl(rawUrl: String) {
         val uri = URI(rawUrl)
         check(

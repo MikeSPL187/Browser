@@ -356,6 +356,17 @@ internal class GeckoViewExtensionChrome(
         )
         var active: Pair<WebExtension.Download, GeckoExtensionDownloadInfo>? = null
         var cancellation: GeckoDownloadCancellation? = null
+        var completed = false
+        fun completeOnce(initData: WebExtension.DownloadInitData) {
+            if (completed) return
+            completed = true
+            result.complete(initData)
+        }
+        fun failOnce(error: Throwable) {
+            if (completed) return
+            completed = true
+            result.completeExceptionally(error)
+        }
         cancellation = downloadTransfers.start(
             transfer = GeckoDownloadTransferRequest(
                 owner = GeckoDownloadOwner(
@@ -373,7 +384,7 @@ internal class GeckoViewExtensionChrome(
                 @UiThread
                 override fun onStarted(start: GeckoDownloadTransferStart) {
                     val download = controller.createDownload(start.id) ?: run {
-                        result.completeExceptionally(
+                        failOnce(
                             IllegalStateException("Gecko rejected Vola download identity"),
                         )
                         cancellation?.cancel()
@@ -381,7 +392,7 @@ internal class GeckoViewExtensionChrome(
                     }
                     val info = GeckoExtensionDownloadInfo(start)
                     active = download to info
-                    result.complete(WebExtension.DownloadInitData(download, info))
+                    completeOnce(WebExtension.DownloadInitData(download, info))
                 }
 
                 @UiThread
@@ -406,7 +417,7 @@ internal class GeckoViewExtensionChrome(
                 override fun onFailed(reason: GeckoDownloadFailure) {
                     val current = active
                     if (current == null) {
-                        result.completeExceptionally(
+                        failOnce(
                             IllegalStateException("Gecko download failed: $reason"),
                         )
                     } else {
@@ -418,7 +429,7 @@ internal class GeckoViewExtensionChrome(
                     }
                 }
             },
-        ) ?: return result.completeExceptionally(
+        ) ?: return failOnce(
             IllegalStateException("Failed to start extension download"),
         )
         val activeCancellation = cancellation

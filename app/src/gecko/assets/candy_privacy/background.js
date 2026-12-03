@@ -413,14 +413,59 @@ function isPaused(policy, pageHost) {
   return pageHost && policy.pausedHosts.some((host) => hostMatches(pageHost, host));
 }
 
-function findTabPolicyForHost(pageHost) {
-  if (!pageHost) return null;
+function normalizeExactHost(host) {
+  if (typeof host !== "string") return null;
+  const normalized = host.trim().toLowerCase().replace(/\.$/, "");
+  return normalized.length > 0 ? normalized : null;
+}
+
+function findTabPolicyForHost(pageHost, cookieStoreId = null) {
+  const normalizedHost = normalizeExactHost(pageHost);
+  if (!normalizedHost) return null;
+  let matches = [];
   for (const [token, policy] of policiesByToken.entries()) {
-    if (policy?.pageHost && hostMatches(pageHost, policy.pageHost)) {
-      return { token, policy };
+    if (normalizeExactHost(policy?.pageHost) === normalizedHost) {
+      matches.push({ token, policy });
     }
   }
-  return null;
+  if (matches.length === 0) return null;
+  if (typeof cookieStoreId === "string" && cookieStoreId.length > 0) {
+    const exactStoreMatches = matches.filter(({ policy }) =>
+      typeof policy.cookieStoreId === "string" && policy.cookieStoreId === cookieStoreId,
+    );
+    if (exactStoreMatches.length > 0) {
+      matches = exactStoreMatches;
+    } else if (cookieStoreId === "firefox-private") {
+      const privateMatches = matches.filter(({ policy }) => policy.isPrivate === true);
+      if (privateMatches.length > 0) matches = privateMatches;
+    } else {
+      const regularMatches = matches.filter(({ policy }) => policy.isPrivate !== true);
+      if (regularMatches.length > 0) matches = regularMatches;
+    }
+  }
+  if (matches.length === 1) return matches[0];
+  const unpaused = matches.filter(({ policy }) => !isPaused(policy, normalizedHost));
+  const activePolicies = unpaused.length > 0 ? unpaused.map(({ policy }) => policy) : matches.map(({ policy }) => policy);
+  const blockAds = activePolicies.some((policy) => policy.blockAds === true);
+  const strictBlocking = activePolicies.some((policy) => policy.strictBlocking === true);
+  const rules = unpaused.length > 0
+    ? activePolicies.flatMap((policy) =>
+        Array.isArray(policy.rules) ? policy.rules.filter((rule) => rule?.action === "B") : [],
+      )
+    : [];
+  return {
+    token: null,
+    policy: {
+      blockAds,
+      pausedHosts: unpaused.length > 0 ? [] : (matches[0].policy.pausedHosts || []),
+      rules,
+      strictBlocking,
+      doNotTrackEnabled: matches.some(({ policy }) => policy.doNotTrackEnabled === true),
+      globalPrivacyControlEnabled: matches.some(({ policy }) => policy.globalPrivacyControlEnabled === true),
+      trimCrossSiteReferrer: matches.some(({ policy }) => policy.trimCrossSiteReferrer === true),
+      pageHost: normalizedHost,
+    },
+  };
 }
 
 function contentPolicy(policy) {
@@ -708,13 +753,34 @@ function queueEvent(token, revision, event) {
   if (!flushTimer) flushTimer = setTimeout(flushEvents, 100);
 }
 
+function postToNativePort(message) {
+  const activePort = nativePort;
+  if (!activePort) return false;
+  try {
+    activePort.postMessage(message);
+    return true;
+  } catch (_) {
+    if (nativePort === activePort) {
+      nativePort = null;
+      scheduleReconnect();
+    }
+    return false;
+  }
+}
+
 function flushEvents() {
   flushTimer = null;
-  if (!nativePort) return;
-  for (const batch of pendingEvents.values()) {
-    nativePort.postMessage({ type: "events", protocolVersion: PROTOCOL_VERSION, ...batch });
+  if (!nativePort) {
+    pendingEvents.clear();
+    return;
   }
+  const batches = Array.from(pendingEvents.values());
   pendingEvents.clear();
+  for (const batch of batches) {
+    if (!postToNativePort({ type: "events", protocolVersion: PROTOCOL_VERSION, ...batch })) {
+      break;
+    }
+  }
 }
 
 function isExtensionUrl(url) {
@@ -775,7 +841,7 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
     if (details?.type === "main_frame") return {};
     const pageHost = hostFromUrl(details?.originUrl) || hostFromUrl(details?.documentUrl);
     const documentHost = hostFromUrl(details?.documentUrl) || pageHost;
-    const matched = findTabPolicyForHost(pageHost);
+    const matched = findTabPolicyForHost(pageHost, details?.cookieStoreId);
     const matchedToken = matched ? matched.token : null;
     const effectivePolicy = matched ? matched.policy : globalBlockingPolicy;
     if (effectivePolicy.blockAds === true && (!pageHost || !isPaused(effectivePolicy, pageHost))) {
@@ -846,7 +912,7 @@ function handleBeforeSendHeaders(details) {
     policy = token && policiesByToken.get(token);
   } else {
     const pageHost = hostFromUrl(details?.originUrl) || hostFromUrl(details?.documentUrl);
-    policy = findTabPolicyForHost(pageHost)?.policy || null;
+    policy = findTabPolicyForHost(pageHost, details?.cookieStoreId)?.policy || null;
   }
   if (!policy) return {};
   return {
