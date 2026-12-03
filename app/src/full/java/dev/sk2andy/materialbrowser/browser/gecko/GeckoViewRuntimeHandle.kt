@@ -397,6 +397,11 @@ internal class GeckoViewRuntimeHandle private constructor(
     fun normalCookieBehaviorForTesting(): Int = runtime.settings.contentBlocking.cookieBehavior
 
     @VisibleForTesting
+    fun simulateContentKillForTesting(session: GeckoBrowserSession) {
+        (session as? GeckoViewBrowserSession)?.simulateContentKillForTesting()
+    }
+
+    @VisibleForTesting
     fun ensureBuiltInExtensionFixture(): GeckoResult<WebExtension> =
         runtime.webExtensionController.ensureBuiltIn(
             TEST_EXTENSION_FIXTURE_LOCATION,
@@ -1220,7 +1225,7 @@ private class GeckoViewBrowserSession(
     // A link preview's session keeps its privacy binding when a tab adopts it; only the sink moves.
     @Volatile
     private var privacyEventSink = privacyEventSink
-    private val privacyBinding: GeckoPrivacyBinding
+    private var privacyBinding: GeckoPrivacyBinding = GeckoPrivacyBinding.None
     private var toppingBinding: GeckoToppingSessionBinding = GeckoToppingSessionBinding.None
     init {
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
@@ -2117,6 +2122,7 @@ private class GeckoViewBrowserSession(
                     return
                 }
                 bootstrapNavigationActive = false
+                toppingBinding.clearDocuments()
                 if (navigationTargetUrl == null) beginNavigation(url)
                 markNavigationStarted(url)
                 invalidateDomProbe()
@@ -2171,7 +2177,7 @@ private class GeckoViewBrowserSession(
                     bootstrapNavigationActive = false
                     return
                 }
-                if (success) evictionRecovery.onRecoveredStableLoad()
+                if (success) evictionRecovery.onRecoveredStableLoad(SystemClock.elapsedRealtime())
                 finishStartedNavigation()
                 updateState { current ->
                     current.copy(
@@ -2186,45 +2192,9 @@ private class GeckoViewBrowserSession(
         if (openSession) session.open(runtime)
         session.setActive(false)
         applyEtpPolicy(initialPrivacyPolicy, null)
-        privacyBinding = privacyHost.bind(
-            session = session,
-            policy = initialPrivacyPolicy,
-            sink = { event -> this.privacyEventSink.onEvent(event) },
-            onScrollMetrics = { metrics ->
-                BrowserPerformanceTrace.section(
-                    BrowserPerformanceTrace.Phase.GeckoDocumentMetrics,
-                ) {
-                    scrollListener?.onScrollChanged(
-                        BrowserEngineScrollEvent(
-                            scrollYPx = metrics.offsetPx,
-                            source = BrowserEngineScrollEventSource.DocumentMetrics,
-                        ),
-                    )
-                }
-            },
-            onMainFrameResponse = { response ->
-                val responseUrl = BrowserUriPolicy.normalizeHttpUrl(response.url)
-                val pageUrl = currentPageUrl?.let(BrowserUriPolicy::normalizeHttpUrl)
-                if (responseUrl != null && responseUrl == pageUrl) {
-                    updateState { current -> current.copy(httpStatusCode = response.statusCode) }
-                }
-            },
-            onInlineVideoState = ::updateInlineVideoState,
-            onInlineVideoOpenRequest = { request ->
-                inlineVideoOpenRequestListener?.onOpenRequested(request)
-            },
-            onInlineVideoGestureHaptic = { haptic ->
-                inlineVideoGestureHapticListener?.onHapticRequested(haptic)
-            },
-            onLoginFieldFocus = credentialPromptBridge::onLoginFieldFocus,
-            onBound = {
-                privacyBound = true
-                loadPendingUrlIfReady()
-            },
-            onFailure = ::failPrivacyGate,
-        )
+        privacyBinding = bindPrivacyHost(initialPrivacyPolicy)
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
-            GeckoDomDiagnostics.bindProbe(session, cancel = privacyBinding::cancelDomProbe) { onResult ->
+            GeckoDomDiagnostics.bindProbe(session, cancel = { privacyBinding.cancelDomProbe() }) { onResult ->
                 val view = boundView
                 if (closed || !active || isPrivate || extensionIdentity == null || view == null || state.isLoading || state.crashed) {
                     onResult(null)
@@ -2931,14 +2901,14 @@ private class GeckoViewBrowserSession(
         this.active = active
         val recoveredFromEviction = active && evictionRecovery.onActivated()
         if (recoveredFromEviction) {
-            recoverFromEviction()
-        } else {
-            session.setActive(active)
-            // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
-            session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
+            recoverFromEviction(reconcileActiveHooks = true)
+            return
         }
+        session.setActive(active)
+        // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
+        session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
         val cookieBehaviorChanged = reconcileActiveSessionHooks(active)
-        if (!recoveredFromEviction && cookieBehaviorChanged && active && currentPageUrl != null) {
+        if (cookieBehaviorChanged && active && currentPageUrl != null) {
             reloadCurrentPage()
         }
     }
@@ -3234,8 +3204,8 @@ private class GeckoViewBrowserSession(
         pendingRestoredHistoryState?.currentUrl()?.let(::beginNavigation)
         if (evictionRecovery.isEvicted) {
             if (!active) return true
-            evictionRecovery.onActivated()
-            recoverFromEviction()
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(reconcileActiveHooks = true)
             return true
         }
         restorePendingStateIfReady()
@@ -3259,8 +3229,8 @@ private class GeckoViewBrowserSession(
                 beginNavigation(safeUrl)
                 return true
             }
-            evictionRecovery.onActivated()
-            recoverFromEviction()
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(reconcileActiveHooks = true)
         }
         invalidateCredentialPrompts(recreateHost = false)
         beginNavigation(safeUrl)
@@ -3284,16 +3254,22 @@ private class GeckoViewBrowserSession(
         val safeUrl = BrowserUriPolicy.normalizeHttpUrl(url) ?: return false
         invalidateCredentialPrompts(recreateHost = false)
         privacyFailureDescription?.let { description ->
-            failPrivacyGate(description)
-            return true
+            if (!privacyHost.isAvailable) {
+                failPrivacyGate(description)
+                return true
+            }
+            privacyFailureDescription = null
+            if (!evictionRecovery.isEvicted) {
+                rebindPrivacyHost()
+            }
         }
         pendingInitialUrl = null
         pendingFailedPageRetryUrl = safeUrl
         beginNavigation(safeUrl)
         if (evictionRecovery.isEvicted) {
             if (!active) return true
-            evictionRecovery.onActivated()
-            recoverFromEviction()
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(reconcileActiveHooks = true)
             return true
         }
         if (!runPendingFailedPageRetryIfReady()) awaitNavigationReadiness()
@@ -3317,8 +3293,14 @@ private class GeckoViewBrowserSession(
         invalidateCredentialPrompts(recreateHost = false)
         pendingFailedPageRetryUrl = null
         privacyFailureDescription?.let { description ->
-            failPrivacyGate(description)
-            return true
+            if (!privacyHost.isAvailable) {
+                failPrivacyGate(description)
+                return true
+            }
+            privacyFailureDescription = null
+            if (!evictionRecovery.isEvicted) {
+                rebindPrivacyHost()
+            }
         }
         if (evictionRecovery.isEvicted) {
             if (!active) {
@@ -3326,8 +3308,8 @@ private class GeckoViewBrowserSession(
                 beginNavigation(safeUrl)
                 return true
             }
-            evictionRecovery.onActivated()
-            recoverFromEviction()
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(reconcileActiveHooks = true)
         }
         beginNavigation(safeUrl)
         if (
@@ -3416,11 +3398,26 @@ private class GeckoViewBrowserSession(
     }
 
     override fun reload() {
-        if (closed || !privacyBound) return
+        if (closed) return
         if (evictionRecovery.isEvicted) {
             if (active) {
-                evictionRecovery.onActivated()
-                recoverFromEviction()
+                evictionRecovery.onManualLoadOrRestoreStarted()
+                recoverFromEviction(reconcileActiveHooks = true)
+            }
+            return
+        }
+        if (!privacyBound) {
+            if (privacyFailureDescription != null && privacyHost.isAvailable) {
+                val targetUrl = currentPageUrl ?: state.url
+                when {
+                    targetUrl != null && targetUrl.startsWith("moz-extension://", ignoreCase = true) ->
+                        loadExtensionUrl(targetUrl)
+                    targetUrl != null && retryFailedPage(targetUrl) -> Unit
+                    else -> {
+                        privacyFailureDescription = null
+                        rebindPrivacyHost()
+                    }
+                }
             }
             return
         }
@@ -3492,6 +3489,8 @@ private class GeckoViewBrowserSession(
         toppingBinding.close()
         toppingBinding = GeckoToppingSessionBinding.None
         privacyBinding.close()
+        privacyBinding = GeckoPrivacyBinding.None
+        privacyBound = false
         session.close()
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
             GeckoPerformanceDiagnostics.unregisterSession(session)
@@ -3746,10 +3745,70 @@ private class GeckoViewBrowserSession(
         listener?.onStateChanged(state)
     }
 
+    private fun bindPrivacyHost(policy: GeckoPrivacyPolicy): GeckoPrivacyBinding = privacyHost.bind(
+        session = session,
+        policy = policy,
+        sink = { event -> this.privacyEventSink.onEvent(event) },
+        onScrollMetrics = { metrics ->
+            BrowserPerformanceTrace.section(
+                BrowserPerformanceTrace.Phase.GeckoDocumentMetrics,
+            ) {
+                scrollListener?.onScrollChanged(
+                    BrowserEngineScrollEvent(
+                        scrollYPx = metrics.offsetPx,
+                        source = BrowserEngineScrollEventSource.DocumentMetrics,
+                    ),
+                )
+            }
+        },
+        onMainFrameResponse = { response ->
+            val responseUrl = BrowserUriPolicy.normalizeHttpUrl(response.url)
+            val pageUrl = currentPageUrl?.let(BrowserUriPolicy::normalizeHttpUrl)
+            if (responseUrl != null && responseUrl == pageUrl) {
+                updateState { current -> current.copy(httpStatusCode = response.statusCode) }
+            }
+        },
+        onInlineVideoState = ::updateInlineVideoState,
+        onInlineVideoOpenRequest = { request ->
+            inlineVideoOpenRequestListener?.onOpenRequested(request)
+        },
+        onInlineVideoGestureHaptic = { haptic ->
+            inlineVideoGestureHapticListener?.onHapticRequested(haptic)
+        },
+        onLoginFieldFocus = credentialPromptBridge::onLoginFieldFocus,
+        onBound = {
+            privacyBound = true
+            loadPendingUrlIfReady()
+        },
+        onFailure = ::failPrivacyGate,
+    )
+
+    private fun rebindPrivacyHost() {
+        privacyBinding.close()
+        privacyBinding = GeckoPrivacyBinding.None
+        privacyBound = false
+        if (privacyHost.isAvailable) {
+            privacyFailureDescription = null
+        }
+        privacyBinding = bindPrivacyHost(privacyPolicy)
+    }
+
+    @UiThread
+    internal fun simulateContentKillForTesting() {
+        if (closed) return
+        if (session.isOpen) session.close()
+        onContentProcessKilled()
+    }
+
     private fun onContentProcessKilled() {
         if (closed) return
         cancelPendingEvictionRecovery()
         invalidateDomProbe()
+        toppingBinding.clearDocuments()
+        extensionRuntime.detachChromeSession(session)
+        privacyBinding.close()
+        privacyBinding = GeckoPrivacyBinding.None
+        privacyBound = false
         activeMediaSession = null
         deactivatedMediaSession = null
         inlineVideoState = GeckoInlineVideoState(
@@ -3801,9 +3860,12 @@ private class GeckoViewBrowserSession(
             view.releaseSession()
             view.setSession(session)
         }
+        extensionIdentity?.let { extensionRuntime.attachChromeSession(session, it) }
+        toppingBinding.reattachSessionDelegate()
         if (reconcileActiveHooks && this.active) {
             reconcileActiveSessionHooks(active = true)
         }
+        rebindPrivacyHost()
         val fallbackUrl = currentPageUrl ?: state.url
         when (
             val plan = GeckoContentEvictionRecovery.chooseRestorePlan(
@@ -3814,16 +3876,23 @@ private class GeckoViewBrowserSession(
                 fallbackUrl = fallbackUrl,
             )
         ) {
-            EvictionRestorePlan.RestorePendingState -> restorePendingStateIfReady()
+            EvictionRestorePlan.RestorePendingState -> {
+                if (!restorePendingStateIfReady()) awaitNavigationReadiness()
+            }
             EvictionRestorePlan.RestoreLatestState -> {
                 latestSessionState?.let { latest ->
                     pendingRestoredSessionState = GeckoSession.SessionState(latest)
                     pendingRestoredHistoryState = pendingRestoredSessionState?.toBrowserHistoryState()
-                    restorePendingStateIfReady()
+                    if (!restorePendingStateIfReady()) awaitNavigationReadiness()
                 }
             }
-            EvictionRestorePlan.RetryFailedPage -> runPendingFailedPageRetryIfReady()
-            EvictionRestorePlan.LoadPendingInitialUrl -> loadPendingUrlIfReady()
+            EvictionRestorePlan.RetryFailedPage -> {
+                if (!runPendingFailedPageRetryIfReady()) awaitNavigationReadiness()
+            }
+            EvictionRestorePlan.LoadPendingInitialUrl -> {
+                loadPendingUrlIfReady()
+                if (pendingInitialUrl != null) awaitNavigationReadiness()
+            }
             is EvictionRestorePlan.LoadFallbackUrl -> {
                 if (plan.url.startsWith("moz-extension://", ignoreCase = true)) {
                     loadExtensionUrl(plan.url)
@@ -3844,6 +3913,11 @@ private class GeckoViewBrowserSession(
         cancelPendingEvictionRecovery()
         evictionRecovery.reset()
         invalidateDomProbe()
+        toppingBinding.clearDocuments()
+        extensionRuntime.detachChromeSession(session)
+        privacyBinding.close()
+        privacyBinding = GeckoPrivacyBinding.None
+        privacyBound = false
         pendingInitialUrl = null
         pendingFailedPageRetryUrl = null
         pendingRestoredSessionState = null

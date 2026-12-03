@@ -84,6 +84,62 @@ class CandyPrivacyHostInstrumentedTest {
     }
 
     @Test
+    fun backgroundContentKillRebindsPrivacyHostAndAllowsSubresourcesAfterRecovery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val server = FixtureServer()
+        val initialLoad = CountDownLatch(1)
+        val recoveredLoad = CountDownLatch(1)
+        val waitingForRecovery = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sawRecoveryReset = java.util.concurrent.atomic.AtomicBoolean(false)
+        lateinit var runtime: GeckoViewRuntimeHandle
+        lateinit var session: GeckoBrowserSession
+        lateinit var view: View
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            runtime = GeckoRuntimeOwner.getOrCreate(context) as GeckoViewRuntimeHandle
+            session = runtime.createSession(
+                profileId = "privacy-lmk-rebind",
+                isPrivate = false,
+                privacyPolicy = GeckoPrivacyPolicy.Disabled.copy(pageHost = PAGE_HOST),
+            )
+            view = session.createView(context)
+            session.setStateListener { state ->
+                if (!waitingForRecovery.get()) {
+                    if (state.title == ALLOWED_TITLE) initialLoad.countDown()
+                } else {
+                    if (state.title != ALLOWED_TITLE) {
+                        sawRecoveryReset.set(true)
+                    } else if (sawRecoveryReset.get()) {
+                        recoveredLoad.countDown()
+                    }
+                }
+            }
+            session.setActive(true)
+            assertTrue(session.loadUrl(server.pageUrl(PAGE_HOST)))
+        }
+
+        try {
+            assertTrue("Initial page subresource did not load", initialLoad.await(20, TimeUnit.SECONDS))
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.setActive(false)
+                runtime.simulateContentKillForTesting(session)
+                waitingForRecovery.set(true)
+                session.setActive(true)
+            }
+            assertTrue(
+                "Recovered page subresource was blocked after LMK content kill",
+                recoveredLoad.await(20, TimeUnit.SECONDS),
+            )
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.releaseView(view)
+                session.close()
+            }
+            server.close()
+        }
+    }
+
+    @Test
     fun thirdPartyCookieSettingBlocksGloballyAndAllowsConfirmedSiteException() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val server = FixtureServer()

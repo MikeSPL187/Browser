@@ -88,6 +88,10 @@ internal interface GeckoPrivacyBinding {
     fun actOnDistraction(action: DistractionAction) = Unit
 
     fun close()
+
+    companion object {
+        val None: GeckoPrivacyBinding = closedBinding()
+    }
 }
 
 internal interface GeckoPrivacySessionHandle {
@@ -328,6 +332,9 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         }
     }
 
+    val isAvailable: Boolean
+        get() = failureDescription == null
+
     fun runAfterInitialization(action: (Boolean) -> Unit) {
         when {
             initializationComplete -> action(true)
@@ -429,12 +436,19 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         }
         runWhenReady(binding) {
             if (bindings[token] !== binding) return@runWhenReady
-            val installed = extension ?: return@runWhenReady
-            session.setMessageDelegate(
-                installed,
-                SessionMessageDelegate(binding),
-                CandyPrivacyHostContract.NATIVE_APP,
-            )
+            val delegateFailure = extension?.let { installed ->
+                runCatching {
+                    session.setMessageDelegate(
+                        installed,
+                        SessionMessageDelegate(binding),
+                        CandyPrivacyHostContract.NATIVE_APP,
+                    )
+                }.exceptionOrNull()
+            }
+            if (delegateFailure != null) {
+                failBinding(binding, delegateFailure)
+                return@runWhenReady
+            }
             publish(binding, policy)
         }
         return object : GeckoPrivacyBinding {
@@ -640,11 +654,13 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 binding.bound = null
                 binding.failed = null
                 extension?.let { installed ->
-                    session.setMessageDelegate(
-                        installed,
-                        null,
-                        CandyPrivacyHostContract.NATIVE_APP,
-                    )
+                    runCatching {
+                        session.setMessageDelegate(
+                            installed,
+                            null,
+                            CandyPrivacyHostContract.NATIVE_APP,
+                        )
+                    }
                 }
                 port?.postMessage(
                     JSONObject()
@@ -1524,7 +1540,8 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         cancelTimeout(binding)
         val timeout = Runnable {
             if (bindings[binding.token] === binding) {
-                fail(
+                failBinding(
+                    binding,
                     IllegalStateException(
                         "Candy Privacy host timed out during $phase",
                     ),
@@ -1534,6 +1551,74 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         binding.timeout = timeout
         edge.postDelayed(timeout, BINDING_TIMEOUT_MILLIS)
     }
+
+    private fun failBinding(binding: Binding, error: Throwable) {
+        if (bindings.remove(binding.token) !== binding) return
+        cancelPendingInlineVideoOpen(binding)
+        val pendingForBinding = mutableListOf<PendingReadyAction>()
+        val pendingIterator = pendingUntilReady.iterator()
+        while (pendingIterator.hasNext()) {
+            val pending = pendingIterator.next()
+            if (pending.binding === binding) {
+                pendingIterator.remove()
+                pendingForBinding += pending
+            }
+        }
+        endDistractionPicking(binding)
+        binding.domProbe?.cancel()
+        binding.textInputOcclusionProbe?.cancel()
+        cancelTimeout(binding)
+        clearPictureInPicturePreparationRequest(binding)?.invoke(null)
+        clearPictureInPictureRestorationRequest(binding)?.invoke(false)
+        clearInlineVideoPresentationRequest(binding)?.invoke(false)
+        clearDeferredInlineVideoPresentationResult(binding)?.invoke(false)
+        if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && bindings.isEmpty()) {
+            GeckoPerformanceDiagnostics.removeStateListener(performanceDiagnosticsStateListener)
+            GeckoPerformanceDiagnostics.removeGapListener(performanceDiagnosticsGapListener)
+        }
+        val readerResult = clearReaderRequest(binding)
+        val policyCallbacks = binding.policyReadyCallbacks.toList()
+        binding.policyReadyCallbacks.clear()
+        val sessionCallbacks = binding.sessionReadyCallbacks.toList()
+        binding.sessionReadyCallbacks.clear()
+        binding.bound = null
+        val onFailure = binding.failed
+        binding.failed = null
+        extension?.let { installed ->
+            runCatching {
+                binding.session.setMessageDelegate(
+                    installed,
+                    null,
+                    CandyPrivacyHostContract.NATIVE_APP,
+                )
+            }
+        }
+        port?.postMessage(
+            JSONObject()
+                .put("type", "remove")
+                .put("protocolVersion", CandyPrivacyHostContract.PROTOCOL_VERSION)
+                .put("token", binding.token),
+        )
+        val description = error.message
+            ?.takeIf(String::isNotBlank)
+            ?.take(MAX_FAILURE_DESCRIPTION_CHARS)
+            ?: PRIVACY_FAILURE_DESCRIPTION
+        onFailure?.invoke(description)
+        policyCallbacks.forEach { callback -> callback() }
+        readerResult?.invoke(null)
+        sessionCallbacks.forEach { callback -> callback() }
+        pendingForBinding.forEach { pending -> pending.onUnavailable() }
+        edge.logError(TAG, "Candy Privacy binding timed out", error)
+    }
+
+    internal fun markReadyForTesting() {
+        extensionRulesReady = true
+        hostPermissionsReady = true
+        webRtcPolicyReady = true
+        releaseIfReady()
+    }
+
+    internal fun activeBindingCountForTesting(): Int = bindings.size
 
     private fun refreshTimeout(binding: Binding) {
         val phase = when {
@@ -1778,7 +1863,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
 }
 
 private fun closedBinding(): GeckoPrivacyBinding = object : GeckoPrivacyBinding {
-    override fun update(policy: GeckoPrivacyPolicy, onReady: () -> Unit) = Unit
+    override fun update(policy: GeckoPrivacyPolicy, onReady: () -> Unit) = onReady()
 
     override fun extractPageForReader(onResult: (String?) -> Unit) = onResult(null)
 

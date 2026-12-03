@@ -110,6 +110,9 @@ internal object SystemWebViewTopInsetBridge {
               if (globalThis.__candySystemTopInsetBridgeInstalled) return;
               const bridge = globalThis.$NAME;
               if (!bridge || typeof bridge.postMessage !== "function") return;
+              const stringify = JSON.stringify;
+              const parse = JSON.parse;
+              const post = bridge.postMessage.bind(bridge);
               globalThis.__candySystemTopInsetBridgeInstalled = true;
               const token = "$token";
               const state = $initialJson;
@@ -124,7 +127,7 @@ internal object SystemWebViewTopInsetBridge {
                 nativeTopHeaderEnabled: () => state.nativeTopHeaderEnabled,
                 performanceDiagnosticsEnabled: () => state.performanceDiagnosticsEnabled,
                 fallbackToNative: (generation, revision, themeColor, isTopHeader) => {
-                  bridge.postMessage(JSON.stringify({
+                  post(stringify({
                     v: 1,
                     token,
                     type: "fallback",
@@ -135,7 +138,7 @@ internal object SystemWebViewTopInsetBridge {
                   }));
                 },
                 readerAvailable: (available) => {
-                  bridge.postMessage(JSON.stringify({
+                  post(stringify({
                     v: 1,
                     token,
                     type: "reader-available",
@@ -150,7 +153,7 @@ internal object SystemWebViewTopInsetBridge {
                 bridge.addEventListener("message", (event) => {
                   let msg;
                   try {
-                    msg = typeof event?.data === "string" ? JSON.parse(event.data) : event?.data;
+                    msg = typeof event?.data === "string" ? parse(event.data) : event?.data;
                   } catch (_) {
                     return;
                   }
@@ -179,7 +182,7 @@ internal object SystemWebViewTopInsetBridge {
                   globalThis.__candyReportReaderAvailable?.();
                 });
               }
-              bridge.postMessage(JSON.stringify({ v: 1, token, type: "ready" }));
+              post(stringify({ v: 1, token, type: "ready" }));
             })();
         """.trimIndent()
     }

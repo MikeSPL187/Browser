@@ -80,12 +80,29 @@ internal object UserScriptInjection {
             checkNotNull(dependency.source)
         }
         val userSource = buildString(
-            script.source.length + apiSource.length + requiredSource.length + 128,
+            script.source.length + apiSource.length + requiredSource.length + 512,
         ) {
             append("if (this[")
                 .append(marker)
                 .append("] !== true) throw 0;\n")
-                .append(apiSource)
+            if (script.runAt == UserScriptRunAt.DocumentEnd) {
+                append(
+                    """
+                    if (!(() => {
+                        "use strict";
+                        const __candyUrl = String(window.location.href);
+                        const __candyMatchUrl = __candyUrl.split("#", 1)[0];
+                        const __candyTestMatch = (__candyPattern) => new RegExp(__candyPattern).test(__candyMatchUrl);
+                        const __candyTestFullUrl = (__candyPattern) => new RegExp(__candyPattern).test(__candyUrl);
+                        return (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+                            ($matchArray.some(__candyTestMatch) || $includeArray.some(__candyTestFullUrl)) &&
+                            !$excludeArray.some(__candyTestFullUrl);
+                    })()) throw 0;
+                    """.trimIndent(),
+                )
+                append('\n')
+            }
+            append(apiSource)
                 .append('\n')
                 .append(requiredSource)
                 .append('\n')

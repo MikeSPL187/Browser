@@ -705,7 +705,7 @@ private class SystemWebViewBrowserEngineSession(
             BrowserEngineCommandType.Load -> {
                 if (evictionRecovery.isEvicted || webViewDestroyed) {
                     evictionRecovery.onManualLoadOrRestoreStarted()
-                    recoverFromEviction(restorePreviousPage = false)
+                    recoverFromEviction(restorePreviousPage = false, preserveHistoryBundle = true)
                 }
                 clearSafeBrowsingRollbackState()
                 loadDirectUrl(requireNotNull(command.address))
@@ -716,7 +716,7 @@ private class SystemWebViewBrowserEngineSession(
                 ) ?: return
                 if (evictionRecovery.isEvicted || webViewDestroyed) {
                     evictionRecovery.onManualLoadOrRestoreStarted()
-                    recoverFromEviction(restorePreviousPage = false)
+                    recoverFromEviction(restorePreviousPage = false, preserveHistoryBundle = true)
                     clearSafeBrowsingRollbackState()
                     loadDirectUrl(safeUrl)
                     return
@@ -733,7 +733,7 @@ private class SystemWebViewBrowserEngineSession(
                 ) ?: return
                 if (evictionRecovery.isEvicted || webViewDestroyed) {
                     evictionRecovery.onManualLoadOrRestoreStarted()
-                    recoverFromEviction(restorePreviousPage = false)
+                    recoverFromEviction(restorePreviousPage = false, preserveHistoryBundle = true)
                     clearSafeBrowsingRollbackState()
                     loadDirectUrl(safeUrl)
                     return
@@ -1407,7 +1407,10 @@ private class SystemWebViewBrowserEngineSession(
         pendingEvictionRecoveryRunnable = null
     }
 
-    private fun recoverFromEviction(restorePreviousPage: Boolean = true) {
+    private fun recoverFromEviction(
+        restorePreviousPage: Boolean = true,
+        preserveHistoryBundle: Boolean = restorePreviousPage,
+    ) {
         cancelPendingEvictionRecovery()
         if (closed) return
         if (!webViewDestroyed) {
@@ -1433,10 +1436,11 @@ private class SystemWebViewBrowserEngineSession(
         val fallbackUrl = evictedFallbackUrl
         evictedStateBundle = null
         evictedFallbackUrl = null
-        if (!restorePreviousPage) return
+        if (!restorePreviousPage && !preserveHistoryBundle) return
         val restoredFromBundle = savedBundle?.let { bundle ->
             runCatching { replacement.restoreState(bundle) != null }.getOrDefault(false)
         } == true
+        if (!restorePreviousPage) return
         if (!restoredFromBundle) {
             fallbackUrl?.let(BrowserUriPolicy::normalizeHttpUrl)?.let(::loadDirectUrl)
         }
@@ -1739,7 +1743,7 @@ private class SystemWebViewBrowserEngineSession(
             mainFrameUrlSnapshot.set(
                 SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
             )
-            toppingRuntime.clearMenuCommands(webView)
+            toppingRuntime.clearMenuCommands(webView, startingUrl = url)
             latestMediaState = GeckoMediaSessionState()
             mediaStateListener?.onStateChanged(latestMediaState)
             updateFullscreenState(false)
@@ -1807,7 +1811,7 @@ private class SystemWebViewBrowserEngineSession(
                 null
             }
             if (!lastLoadFailed) {
-                evictionRecovery.onRecoveredStableLoad()
+                evictionRecovery.onRecoveredStableLoad(SystemClock.elapsedRealtime())
             }
             publish(
                 if (lastLoadFailed) {
