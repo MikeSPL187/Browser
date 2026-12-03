@@ -143,5 +143,51 @@ class V5BottomBarTest {
         assertEquals(-500f, combined.translationX, 0.0001f)
         assertEquals(-40f, combined.translationY, 0.0001f)
         assertEquals(1f, combined.cornerFraction, 0.0001f)
+
+        val topDocked = composeViewportGestureTransform(
+            dragOffsetPx = 0f,
+            travelDistancePx = 1000f,
+            hasAdjacentTab = false,
+            overviewProgress = 1f,
+            viewportHeightPx = 1000f,
+            dockAtTop = true,
+        )
+        assertEquals(40f, topDocked.translationY, 0.0001f)
+    }
+
+    @Test
+    fun `capsule accessory layout drops mirror spacers and spills secondary icons on narrow phones`() {
+        val phone360 = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 224f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = true,
+        )
+        assertEquals(true, phone360.showRead)
+        assertEquals(false, phone360.showHidden)
+        assertEquals(false, phone360.mirrorRead)
+        assertEquals(false, phone360.mirrorHidden)
+
+        val phone412 = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 276f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = true,
+        )
+        assertEquals(true, phone412.showRead)
+        assertEquals(true, phone412.showHidden)
+        assertEquals(false, phone412.mirrorRead)
+        assertEquals(false, phone412.mirrorHidden)
+
+        val wide = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 420f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = true,
+        )
+        assertEquals(true, wide.showRead)
+        assertEquals(true, wide.showHidden)
+        assertEquals(true, wide.mirrorRead)
+        assertEquals(true, wide.mirrorHidden)
     }
 }

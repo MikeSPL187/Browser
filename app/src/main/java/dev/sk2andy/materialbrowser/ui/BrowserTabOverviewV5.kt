@@ -222,6 +222,12 @@ private fun OverviewContent(
     } else {
         V5TabOverviewRules.visibleTabs(activeTabsModel, privateSegment, query, hidden)
     }
+    val previewCache = remember { HashMap<Bitmap, ImageBitmap>() }
+    val faviconCache = remember { HashMap<Bitmap, ImageBitmap>() }
+    val activePreviewBitmaps = controller.previews.values.toSet()
+    val activeFaviconBitmaps = controller.favicons.values.toSet()
+    previewCache.keys.retainAll(activePreviewBitmaps)
+    faviconCache.keys.retainAll(activeFaviconBitmaps)
     val cards = visibleModel.mapNotNull { item ->
         val tab = allTabsById[item.id] ?: return@mapNotNull null
         val otherProfile = tab.profileId != controller.activeProfileId
@@ -230,8 +236,12 @@ private fun OverviewContent(
             title = displayTabTitle(tab),
             selected = tab.id == controller.selectedTabId,
             // A private tab's page is not shown in the overview, as in the current one.
-            preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito || it.isRecycled }?.asImageBitmap(),
-            favicon = controller.favicons[tab.id]?.takeUnless(Bitmap::isRecycled)?.asImageBitmap(),
+            preview = controller.previews[tab.id]?.takeUnless { tab.isIncognito || it.isRecycled }?.let { bitmap ->
+                previewCache.getOrPut(bitmap) { bitmap.asImageBitmap() }
+            },
+            favicon = controller.favicons[tab.id]?.takeUnless(Bitmap::isRecycled)?.let { bitmap ->
+                faviconCache.getOrPut(bitmap) { bitmap.asImageBitmap() }
+            },
             closable = TabDeletionRules.canDelete(tab),
             profileBadge = item.profileName.takeIf { otherProfile },
         )
@@ -444,7 +454,9 @@ private fun OverviewContent(
     // segment's cards in front (О-1). The title keeps its count while the sheet lowers, so it never
     // reads «Close 0 tabs»; the pinned-tabs note shows only where pinned tabs stay.
     var shownCount by remember { mutableIntStateOf(1) }
-    if (closeAllIds.isNotEmpty()) shownCount = closeAllIds.size
+    LaunchedEffect(closeAllIds.size) {
+        if (closeAllIds.isNotEmpty()) shownCount = closeAllIds.size
+    }
     val pinnedStay = cards.any { !it.closable }
     VolaV5Theme(dark = darkShell, privateBrowsing = privateSegment) {
         V5PromptSheet(

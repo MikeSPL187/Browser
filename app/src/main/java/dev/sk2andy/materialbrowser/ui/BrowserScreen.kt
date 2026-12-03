@@ -490,11 +490,13 @@ internal fun BrowserScreen(
     val settleOverviewGesture: () -> Unit = {
         overviewGestureSettleJob?.cancel()
         overviewGestureSettleJob = overviewGestureScope.launch {
-            val settleProgress = Animatable(overviewGestureProgress.floatValue)
-            settleProgress.updateBounds(lowerBound = 0f, upperBound = 1f)
-            settleProgress.animateTo(
+            if (!dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion.animationsEnabled) {
+                overviewGestureProgress.floatValue = 0f
+                return@launch
+            }
+            Animatable(overviewGestureProgress.floatValue).apply { updateBounds(0f, 1f) }.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
+                animationSpec = dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion.overviewEnter.spec(),
             ) { overviewGestureProgress.floatValue = value }
         }
     }
@@ -1153,7 +1155,7 @@ internal fun BrowserScreen(
         addressBarCompactShown = addressBarCompactShown,
         browserHeightPx = viewportHeightPx,
         tabletChromeVisible = chromeLayout.tabletChromeVisible,
-        compactBarAtTop = chromeLayout.compactBarAtTop,
+        compactBarAtTop = chromeLayout.compactBarAtTop, topBarBottomPx = tabletState.compactTopBarBottomPx,
     )
     val onTabsAction: () -> Unit = {
         if (addressEditorVisible) {
@@ -1187,7 +1189,7 @@ internal fun BrowserScreen(
             .hiddenUnderModal(controller.contentActions.isLinkPeekVisible || LocalBrowserUnderFirstRun.current).linkGlancePageScale(),
     ) {
         CompositionLocalProvider(LocalProfileWallpaper provides profileWallpaperRuntime, ProfileAccentV5 provides controller.v5Accent) {
-            Column(modifier = Modifier.fillMaxSize().hiddenUnderModal(settingsVisible || tabOverviewVisible || snoozedTabsVisible || (addressEditorVisible && !showInteractiveBlankStart))) {
+            Column(modifier = Modifier.fillMaxSize().hiddenUnderModal(settingsVisible || tabOverviewVisible || snoozedTabsVisible || readerStudioSession != null || filterStudioVisible || (addressEditorVisible && !showInteractiveBlankStart))) {
                 if (showFirefoxExtensionOptionsChrome) {
                     FirefoxExtensionOptionsTopBar(title = requireNotNull(firefoxExtensionOptionsTitle), onBack = controller::goBack)
                 }
@@ -1218,13 +1220,13 @@ internal fun BrowserScreen(
                             rootHeightPx = if (contentFramed) (viewportHeightPx - contentFrame.topPx - contentFrame.bottomPx).coerceAtLeast(0f) else viewportHeightPx,
                             // Inside the card nothing overlaps the page from below.
                             bottomBarTopPx = if (contentFramed) framedBottomBarTopPx else bottomBarTopPx,
-                            contentFramed = contentFramed, handoff = tabHandoff, handoffAlpha = tabHandoffAlpha.value,
+                            contentFramed = contentFramed, handoff = tabHandoff, handoffAlpha = tabHandoffAlpha::value,
                             liveFrameTabId = liveFrameTabId, tabOverviewVisible = tabOverviewVisible, onLiveFrame = reportLiveFrame,
                             onFavorite = { url -> addressEditorVisible = false; controller.submitAddress(url) },
                             onRetry = controller::retryFailedPage,
                             onBlurTargetAttached = { browserContentBlurTarget = it },
                             onBlurTargetReleased = { if (browserContentBlurTarget === it) browserContentBlurTarget = null },
-                            topChromeCoversStatusBar = chromeLayout.topChromeCoversStatusBar,
+                            topChromeCoversStatusBar = chromeLayout.topChromeCoversStatusBar, dockAtTop = chromeLayout.compactBarAtTop,
                             newTabTopInsetOverride = rememberBrowserNewTabTopInsetOverride(chromeLayout),
                             overviewGestureProgress = overviewGestureProgress,
                         ) }
@@ -1501,9 +1503,7 @@ internal fun BrowserScreen(
             controller = controller,
             visible = settingsVisible,
             destination = settingsDestination,
-            predictiveBackCommitted = predictiveBackState.settings.committed,
-            predictiveBackProgress = predictiveBackState.settings.progress.value,
-            predictiveBackEdgeSign = predictiveBackState.settings.edgeSign,
+            predictiveBackChannel = predictiveBackState.settings,
             selectedTab = selectedTab,
             onDestinationChanged = { settingsDestination = it },
             onOpenPrivacyXRay = {

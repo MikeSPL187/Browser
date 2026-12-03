@@ -882,7 +882,7 @@ private fun Toolbar(
  */
 @Composable
 private fun rememberOverviewEntrance(order: Int, openedAt: Long): Animatable<Float, AnimationVector1D> {
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     val entrance = remember {
         val opening = SystemClock.uptimeMillis() - openedAt < V5Motion.OVERVIEW_ENTRANCE_WINDOW_MILLIS
         Animatable(if (animated && opening) 0f else 1f)

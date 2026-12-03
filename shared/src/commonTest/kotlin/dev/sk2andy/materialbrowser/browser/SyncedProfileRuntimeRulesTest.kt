@@ -292,6 +292,27 @@ class SyncedProfileRuntimeRulesTest {
         assertTrue(result.removedRuntimeTabIds.isEmpty())
     }
 
+    @Test
+    fun `reconcile drops remote tabs with non-http urls`() {
+        val valid = tab("ok", 0, "https://example.com/")
+        val bad = tab("bad", 1, "javascript:alert(1)")
+
+        val remote = SyncedProfileRuntimeRules.reconcile(
+            profile = profile(tabs = listOf(valid, bad)),
+            existingTabs = emptyList(),
+            nowMillis = 10,
+        )
+        assertEquals(listOf("https://example.com/"), remote.tabs.map(BrowserTab::url))
+
+        val linked = SyncedProfileRuntimeRules.reconcileLinkedProfile(
+            profile = profile(tabs = listOf(valid, bad)),
+            localProfileId = "personal",
+            existingTabs = emptyList(),
+            nowMillis = 10,
+        )
+        assertEquals(listOf("https://example.com/"), linked.tabs.map(BrowserTab::url))
+    }
+
     private fun profile(tabs: List<SyncTab> = emptyList()) = SyncProfile(
         deviceId = "desktop",
         displayName = "Workstation",

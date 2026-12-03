@@ -102,29 +102,41 @@ internal fun RecoveryPhraseV5(words: List<String>, onDone: () -> Unit, onBack: (
         onBack = onBack,
     ) {
         val rows = (words.size + PHRASE_COLUMNS - 1) / PHRASE_COLUMNS
-        Column(
+        Row(
             Modifier
                 .padding(horizontal = V5Spacing.marginPhone)
                 .fillMaxWidth()
                 .clip(V5Theme.shapes.m)
                 .background(colors.surface)
                 .padding(V5Spacing.space4),
-            verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space3),
         ) {
-            repeat(rows) { row ->
-                Row {
-                    repeat(PHRASE_COLUMNS) { column ->
-                        val index = column * rows + row
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            if (index < words.size) {
-                                Text(
-                                    "${index + 1}",
-                                    style = V5Theme.type.footnote,
-                                    color = colors.labelSecondary,
-                                    modifier = Modifier.width(V5Spacing.space6),
-                                )
-                                Text(words[index], style = V5Theme.type.headline, fontFamily = FontFamily.Monospace, color = colors.label)
-                            }
+            repeat(PHRASE_COLUMNS) { column ->
+                val start = column * rows
+                val end = minOf(start + rows, words.size)
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
+                ) {
+                    for (index in start until end) {
+                        Row(
+                            modifier = Modifier.semantics(mergeDescendants = true) {},
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                style = V5Theme.type.footnote,
+                                color = colors.labelSecondary,
+                                modifier = Modifier
+                                    .widthIn(min = V5Spacing.space6)
+                                    .padding(end = V5Spacing.space2),
+                            )
+                            Text(
+                                words[index],
+                                style = V5Theme.type.headline,
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.label,
+                            )
                         }
                     }
                 }

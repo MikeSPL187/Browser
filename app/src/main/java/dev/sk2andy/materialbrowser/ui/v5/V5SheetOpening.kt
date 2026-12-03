@@ -21,3 +21,33 @@ private class SheetOpening {
     var count = 0
     var shown = false
 }
+
+/**
+ * Keeps the last non-null request visible while a sheet slides away and bumps [opening]
+ * synchronously on each new or reopened request, avoiding a 1-frame flash of previous sheet state.
+ */
+internal data class V5SheetRequest<T : Any>(
+    val value: T,
+    val opening: Int,
+)
+
+@Composable
+internal fun <T : Any> rememberSheetRequest(request: T?): V5SheetRequest<T>? {
+    val tracker = remember { SheetRequestTracker<T>() }
+    if (request != tracker.active) {
+        tracker.active = request
+        if (request != null) {
+            tracker.shown = request
+            tracker.opening++
+        }
+    }
+    val value = request ?: tracker.shown ?: return null
+    return V5SheetRequest(value = value, opening = tracker.opening)
+}
+
+/** Not state: updated synchronously during composition alongside [rememberSheetOpening]. */
+private class SheetRequestTracker<T : Any> {
+    var active: T? = null
+    var shown: T? = null
+    var opening = 0
+}

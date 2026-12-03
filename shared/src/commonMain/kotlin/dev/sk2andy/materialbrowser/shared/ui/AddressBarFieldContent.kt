@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -97,21 +98,11 @@ fun AddressBarFieldContent(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             } else if (ghostCompletion != null) {
-                                Row {
-                                    Text(
-                                        editValue.text,
-                                        color = Color.Transparent,
-                                        maxLines = 1,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                    Text(
-                                        ghostCompletion.drop(editValue.text.length),
-                                        color = secondaryContentColor.copy(alpha = 0.58f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Clip,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                }
+                                GhostCompletionOverlay(
+                                    typedText = editValue.text,
+                                    ghostSuffix = ghostCompletion.drop(editValue.text.length),
+                                    secondaryContentColor = secondaryContentColor,
+                                )
                             }
                             innerTextField()
                         }
@@ -123,6 +114,7 @@ fun AddressBarFieldContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = displayText,
+                    color = contentColor,
                     modifier = displayTextModifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -138,5 +130,28 @@ fun AddressBarFieldContent(
                 displayTrailingContent()
             }
         }
+    }
+}
+
+@Composable
+private fun GhostCompletionOverlay(
+    typedText: String,
+    ghostSuffix: String,
+    secondaryContentColor: Color,
+) {
+    Row(modifier = Modifier.clearAndSetSemantics {}) {
+        Text(
+            typedText,
+            color = Color.Transparent,
+            maxLines = 1,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Text(
+            ghostSuffix,
+            color = secondaryContentColor.copy(alpha = 0.58f),
+            maxLines = 1,
+            overflow = TextOverflow.Clip,
+            style = MaterialTheme.typography.bodyLarge,
+        )
     }
 }

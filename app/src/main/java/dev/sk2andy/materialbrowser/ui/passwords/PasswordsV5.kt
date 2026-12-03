@@ -1,19 +1,26 @@
 package dev.sk2andy.materialbrowser.ui.passwords
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,10 +43,14 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.credentials.PasskeyAvailability
 import dev.sk2andy.materialbrowser.browser.credentials.TotpCodes
@@ -48,6 +59,7 @@ import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.V5PromptTheme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Elevation
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
@@ -90,6 +102,9 @@ internal fun PasswordsLockedV5(
     unlocking: Boolean = false,
 ) {
     var erasing by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        if (busy) erasing = false
+    }
     V5PromptTheme {
         Box(Modifier.fillMaxSize()) {
             V5StatePage(
@@ -106,10 +121,16 @@ internal fun PasswordsLockedV5(
                     busyLabel = stringResource(R.string.passwords_unlocking),
                 ),
                 secondary = listOf(
-                    V5StateAction(stringResource(R.string.passwords_recover), onRecover, testTag = PasswordsTestTags.Recover),
+                    V5StateAction(
+                        stringResource(R.string.passwords_recover),
+                        onRecover,
+                        enabled = !busy,
+                        testTag = PasswordsTestTags.Recover,
+                    ),
                     V5StateAction(
                         stringResource(R.string.passwords_erase_locked),
                         { erasing = true },
+                        enabled = !busy,
                         testTag = PasswordsTestTags.Erase,
                         destructive = true,
                     ),
@@ -153,7 +174,14 @@ internal fun PasswordsListV5(
     var query by rememberSaveable { mutableStateOf("") }
     var erasing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        if (busy) {
+            erasing = false
+            exporting = false
+        }
+    }
     val visible = remember(logins, query) { PasswordsRules.filter(logins, query) }
+    val grouped = remember(visible) { PasswordsRules.byLetter(visible) }
     V5PromptTheme {
         val colors = V5Theme.colors
         Column(Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding()) {
@@ -165,78 +193,134 @@ internal fun PasswordsListV5(
                     Icon(VolaIcons.Add, contentDescription = stringResource(R.string.passwords_add), tint = colors.accent)
                 }
             }
-            Column(
-                Modifier
+            LazyColumn(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = V5Spacing.space2, bottom = V5Spacing.space8)
+                    .weight(1f)
                     .testTag(PasswordsTestTags.List),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+                contentPadding = PaddingValues(top = V5Spacing.space2, bottom = V5Spacing.space8),
             ) {
-                V5SearchField(
-                    query = query,
-                    onQueryChange = { query = it.take(MAX_QUERY_LENGTH) },
-                    hint = stringResource(R.string.passwords_search),
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone).fillMaxWidth(),
-                    fieldModifier = Modifier.testTag(PasswordsTestTags.Search),
-                )
+                item(key = "search") {
+                    V5SearchField(
+                        query = query,
+                        onQueryChange = { query = it.take(MAX_QUERY_LENGTH) },
+                        hint = stringResource(R.string.passwords_search),
+                        modifier = Modifier
+                            .padding(horizontal = V5Spacing.marginPhone)
+                            .padding(bottom = V5Spacing.space6)
+                            .fillMaxWidth(),
+                        fieldModifier = Modifier.testTag(PasswordsTestTags.Search),
+                    )
+                }
                 if (query.isBlank()) {
-                    if (logins.isNotEmpty()) HealthCard(health, onHealth)
-                    V5ListGroup {
-                        V5ListRow(
-                            title = stringResource(R.string.passwords_import_entry),
-                            icon = V5RowIcon(VolaIcons.UploadFile, V5Tile.Blue),
-                            trailing = V5RowTrailing.Chevron,
-                            onClick = onImport,
-                            modifier = Modifier.testTag(PasswordsTestTags.Import),
-                        )
-                        if (onExport != null && logins.isNotEmpty()) {
-                            V5ListRow(
-                                title = stringResource(R.string.passwords_export_entry),
-                                icon = V5RowIcon(VolaIcons.Download, V5Tile.Gray),
-                                trailing = V5RowTrailing.Chevron,
-                                enabled = !busy,
-                                onClick = { exporting = true },
-                                modifier = Modifier.testTag(PasswordsTestTags.Export),
-                            )
+                    if (logins.isNotEmpty()) {
+                        item(key = "health") {
+                            Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                                HealthCard(health, onHealth)
+                            }
                         }
-                        if (onSystemAutofill != null) {
-                            V5ListRow(
-                                title = stringResource(R.string.passwords_system_autofill_title),
-                                subtitle = stringResource(
-                                    if (systemAutofillEnabled) {
-                                        R.string.passwords_system_autofill_enabled
-                                    } else {
-                                        R.string.passwords_system_autofill_disabled
-                                    },
-                                ),
-                                icon = V5RowIcon(VolaIcons.Key, V5Tile.Teal),
-                                trailing = V5RowTrailing.Chevron,
-                                enabled = !busy,
-                                onClick = onSystemAutofill,
-                                modifier = Modifier.testTag(PasswordsTestTags.SystemAutofill),
-                            )
+                    }
+                    item(key = "actions") {
+                        Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                            V5ListGroup {
+                                V5ListRow(
+                                    title = stringResource(R.string.passwords_import_entry),
+                                    icon = V5RowIcon(VolaIcons.UploadFile, V5Tile.Blue),
+                                    trailing = V5RowTrailing.Chevron,
+                                    onClick = onImport,
+                                    modifier = Modifier.testTag(PasswordsTestTags.Import),
+                                )
+                                if (onExport != null && logins.isNotEmpty()) {
+                                    V5ListRow(
+                                        title = stringResource(R.string.passwords_export_entry),
+                                        icon = V5RowIcon(VolaIcons.Download, V5Tile.Gray),
+                                        trailing = V5RowTrailing.Chevron,
+                                        enabled = !busy,
+                                        onClick = { exporting = true },
+                                        modifier = Modifier.testTag(PasswordsTestTags.Export),
+                                    )
+                                }
+                                if (onSystemAutofill != null) {
+                                    V5ListRow(
+                                        title = stringResource(R.string.passwords_system_autofill_title),
+                                        subtitle = stringResource(
+                                            if (systemAutofillEnabled) {
+                                                R.string.passwords_system_autofill_enabled
+                                            } else {
+                                                R.string.passwords_system_autofill_disabled
+                                            },
+                                        ),
+                                        icon = V5RowIcon(VolaIcons.Key, V5Tile.Teal),
+                                        trailing = V5RowTrailing.Chevron,
+                                        enabled = !busy,
+                                        onClick = onSystemAutofill,
+                                        modifier = Modifier.testTag(PasswordsTestTags.SystemAutofill),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                ListNotes(systemFillNote, passkeyNote)
+                if (systemFillNote || passkeyNote != null) {
+                    item(key = "notes") {
+                        Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                            ListNotes(systemFillNote, passkeyNote)
+                        }
+                    }
+                }
                 if (visible.isEmpty()) {
-                    val searching = query.isNotBlank()
-                    EmptyNote(
-                        title = stringResource(if (searching) R.string.passwords_no_results else R.string.passwords_empty_title),
-                        body = stringResource(if (searching) R.string.passwords_no_results_body else R.string.passwords_empty_body),
-                    )
+                    item(key = "empty") {
+                        val searching = query.isNotBlank()
+                        Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                            EmptyNote(
+                                title = stringResource(if (searching) R.string.passwords_no_results else R.string.passwords_empty_title),
+                                body = stringResource(if (searching) R.string.passwords_no_results_body else R.string.passwords_empty_body),
+                            )
+                        }
+                    }
                 } else {
-                    Text(
-                        stringResource(R.string.passwords_all_count, visible.size),
-                        style = V5Theme.type.footnote.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.labelSecondary,
-                        modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
-                    )
+                    item(key = "count") {
+                        Text(
+                            stringResource(R.string.passwords_all_count, visible.size),
+                            style = V5Theme.type.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelSecondary,
+                            modifier = Modifier
+                                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                                .padding(bottom = V5Spacing.space4),
+                        )
+                    }
                     // Under each site's first letter, as the canvas and Safari's list.
-                    PasswordsRules.byLetter(visible).forEach { (letter, group) ->
-                        V5ListGroup(header = letter, dividerInset = V5ListDefaults.dividerInsetText) {
-                            group.forEach { login ->
+                    grouped.forEach { (letter, group) ->
+                        item(key = "header:$letter") {
+                            Text(
+                                letter,
+                                style = V5Theme.type.caption,
+                                color = colors.labelSecondary,
+                                modifier = Modifier
+                                    .padding(
+                                        start = V5Spacing.marginPhone + V5Spacing.space4,
+                                        end = V5Spacing.marginPhone + V5Spacing.space4,
+                                        bottom = V5Spacing.space2,
+                                    )
+                                    .semantics { heading() },
+                            )
+                        }
+                        itemsIndexed(group, key = { _, login -> login.id }) { index, login ->
+                            val first = index == 0
+                            val last = index == group.lastIndex
+                            val shape = RoundedCornerShape(
+                                topStart = if (first) V5Shapes.radiusL else 0.dp,
+                                topEnd = if (first) V5Shapes.radiusL else 0.dp,
+                                bottomStart = if (last) V5Shapes.radiusL else 0.dp,
+                                bottomEnd = if (last) V5Shapes.radiusL else 0.dp,
+                            )
+                            Column(
+                                Modifier
+                                    .padding(horizontal = V5Spacing.marginPhone)
+                                    .padding(bottom = if (last) V5Spacing.space6 else 0.dp)
+                                    .clip(shape)
+                                    .background(colors.surface),
+                            ) {
                                 V5ListRow(
                                     title = PasswordsRules.displaySite(login.origin),
                                     subtitle = login.username.ifEmpty { stringResource(R.string.passwords_no_username) },
@@ -244,28 +328,43 @@ internal fun PasswordsListV5(
                                     onClick = { onOpen(login) },
                                     modifier = Modifier.testTag(PasswordsTestTags.login(login.id)),
                                 )
+                                if (!last) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = V5ListDefaults.dividerInsetText)
+                                            .height(V5Spacing.hairline)
+                                            .background(colors.separator),
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 if (query.isBlank()) {
-                    // Where the passwords live (canvas «Passwords»): a KDBX file on this phone.
-                    Row(
-                        Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
-                        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(VolaIcons.Lock, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
-                        Text(stringResource(R.string.v5_passwords_vault_note), style = V5Theme.type.footnote, color = colors.labelSecondary)
+                    item(key = "vault-note") {
+                        // Where the passwords live (canvas «Passwords»): a KDBX file on this phone.
+                        Row(
+                            Modifier
+                                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                                .padding(bottom = V5Spacing.space6),
+                            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(VolaIcons.Lock, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
+                            Text(stringResource(R.string.v5_passwords_vault_note), style = V5Theme.type.footnote, color = colors.labelSecondary)
+                        }
                     }
-                    V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
-                        V5ListRow(
-                            title = stringResource(R.string.passwords_turn_off),
-                            titleColor = colors.danger,
-                            enabled = !busy,
-                            onClick = { erasing = true },
-                            modifier = Modifier.testTag(PasswordsTestTags.Erase),
-                        )
+                    item(key = "turn-off") {
+                        V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
+                            V5ListRow(
+                                title = stringResource(R.string.passwords_turn_off),
+                                titleColor = colors.danger,
+                                enabled = !busy,
+                                onClick = { erasing = true },
+                                modifier = Modifier.testTag(PasswordsTestTags.Erase),
+                            )
+                        }
                     }
                 }
             }
@@ -533,18 +632,39 @@ internal fun PasswordEditV5(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PasswordRow(password: String, revealed: Boolean, onReveal: () -> Unit, onCopy: () -> Unit) {
     val colors = V5Theme.colors
-    V5ListRow(
-        title = stringResource(R.string.passwords_password),
-        value = if (revealed) password else MASK,
-        onClick = onCopy,
-        onLongClick = onCopy,
-        onLongClickLabel = stringResource(R.string.passwords_copy_password),
-        modifier = Modifier.testTag(PasswordsTestTags.PasswordValue),
-        trailing = V5RowTrailing.None,
-    )
+    val copyLabel = stringResource(R.string.passwords_copy_password)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(PasswordsTestTags.PasswordValue)
+            .combinedClickable(
+                onClick = onCopy,
+                onLongClick = onCopy,
+                onLongClickLabel = copyLabel,
+                role = Role.Button,
+            )
+            .semantics(mergeDescendants = true) {
+                if (!revealed) password()
+            }
+            .padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),
+        verticalArrangement = Arrangement.spacedBy(V5Spacing.space1),
+    ) {
+        Text(
+            stringResource(R.string.passwords_password),
+            style = V5Theme.type.footnote,
+            color = colors.labelSecondary,
+        )
+        Text(
+            text = if (revealed) password else MASK,
+            style = V5Theme.type.body,
+            fontFamily = if (revealed) FontFamily.Monospace else null,
+            color = colors.label,
+        )
+    }
     V5ListRow(
         title = stringResource(if (revealed) R.string.passwords_hide else R.string.passwords_show),
         titleColor = colors.accent,

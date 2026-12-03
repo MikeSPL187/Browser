@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.sync
 
+import dev.sk2andy.materialbrowser.shared.PlatformLock
 import kotlin.concurrent.Volatile
 
 /**
@@ -21,17 +22,17 @@ class CandySyncRepository(
     private val dispatch: SyncDispatch,
     deferInitialLoad: Boolean = false,
 ) : AutoCloseable {
-    @Volatile
+    private val listenerLock = PlatformLock()
+    private val realtimeLock = PlatformLock()
+    private var closed = false
     private var listeners: List<(SyncRepositoryState) -> Unit> = emptyList()
     private var cache = if (deferInitialLoad) SyncCache(cursor = "", profiles = emptyMap()) else cacheStore.load()
     private var currentDeviceId: String? = if (deferInitialLoad) null else loadCurrentDeviceId()
     private var configurationWriteFailed = false
-    @Volatile
     private var realtimeConnection: AutoCloseable? = null
     @Volatile
     private var realtimeEnabled = false
     private var realtimeAttempt = 0
-    @Volatile
     private var realtimeGeneration = 0L
     private var lastSuccessAt: String? = null
     @Volatile
@@ -56,9 +57,18 @@ class CandySyncRepository(
     fun currentState(): SyncRepositoryState = state
 
     fun observe(listener: (SyncRepositoryState) -> Unit): AutoCloseable {
-        listeners = listeners + listener
-        listener(state)
-        return AutoCloseable { listeners = listeners - listener }
+        val initialState = listenerLock.withLock {
+            if (closed) {
+                null
+            } else {
+                listeners = listeners + listener
+                state
+            }
+        } ?: return AutoCloseable {}
+        listener(initialState)
+        return AutoCloseable {
+            listenerLock.withLock { listeners = listeners - listener }
+        }
     }
 
     fun configure(settings: SyncConnectionSettings): Boolean {
@@ -92,7 +102,10 @@ class CandySyncRepository(
     override fun close() {
         realtimeEnabled = false
         closeRealtimeConnection()
-        listeners = emptyList()
+        listenerLock.withLock {
+            closed = true
+            listeners = emptyList()
+        }
     }
 
     private fun configureNow(settings: SyncConnectionSettings) {
@@ -133,6 +146,7 @@ class CandySyncRepository(
         serverPassword.fill('\u0000'); passphrase.fill('\u0000')
         var recovery: ByteArray? = null
         var workspace: ByteArray? = null
+        var identity: SyncDeviceIdentity? = null
         return try {
             val transport = transportFactory(settings.endpoint)
             transport.discover()
@@ -147,17 +161,17 @@ class CandySyncRepository(
             } else {
                 crypto.randomBytes(32)
             }
-            val identity = crypto.generateDeviceIdentity()
+            val generatedIdentity = crypto.generateDeviceIdentity().also { identity = it }
             val icon = SyncDeviceIconDescriptor(settings.iconCatalogId, settings.iconAccentHue)
             require(iconCatalog.contains(icon.catalogId))
             val enrollment = transport.enroll(
-                settings.username, password, identity,
-                crypto.encryptDeviceName(workspace, bootstrap.workspaceId, identity.fingerprint, settings.deviceName),
-                crypto.encryptDeviceIcon(workspace, bootstrap.workspaceId, identity.fingerprint, icon),
+                settings.username, password, generatedIdentity,
+                crypto.encryptDeviceName(workspace, bootstrap.workspaceId, generatedIdentity.fingerprint, settings.deviceName),
+                crypto.encryptDeviceIcon(workspace, bootstrap.workspaceId, generatedIdentity.fingerprint, icon),
                 if (bootstrap.initialized) null else crypto.createRecoveryEnvelope(recovery, workspace, bootstrap.workspaceId),
             )
             require(enrollment.workspaceId == bootstrap.workspaceId)
-            val secrets = SyncVaultSecrets(bootstrap.workspaceId, enrollment.deviceId, enrollment.token, workspace.copyOf(), identity.privateKeyPkcs8.copyOf())
+            val secrets = SyncVaultSecrets(bootstrap.workspaceId, enrollment.deviceId, enrollment.token, workspace.copyOf(), generatedIdentity.privateKeyPkcs8.copyOf())
             try { require(vaultStore.save(secrets)) } finally { secrets.clear() }
             val now = crypto.nowIso8601()
             cache = SyncCache(enrollment.cursor, mapOf(enrollment.deviceId to SyncProfile(enrollment.deviceId, settings.deviceName, icon, 0, emptyList(), now)))
@@ -175,7 +189,7 @@ class CandySyncRepository(
                 else -> SyncEnrollmentOutcome.Failed
             }
         } finally {
-            password.fill(0); phrase.fill(0); recovery?.fill(0); workspace?.fill(0)
+            password.fill(0); phrase.fill(0); recovery?.fill(0); workspace?.fill(0); identity?.privateKeyPkcs8?.fill(0)
         }
     }
 
@@ -234,7 +248,22 @@ class CandySyncRepository(
                 pullDeltas(transport, secrets, working, metadata.keys)
             } catch (error: SyncTransportException) {
                 if (error.statusCode != 410 || error.problemCode != "cursor_reset") throw error
-                pullDeltas(transport, secrets, working.copy(deltaCursor = ""), metadata.keys)
+                val reset = working.copy(
+                    cursor = "",
+                    deltaCursor = "",
+                    profiles = working.profiles.mapValues { (_, profile) -> profile.copy(revision = 0, tabs = emptyList()) },
+                )
+                val hydrated = try {
+                    val snapshot = transport.snapshot(secrets.deviceToken)
+                    applyChanges(reset, snapshot.changes, metadata.keys, secrets.workspaceKey)
+                        .copy(cursor = snapshot.cursor)
+                } catch (snapshotError: SyncTransportException) {
+                    if (snapshotError.statusCode != 413 || snapshotError.problemCode != "snapshot_too_large") {
+                        throw snapshotError
+                    }
+                    pullSnapshots(transport, secrets, reset, metadata.keys)
+                }
+                pullDeltas(transport, secrets, hydrated, metadata.keys)
             }
         }
         require(cacheStore.save(working))
@@ -458,22 +487,50 @@ class CandySyncRepository(
     }
 
     private fun connectRealtimeNow() {
-        if (!realtimeEnabled || realtimeConnection != null) return
+        val alreadyConnected = realtimeLock.withLock { !realtimeEnabled || realtimeConnection != null }
+        if (alreadyConnected) return
         val settings = settingsStore.load() ?: return
         val secrets = vaultStore.load() ?: return
         try {
             val transport = transportFactory(settings.endpoint)
             transport.discover()
             if (!transport.supportsTabMutationsV2() || !transport.supportsRealtime()) return
-            val generation = ++realtimeGeneration
-            realtimeConnection = transport.connectRealtime(
+            val generation = realtimeLock.withLock {
+                if (!realtimeEnabled || realtimeConnection != null) {
+                    null
+                } else {
+                    ++realtimeGeneration
+                }
+            } ?: return
+            val connection = transport.connectRealtime(
                 transport.requestRealtimeTicket(secrets.deviceToken),
                 onEvent = { event -> dispatch.dispatch { handleRealtimeEvent(event) } },
-                onClosed = { dispatch.dispatch { if (generation == realtimeGeneration) { realtimeConnection = null; scheduleRealtimeReconnect() } } },
+                onClosed = {
+                    dispatch.dispatch {
+                        val shouldReconnect = realtimeLock.withLock {
+                            if (generation == realtimeGeneration) {
+                                realtimeConnection = null
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (shouldReconnect) scheduleRealtimeReconnect()
+                    }
+                },
             )
             // A host that closed the repository meanwhile did so before this connection existed, so
             // its close found nothing to close: the connection has to be closed here.
-            if (realtimeEnabled) realtimeAttempt = 0 else closeRealtimeConnection()
+            val installed = realtimeLock.withLock {
+                if (realtimeEnabled && generation == realtimeGeneration) {
+                    realtimeConnection = connection
+                    realtimeAttempt = 0
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!installed) connection.close()
         } catch (_: Throwable) { scheduleRealtimeReconnect() } finally { secrets.clear() }
     }
 
@@ -482,26 +539,45 @@ class CandySyncRepository(
         val settings = settingsStore.load() ?: return
         val secrets = vaultStore.load() ?: return
         try {
-            if (cache.deltaCursor.isEmpty() || !isNextOrDuplicateCursor(cache.deltaCursor, event.cursor)) { refreshRemote(settings, secrets); return }
+            val unknownTarget = event.change.targetDeviceId !in cache.profiles.keys
+            if (cache.deltaCursor.isEmpty() || !isNextOrDuplicateCursor(cache.deltaCursor, event.cursor) || unknownTarget) {
+                refreshRemote(settings, secrets)
+                publish(stateFrom(settings, SyncStatus.Ready, crypto.nowIso8601()))
+                return
+            }
             if (event.cursor == cache.deltaCursor) return
             val updated = applyDeltas(cache, listOf(event.change), cache.profiles.keys, secrets).copy(deltaCursor = event.cursor)
             require(cacheStore.save(updated)); cache = updated
             publish(stateFrom(settings, SyncStatus.Ready, crypto.nowIso8601()))
-        } catch (_: Throwable) { runCatching { refreshRemote(settings, secrets) } } finally { secrets.clear() }
+        } catch (_: Throwable) {
+            runCatching {
+                refreshRemote(settings, secrets)
+                publish(stateFrom(settings, SyncStatus.Ready, crypto.nowIso8601()))
+            }
+        } finally { secrets.clear() }
     }
 
     private fun scheduleRealtimeReconnect() {
-        if (!realtimeEnabled) return
-        val delay = REALTIME_RECONNECT_SECONDS[realtimeAttempt.coerceAtMost(REALTIME_RECONNECT_SECONDS.lastIndex)]
-        realtimeAttempt++
+        val delay = realtimeLock.withLock {
+            if (!realtimeEnabled) {
+                null
+            } else {
+                val nextDelay = REALTIME_RECONNECT_SECONDS[realtimeAttempt.coerceAtMost(REALTIME_RECONNECT_SECONDS.lastIndex)]
+                realtimeAttempt++
+                nextDelay
+            }
+        } ?: return
         dispatch.dispatchAfter(delay) { if (realtimeEnabled) connectRealtimeNow() }
     }
 
     private fun closeRealtimeConnection() {
-        realtimeGeneration++
-        val connection = realtimeConnection
-        realtimeConnection = null
-        realtimeAttempt = 0
+        val connection = realtimeLock.withLock {
+            realtimeGeneration++
+            val current = realtimeConnection
+            realtimeConnection = null
+            realtimeAttempt = 0
+            current
+        }
         connection?.close()
     }
 
@@ -544,8 +620,11 @@ class CandySyncRepository(
 
     private fun publish(value: SyncRepositoryState) {
         lastSuccessAt = value.lastSuccessAt
-        state = value
-        listeners.forEach { listener -> runCatching { listener(value) } }
+        val currentListeners = listenerLock.withLock {
+            state = value
+            if (closed) emptyList() else listeners
+        }
+        currentListeners.forEach { listener -> runCatching { listener(value) } }
     }
 
     private fun statusFor(error: Throwable): SyncStatus = when {

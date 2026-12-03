@@ -27,6 +27,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.ClipboardAction
 import dev.sk2andy.materialbrowser.browser.ClipboardOfferRules
+import kotlinx.coroutines.launch
 import dev.sk2andy.materialbrowser.browser.cast.CastUiState
 import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import kotlin.math.absoluteValue
@@ -130,19 +132,24 @@ internal fun BoxScope.BrowserAddressChrome(
         enabled = addressEditorVisible && commandFeedback == null,
         usedCopiedAtElapsedMillis = addressEditor.usedClipCopiedAtElapsedMillis,
     )
+    val clipboardScope = rememberCoroutineScope()
     val onClipboardOffer: () -> Unit = clipboardOffer@{
         val offer = clipboardOffer ?: return@clipboardOffer
-        // The only clipboard read: the system shows its "pasted" notice now.
-        val text = readClipboardText(context) ?: return@clipboardOffer
-        addressEditor.markClipUsed(offer.copiedAtElapsedMillis)
-        rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        when (val action = ClipboardOfferRules.action(offer.offer, text)) {
-            is ClipboardAction.Open -> {
-                controller.submitAddress(action.address)
-                onAddressEditorDismiss()
+        clipboardScope.launch {
+            // The only clipboard read: the system shows its "pasted" notice now.
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                readClipboardText(context)
+            } ?: return@launch
+            addressEditor.markClipUsed(offer.copiedAtElapsedMillis)
+            rootView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            when (val action = ClipboardOfferRules.action(offer.offer, text)) {
+                is ClipboardAction.Open -> {
+                    controller.submitAddress(action.address)
+                    onAddressEditorDismiss()
+                }
+                is ClipboardAction.Paste -> addressEditor.fill(action.text)
+                null -> Unit
             }
-            is ClipboardAction.Paste -> addressEditor.fill(action.text)
-            null -> Unit
         }
     }
     // A form on the page has the keyboard: the bottom bar slides under it instead of riding on
@@ -152,8 +159,14 @@ internal fun BoxScope.BrowserAddressChrome(
         browserChromeOwnsIme = addressEditorVisible || controller.findInPageState != null,
     )
     val pageKeyboardHide = remember { Animatable(0f) }
-    LaunchedEffect(hiddenByPageKeyboard) {
-        pageKeyboardHide.animateTo(if (hiddenByPageKeyboard) 1f else 0f, VolaMotion.standard())
+    val animationsEnabled = V5Motion.rememberAnimationsEnabled()
+    LaunchedEffect(hiddenByPageKeyboard, animationsEnabled) {
+        val target = if (hiddenByPageKeyboard) 1f else 0f
+        if (animationsEnabled) {
+            pageKeyboardHide.animateTo(target, VolaMotion.standard())
+        } else {
+            pageKeyboardHide.snapTo(target)
+        }
     }
     // v5 tab swipe (system-v5.md, section 7): a tick when the swipe crosses the switch threshold and
     // when it falls back under it, 30 % of the width or 1000 dp/s, and the tabSwipe spring.
@@ -201,7 +214,11 @@ internal fun BoxScope.BrowserAddressChrome(
         val direction = browserDragOffset.floatValue.compareTo(0f)
         val tabs = controller.activeTabs
         val currentIndex = tabs.indexOfFirst { it.id == controller.selectedTabId }
-        val targetTab = tabs.getOrNull(currentIndex - direction)
+        val targetTab = if (currentIndex >= 0 && direction != 0) {
+            tabs.getOrNull(currentIndex - direction)
+        } else {
+            null
+        }
         val minTravel = with(density) { AddressBarTabSwitchRules.FLING_MIN_TRAVEL_DP.dp.toPx() }
         val flingVelocityDp = V5Motion.TAB_SWIPE_COMMIT_VELOCITY_DP
         val fastEnough = browserDragOffset.floatValue.absoluteValue >= minTravel &&
@@ -213,6 +230,7 @@ internal fun BoxScope.BrowserAddressChrome(
         val shouldSwitch = targetTab != null && (farEnough || fastEnough)
         // The rubber band past the last tab, let go near its end, opens a new tab once it springs back.
         val opensNewTab = targetTab == null && direction < 0 &&
+            currentIndex >= 0 &&
             currentIndex == tabs.lastIndex &&
             AddressBarTabSwitchRules.opensNewTabPastLast(
                 offsetPx = browserDragOffset.floatValue,
@@ -220,43 +238,51 @@ internal fun BoxScope.BrowserAddressChrome(
                 newTabFraction = V5Motion.TAB_SWIPE_NEW_TAB_EDGE_FRACTION,
             )
         val settle = Animatable(browserDragOffset.floatValue)
-        settle.animateTo(
-            targetValue = if (shouldSwitch) direction * tabSwitchTravelPx else 0f,
-            initialVelocity = velocity,
-            animationSpec = if (V5Motion.animationsEnabled) V5Motion.tabSwipe.spec() else V5Motion.reducedFade(),
-        ) { browserDragOffset.floatValue = value }
-        if (shouldSwitch) {
-            onLiveFrameCleared()
-            tabHandoffAlpha.snapTo(1f)
-            onTabHandoffChanged(
-                TabHandoff(
-                    tab = targetTab,
-                    preview = controller.previews[targetTab.id].takeUnless {
-                        targetTab.isIncognito
-                    },
-                    favicon = controller.favicons[targetTab.id],
-                    previewTopInsetPx = controller.previewTopInsetPx(targetTab.id),
-                ),
-            )
-            browserDragOffset.floatValue = 0f
-            controller.selectTab(targetTab.id)
-            rootView.performConfirmHaptic()
-        } else {
-            browserDragOffset.floatValue = 0f
-            if (opensNewTab) {
+        try {
+            if (V5Motion.animationsEnabled) {
+                settle.animateTo(
+                    targetValue = if (shouldSwitch) direction * tabSwitchTravelPx else 0f,
+                    initialVelocity = velocity,
+                    animationSpec = V5Motion.tabSwipe.spec(),
+                ) { browserDragOffset.floatValue = value }
+            }
+            if (shouldSwitch) {
+                val stillPresent = controller.activeTabs.firstOrNull { it.id == targetTab.id }
+                if (stillPresent != null) {
+                    onLiveFrameCleared()
+                    tabHandoffAlpha.snapTo(1f)
+                    onTabHandoffChanged(
+                        TabHandoff(
+                            tab = stillPresent,
+                            preview = controller.previews[stillPresent.id].takeUnless {
+                                stillPresent.isIncognito
+                            },
+                            favicon = controller.favicons[stillPresent.id],
+                            previewTopInsetPx = controller.previewTopInsetPx(stillPresent.id),
+                        ),
+                    )
+                    browserDragOffset.floatValue = 0f
+                    controller.selectTab(stillPresent.id)
+                    rootView.performConfirmHaptic()
+                }
+            } else if (opensNewTab) {
+                browserDragOffset.floatValue = 0f
                 controller.createTab()
                 rootView.performV5Haptic(V5Haptic.Confirm)
             }
+        } finally {
+            browserDragOffset.floatValue = 0f
         }
     }
+    val resolvedTopBarBottomPx = topBarBottomPx ?: tabletState?.compactTopBarBottomPx
     val onBarPositioned: (Rect, Int) -> Unit = { boundsInRoot, edgeInWindowPx ->
         if (dockAtTop) {
             bottomBarTopPx.floatValue = Float.NaN
-            topBarBottomPx?.floatValue = boundsInRoot.bottom
+            resolvedTopBarBottomPx?.floatValue = boundsInRoot.bottom
             controller.setPreviewContentBottomInWindowPx(0)
         } else {
             bottomBarTopPx.floatValue = boundsInRoot.top
-            topBarBottomPx?.floatValue = Float.NaN
+            resolvedTopBarBottomPx?.floatValue = Float.NaN
             controller.setPreviewContentBottomInWindowPx(edgeInWindowPx)
         }
     }

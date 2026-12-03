@@ -9,6 +9,8 @@ package dev.sk2andy.materialbrowser.ui
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -36,6 +38,7 @@ import dev.sk2andy.materialbrowser.browser.userscript.ToppingVerifier
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParser
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptRunAt
 import dev.sk2andy.materialbrowser.data.ToppingCatalogRefreshResult
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import kotlin.math.roundToInt
 
 @Composable
@@ -43,9 +46,7 @@ internal fun BrowserSettingsOverlay(
     controller: BrowserController,
     visible: Boolean,
     destination: SettingsDestination,
-    predictiveBackCommitted: Boolean,
-    predictiveBackProgress: Float,
-    predictiveBackEdgeSign: Int,
+    predictiveBackChannel: PredictiveBackChannel,
     selectedTab: BrowserTab,
     onDestinationChanged: (SettingsDestination) -> Unit,
     onOpenPrivacyXRay: () -> Unit,
@@ -127,32 +128,37 @@ internal fun BrowserSettingsOverlay(
     }
 
     // v5 settings take the active profile's accent (V11c).
+    val moves = V5Motion.rememberAnimationsEnabled()
     CompositionLocalProvider(ProfileAccentV5 provides controller.v5Accent) {
         AnimatedVisibility(
-                visible = visible,
+            visible = visible,
             modifier = Modifier.zIndex(20f),
-            enter = slideInHorizontally(
-                initialOffsetX = { width ->
-                    PredictiveBackMotion.entryTranslation(
-                        progress = 0f,
-                        width = width.toFloat(),
-                    ).roundToInt()
-                },
-                animationSpec = tween(
-                    durationMillis = PredictiveBackMotion.ENTRY_DURATION_MILLIS,
-                    easing = FastOutSlowInEasing,
-                ),
-            ),
-                exit = if (predictiveBackCommitted) {
-                ExitTransition.None
+            enter = if (moves) {
+                slideInHorizontally(
+                    initialOffsetX = { width ->
+                        PredictiveBackMotion.entryTranslation(
+                            progress = 0f,
+                            width = width.toFloat(),
+                        ).roundToInt()
+                    },
+                    animationSpec = tween(
+                        durationMillis = PredictiveBackMotion.ENTRY_DURATION_MILLIS,
+                        easing = FastOutSlowInEasing,
+                    ),
+                )
             } else {
-                slideOutHorizontally(
+                fadeIn(V5Motion.reducedFade())
+            },
+            exit = when {
+                predictiveBackChannel.committed -> ExitTransition.None
+                moves -> slideOutHorizontally(
                     targetOffsetX = { width -> width },
                     animationSpec = tween(
                         durationMillis = PredictiveBackMotion.EXIT_DURATION_MILLIS,
                         easing = FastOutSlowInEasing,
                     ),
                 )
+                else -> fadeOut(V5Motion.reducedFade())
             },
         ) {
             SettingsScreen(
@@ -380,10 +386,7 @@ internal fun BrowserSettingsOverlay(
                         onDestinationChanged(SettingsDestination.Sync)
                     }
                 },
-                modifier = Modifier.predictiveBackSurface(
-                        predictiveBackProgress,
-                        predictiveBackEdgeSign,
-                ),
+                modifier = Modifier.predictiveBackSurface(predictiveBackChannel),
             )
         }
     }

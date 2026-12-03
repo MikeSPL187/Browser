@@ -41,6 +41,11 @@ class V5TabletLayoutRulesTest {
 
         assertTrue(V5TabletLayoutRules.defaultSidebarOpen(expanded))
         assertTrue(V5TabletLayoutRules.docksSidebarBesideContent(expanded))
+
+        val landscapePhone = V5WindowSizeClass.fromDp(915f, 412f)
+        assertFalse(V5TabletLayoutRules.showsTabletChrome(landscapePhone, hideBrowserChrome = false))
+        assertFalse(V5TabletLayoutRules.defaultSidebarOpen(landscapePhone))
+        assertFalse(V5TabletLayoutRules.docksSidebarBesideContent(landscapePhone))
     }
 
     @Test

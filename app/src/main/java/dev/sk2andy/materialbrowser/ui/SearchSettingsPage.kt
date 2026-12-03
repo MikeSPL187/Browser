@@ -10,9 +10,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -263,7 +265,12 @@ private fun SearxngServerField(
     searxngSettings: SearxngSettings,
     onSearxngSettingsChanged: (SearxngSettings) -> Unit,
 ) {
-    var instanceUrlDraft by remember { mutableStateOf(searxngSettings.instanceUrl) }
+    var instanceUrlDraft by rememberSaveable { mutableStateOf(searxngSettings.instanceUrl) }
+    LaunchedEffect(searxngSettings.instanceUrl) {
+        if (SearxngRules.normalizedInstanceUrl(instanceUrlDraft).orEmpty() != searxngSettings.instanceUrl) {
+            instanceUrlDraft = searxngSettings.instanceUrl
+        }
+    }
     // An address that is missing or does not parse is said under the field, never dropped silently.
     val problem = SearchSettingsRules.searxngProblem(instanceUrlDraft)
     val onValueChange = { value: String ->

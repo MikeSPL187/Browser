@@ -68,7 +68,22 @@ object SyncProtocolCodec {
     @Throws(Exception::class)
     fun encodeDelta(change: SyncEncryptedDelta): String { require(change.revision == null); return deltaJson(change).toString() }
     @Throws(Exception::class)
-    fun decodeDeltaPull(raw: String): SyncDeltaPullPage = decodePage(raw, ::decodeDelta) { changes, cursor, more -> SyncDeltaPullPage(changes, cursor, more) }
+    fun decodeDeltaPull(raw: String): SyncDeltaPullPage {
+        val root = parseStrictJsonObject(raw)
+        val requiredKeys = setOf("changes", "nextCursor", "hasMore")
+        val allowedKeys = requiredKeys + "compactedBeforeSequence"
+        require(root.keys.containsAll(requiredKeys) && allowedKeys.containsAll(root.keys)) {
+            "Unexpected JSON fields"
+        }
+        val changes = root.requireArray("changes").also { require(it.size <= 100) }.map { decodeDelta(it as? JsonObject ?: error("Invalid change")) }
+        val compactedBeforeSequence = if ("compactedBeforeSequence" in root) root.revision("compactedBeforeSequence") else null
+        return SyncDeltaPullPage(
+            changes = changes,
+            nextCursor = root.strictString("nextCursor", 1, 260).also(::requireCursor),
+            hasMore = root.strictBoolean("hasMore"),
+            compactedBeforeSequence = compactedBeforeSequence,
+        )
+    }
 
     @Throws(Exception::class)
     fun decodeRealtimeEvent(raw: String): SyncRealtimeEvent {

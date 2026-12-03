@@ -16,7 +16,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +43,7 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
 import dev.sk2andy.materialbrowser.ui.v5.V5SheetHeader
 import dev.sk2andy.materialbrowser.ui.v5.V5WindowSheet
+import dev.sk2andy.materialbrowser.ui.v5.rememberSheetRequest
 
 /**
  * The Firefox extension manager under ui.v5 (V28, Б12a), laid out as Safari's Extensions settings:
@@ -292,10 +292,9 @@ private fun InstallSheet(visible: Boolean, onInstall: (String) -> Unit, onDismis
 @Composable
 private fun PermissionSheet(request: GeckoExtensionPermissionRequest?, onDecision: (Boolean, Boolean) -> Unit) {
     // The sheet leaves on its spring after the answer, still showing what it asked.
-    var shown by remember { mutableStateOf(request) }
-    LaunchedEffect(request) { if (request != null) shown = request }
-    val asked = request ?: shown ?: return
-    var allowPrivate by remember(asked.extensionId) { mutableStateOf(false) }
+    val session = rememberSheetRequest(request) ?: return
+    val asked = session.value
+    var allowPrivate by remember(session.opening) { mutableStateOf(false) }
     val title = asked.extensionName ?: asked.extensionId
     val access = FirefoxExtensionManagerV5Rules.requestedAccess(asked)
     // The extension's question on the browser's one prompt form: what it asks for, private tabs

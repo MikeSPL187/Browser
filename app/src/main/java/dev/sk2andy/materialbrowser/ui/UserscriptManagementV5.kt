@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +43,7 @@ import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
 import dev.sk2andy.materialbrowser.ui.v5.V5SheetHeader
 import dev.sk2andy.materialbrowser.ui.v5.V5WindowSheet
+import dev.sk2andy.materialbrowser.ui.v5.rememberSheetRequest
 
 /**
  * Toppings (userscripts) under ui.v5 (V28, Б12a), laid out as Safari's Extensions settings: the
@@ -350,23 +350,23 @@ private fun UserscriptEditorSheet(
     onSave: (UserscriptEditorRequest, String, (String?) -> Unit) -> Unit,
 ) {
     // The sheet leaves on its spring after saving, still showing what was saved.
-    var shown by remember { mutableStateOf(request) }
-    LaunchedEffect(request) { if (request != null) shown = request }
-    val edited = request ?: shown ?: return
-    var source by remember(edited) { mutableStateOf(edited.source) }
-    var error by remember(edited) { mutableStateOf<String?>(null) }
-    var saving by remember(edited) { mutableStateOf(false) }
+    val session = rememberSheetRequest(request) ?: return
+    val edited = session.value
+    var source by remember(session.opening) { mutableStateOf(edited.source) }
+    var error by remember(session.opening) { mutableStateOf<String?>(null) }
+    var saving by remember(session.opening) { mutableStateOf(false) }
     val colors = V5Theme.colors
     val title = stringResource(
         if (edited.id == null) R.string.userscript_editor_add_title else R.string.userscript_editor_edit_title,
     )
+    val dismiss = { if (!saving) onDismiss() }
     V5WindowSheet(
         visible = request != null,
-        onDismiss = onDismiss,
+        onDismiss = dismiss,
         title = title,
         modifier = Modifier.testTag(UserscriptManagementTestTags.Editor),
     ) {
-        V5SheetHeader(title = title, onClose = onDismiss, subtitle = stringResource(R.string.userscript_editor_help))
+        V5SheetHeader(title = title, onClose = dismiss, subtitle = stringResource(R.string.userscript_editor_help))
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
@@ -432,11 +432,10 @@ private fun UserscriptDeleteSheet(
     onDismiss: () -> Unit,
     onDelete: (UserscriptUiItem, (String?) -> Unit) -> Unit,
 ) {
-    var shown by remember { mutableStateOf(script) }
-    LaunchedEffect(script) { if (script != null) shown = script }
-    val asked = script ?: shown ?: return
-    var deleting by remember(asked.id) { mutableStateOf(false) }
-    var error by remember(asked.id) { mutableStateOf<String?>(null) }
+    val session = rememberSheetRequest(script) ?: return
+    val asked = session.value
+    var deleting by remember(session.opening) { mutableStateOf(false) }
+    var error by remember(session.opening) { mutableStateOf<String?>(null) }
     val colors = V5Theme.colors
     val title = stringResource(R.string.userscript_delete_title)
     val dismiss = { if (!deleting) onDismiss() }

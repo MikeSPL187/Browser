@@ -21,11 +21,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -186,11 +188,12 @@ internal fun BoxScope.V5BottomBar(
     tabSwipeFraction: () -> Float = { 0f },
 ) {
     val colors = V5Theme.colors
+    val moves = V5Motion.rememberAnimationsEnabled()
     // The site's color follows navigation on the effects spring; text and icons switch at once,
     // because white and dark text mixed half way would be gray with poor contrast.
     val animatedContainer = animateColorAsState(
         targetValue = tint.container,
-        animationSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec() else V5Motion.reducedFade(),
+        animationSpec = if (moves) V5Motion.effects.spec() else V5Motion.reducedFade(),
         label = "v5 bar tint",
     )
     val tintState = rememberUpdatedState(tint)
@@ -211,7 +214,7 @@ internal fun BoxScope.V5BottomBar(
     val expanded by animateFloatAsState(
         targetValue = if (collapsed) 0f else 1f,
         animationSpec = when {
-            !V5Motion.animationsEnabled -> V5Motion.reducedFade()
+            !moves -> V5Motion.reducedFade()
             collapsed -> V5Motion.barCollapseSettle.spec()
             else -> V5Motion.barReveal.spec()
         },
@@ -255,7 +258,7 @@ internal fun BoxScope.V5BottomBar(
     ) {
         CompositionLocalProvider(LocalV5BarColors provides barColors, LocalContentColor provides barColors.onTint) {
             if (dockAtTop) {
-                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars.union(WindowInsets.displayCutout)))
             } else {
                 Box(Modifier.fillMaxWidth().height(V5Spacing.hairline).background(colors.edge))
                 LoadingLine(visible = state.isLoading, progress = state.progress)
@@ -441,10 +444,10 @@ private fun AddressCapsule(
     val nextLabel = stringResource(R.string.v5_bar_next_tab)
     val previousLabel = stringResource(R.string.v5_bar_previous_tab)
     val tabsLabel = stringResource(R.string.v5_bar_open_tabs)
-    Row(
+    BoxWithConstraints(
         modifier
             .heightIn(min = V5Sizes.barCapsule)
-            .then(if (!dockAtTop && gestures.tabSwipeEnabled) Modifier.systemGestureExclusion() else Modifier)
+            .then(if (gestures.tabSwipeEnabled) Modifier.systemGestureExclusion() else Modifier)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -472,89 +475,136 @@ private fun AddressCapsule(
                     if (gestures.overviewEnabled) add(CustomAccessibilityAction(tabsLabel) { onTabs(); true })
                 }
             },
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
-            if (state.siteAvailable) {
-                V5BarShield(
-                    tabId = state.tabId,
-                    connectionKind = state.connectionKind,
-                    blockedCount = state.blockedCount,
-                    activityVisible = state.permissionActivity,
-                    ink = bar.onTintSecondary,
-                    onClick = onShield,
-                    privateTab = state.isPrivate,
-                )
-            }
-        }
-        // At the largest font «Read» and the eye leave the capsule for the menu (system-v5.md, section 8).
         val roomy = LocalDensity.current.fontScale < CAPSULE_ICONS_MAX_FONT_SCALE
-        val showsRead = state.readerAvailable && roomy
-        val showsEye = state.hidesItems && roomy
-        if (state.domain != null) {
-            // Mirrors «Read» and the eye on the right, so the domain stays in the middle of the capsule.
-            AnimatedVisibility(visible = showsRead, enter = readEnter(), exit = readExit()) {
-                Spacer(Modifier.width(V5Sizes.barCapsule))
-            }
-            AnimatedVisibility(visible = showsEye, enter = readEnter(), exit = readExit()) {
-                Spacer(Modifier.width(V5Sizes.barCapsule))
-            }
-        }
-        Text(
-            text = state.domain ?: openLabel,
-            style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
-            color = if (state.domain != null) bar.onTint else bar.onTintSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
+        val capsuleLayout = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = maxWidth.value,
+            readerAvailable = state.readerAvailable,
+            hidesItems = state.hidesItems,
+            roomy = roomy,
         )
-        if (state.domain != null) {
-            val actionIconSize = v5IconSize(V5Sizes.icon)
-            AnimatedVisibility(visible = showsEye, enter = readEnter(), exit = readExit()) {
-                IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+                if (state.siteAvailable) {
+                    V5BarShield(
+                        tabId = state.tabId,
+                        connectionKind = state.connectionKind,
+                        blockedCount = state.blockedCount,
+                        activityVisible = state.permissionActivity,
+                        ink = bar.onTintSecondary,
+                        onClick = onShield,
+                        privateTab = state.isPrivate,
+                    )
+                }
+            }
+            if (state.domain != null) {
+                // Mirrors «Read» and the eye on the right only when capsule width leaves room.
+                AnimatedVisibility(visible = capsuleLayout.mirrorRead, enter = readEnter(moves), exit = readExit(moves)) {
+                    Spacer(Modifier.width(V5Sizes.barCapsule))
+                }
+                AnimatedVisibility(visible = capsuleLayout.mirrorHidden, enter = readEnter(moves), exit = readExit(moves)) {
+                    Spacer(Modifier.width(V5Sizes.barCapsule))
+                }
+            }
+            Text(
+                text = state.domain ?: openLabel,
+                style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
+                color = if (state.domain != null) bar.onTint else bar.onTintSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.domain != null) {
+                val actionIconSize = v5IconSize(V5Sizes.icon)
+                AnimatedVisibility(visible = capsuleLayout.showHidden, enter = readEnter(moves), exit = readExit(moves)) {
+                    IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+                        Icon(
+                            imageVector = VolaIcons.VisibilityOff,
+                            contentDescription = stringResource(R.string.v5_bar_hidden),
+                            tint = bar.onTint,
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = capsuleLayout.showRead, enter = readEnter(moves), exit = readExit(moves)) {
+                    IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
+                        Icon(
+                            imageVector = VolaIcons.FormatAlignLeft,
+                            contentDescription = stringResource(R.string.v5_menu_read),
+                            tint = bar.onTint,
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
+                }
+                IconButton(onClick = onReloadOrStop) {
                     Icon(
-                        imageVector = VolaIcons.VisibilityOff,
-                        contentDescription = stringResource(R.string.v5_bar_hidden),
+                        imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
+                        contentDescription = stringResource(
+                            if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
+                        ),
                         tint = bar.onTint,
                         modifier = Modifier.size(actionIconSize),
                     )
                 }
+            } else {
+                Spacer(Modifier.width(V5Sizes.barCapsule))
             }
-            AnimatedVisibility(visible = showsRead, enter = readEnter(), exit = readExit()) {
-                IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
-                    Icon(
-                        imageVector = VolaIcons.FormatAlignLeft,
-                        contentDescription = stringResource(R.string.v5_menu_read),
-                        tint = bar.onTint,
-                        modifier = Modifier.size(actionIconSize),
-                    )
-                }
-            }
-            IconButton(onClick = onReloadOrStop) {
-                Icon(
-                    imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
-                    contentDescription = stringResource(
-                        if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
-                    ),
-                    tint = bar.onTint,
-                    modifier = Modifier.size(actionIconSize),
-                )
-            }
-        } else {
-            Spacer(Modifier.width(V5Sizes.barCapsule))
         }
     }
 }
 
+internal data class V5CapsuleAccessoryLayout(
+    val showRead: Boolean,
+    val showHidden: Boolean,
+    val mirrorRead: Boolean,
+    val mirrorHidden: Boolean,
+)
+
+internal object V5CapsuleLayoutRules {
+    private const val MIN_DOMAIN_SLOT_MULTIPLIER = 1.5f
+
+    fun resolve(
+        capsuleWidthDp: Float,
+        readerAvailable: Boolean,
+        hidesItems: Boolean,
+        roomy: Boolean,
+        slotDp: Float = V5Sizes.barCapsule.value,
+        actionDp: Float = V5Sizes.touchTarget.value,
+    ): V5CapsuleAccessoryLayout {
+        if (!roomy || !capsuleWidthDp.isFinite()) {
+            return V5CapsuleAccessoryLayout(false, false, false, false)
+        }
+        val minBaseWidth = slotDp + actionDp + slotDp * MIN_DOMAIN_SLOT_MULTIPLIER
+        var remaining = capsuleWidthDp - minBaseWidth
+        val showRead = readerAvailable && remaining >= actionDp
+        if (showRead) remaining -= actionDp
+        val showHidden = hidesItems && remaining >= actionDp
+        if (showHidden) remaining -= actionDp
+        val mirrorRead = showRead && remaining >= slotDp
+        if (mirrorRead) remaining -= slotDp
+        val mirrorHidden = showHidden && remaining >= slotDp
+        return V5CapsuleAccessoryLayout(
+            showRead = showRead,
+            showHidden = showHidden,
+            mirrorRead = mirrorRead,
+            mirrorHidden = mirrorHidden,
+        )
+    }
+}
+
 /** How «Read» and its mirror on the other side come in: v5 springs, or only a fade without animations. */
-private fun readEnter(): EnterTransition = if (V5Motion.animationsEnabled) {
+private fun readEnter(moves: Boolean): EnterTransition = if (moves) {
     expandHorizontally(V5Motion.effects.spec()) + fadeIn(V5Motion.effects.spec())
 } else {
     fadeIn(V5Motion.reducedFade())
 }
 
-private fun readExit(): ExitTransition = if (V5Motion.animationsEnabled) {
+private fun readExit(moves: Boolean): ExitTransition = if (moves) {
     shrinkHorizontally(V5Motion.effects.spec()) + fadeOut(V5Motion.effects.spec())
 } else {
     fadeOut(V5Motion.reducedFade())
@@ -624,10 +674,11 @@ private fun LoadingLine(visible: Boolean, progress: Float) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val width = remember { Animatable(0f) }
     val shown = remember { Animatable(0f) }
+    val moves = V5Motion.rememberAnimationsEnabled()
     val target = progress.coerceIn(0f, 1f)
-    LaunchedEffect(visible, target) {
-        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
-        val stdSpec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
+    LaunchedEffect(visible, target, moves) {
+        val fastSpec = if (moves) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
+        val stdSpec = if (moves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
         if (visible) {
             if (target < width.value) width.snapTo(target)
             launch { shown.animateTo(1f, fastSpec) }

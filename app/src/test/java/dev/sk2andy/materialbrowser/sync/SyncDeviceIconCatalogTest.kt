@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.sync
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,5 +19,19 @@ class SyncDeviceIconCatalogTest {
         assertTrue(catalog.contains("phone"))
         assertTrue(catalog.contains("computer"))
         assertTrue(catalog.icons.all { it.emoji.isNotBlank() && it.label.isNotBlank() })
+    }
+
+    @Test
+    fun `decode uses strict json parsing for reordered keys and rejects malformed or extra fields`() {
+        val reordered = """{"icons":[{"label":"Phone","emoji":"📱","id":"phone"}],"schemaVersion":1}"""
+        val catalog = SyncDeviceIconCatalog.decode(reordered)
+        assertEquals(listOf(SyncDeviceIconDefinition("phone", "📱", "Phone")), catalog.icons)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncDeviceIconCatalog.decode("""{"schemaVersion":1,"icons":[{"id":"phone","emoji":"📱","label":"Phone","extra":true}]}""")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncDeviceIconCatalog.decode("""{"schemaVersion":1,"icons":[{"id":"phone","emoji":"📱","label":"Phone"}]} trailing""")
+        }
     }
 }

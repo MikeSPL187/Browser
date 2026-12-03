@@ -54,6 +54,21 @@ class SessionReaderLibraryDataSourceTest {
         assertTrue(state.snapshots.single().id.isNotBlank())
     }
 
+    @Test
+    fun nonFiniteFontScaleAndProgressClampToSafeDefaults() {
+        val repository = SessionReaderLibraryDataSource()
+
+        repository.updateSettings(ReaderSettings(fontScale = Float.NaN), isPrivate = false, onUpdated = {})
+        repository.updateProgress(DOCUMENT.sourceUrl, Float.NaN, isPrivate = false)
+        repository.saveSnapshot(DOCUMENT, Float.POSITIVE_INFINITY, isPrivate = false, onUpdated = {})
+
+        val state = repository.loadState(isPrivate = false)
+
+        assertEquals(1f, state.settings.fontScale)
+        assertEquals(0f, state.progressByUrl[DOCUMENT.sourceUrl])
+        assertEquals(0f, state.snapshots.single().progress)
+    }
+
     private fun SessionReaderLibraryDataSource.loadState(isPrivate: Boolean): ReaderLibraryState {
         var loaded: ReaderLibraryState? = null
         load(isPrivate) { loaded = it }

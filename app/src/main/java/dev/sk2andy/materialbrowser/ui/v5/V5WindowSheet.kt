@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.ui.v5
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +42,10 @@ fun V5WindowSheet(
     var leaving by remember { mutableStateOf(false) }
     LaunchedEffect(visible) { if (visible) leaving = true }
     if (!visible && !leaving) return
+    DisposableEffect(Unit) {
+        dev.sk2andy.materialbrowser.ui.V5Feedback.onWindowSheetOpened()
+        onDispose { dev.sk2andy.materialbrowser.ui.V5Feedback.onWindowSheetClosed() }
+    }
     Dialog(
         onDismissRequest = onDismiss,
         // The sheet handles back itself (predictive back lowers it first) and brings its own scrim.

@@ -182,6 +182,12 @@ private fun BrowserProfileEditSheetV5(
     var newOwnStorage by remember(edit) { mutableStateOf(controller.isProfileIsolationSupported) }
     var deleting by remember { mutableStateOf<BrowserProfile?>(null) }
     var storageChange by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    LaunchedEffect(edit, profile?.id) {
+        if (edit == null || profile == null) {
+            deleting = null
+            storageChange = null
+        }
+    }
     val initial = remember(edit, profile?.id) {
         profile?.let { V5ProfileDraft(it.name, it.emoji, V5ProfileRules.accent(it.accent)) }
             ?: V5ProfileDraft(
@@ -262,7 +268,7 @@ private fun BrowserProfileEditSheetV5(
             deletedProfileId = target.id,
         )?.let { id -> local.firstOrNull { it.id == id } }
         V5PromptSheet(
-            visible = true,
+            visible = profile != null && profile.id == target.id,
             title = stringResource(R.string.workspace_delete_confirm_title, name),
             // Everything deleteProfileAsync takes with the profile, and where its tabs go (PF-04).
             message = stringResource(
@@ -287,7 +293,7 @@ private fun BrowserProfileEditSheetV5(
     }
     storageChange?.let { (profileId, on) ->
         V5PromptSheet(
-            visible = true,
+            visible = profile != null && profile.id == profileId,
             title = stringResource(R.string.v5_profile_storage_title),
             message = stringResource(if (on) R.string.v5_profile_storage_on else R.string.v5_profile_storage_off),
             actions = listOf(

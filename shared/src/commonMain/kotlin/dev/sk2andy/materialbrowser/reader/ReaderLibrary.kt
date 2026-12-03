@@ -112,9 +112,10 @@ object ReaderLibraryRules {
     ): ReaderLibraryState = if (isPrivate) {
         state
     } else {
+        val safeFontScale = settings.fontScale.takeIf(Float::isFinite) ?: 1f
         state.copy(
             settings = settings.copy(
-                fontScale = settings.fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE),
+                fontScale = safeFontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE),
             ),
         )
     }
@@ -127,8 +128,9 @@ object ReaderLibraryRules {
     ): ReaderLibraryState = if (isPrivate || ReaderExtractionContract.safeHttpUrl(sourceUrl) == null) {
         state
     } else {
+        val safeProgress = (progress.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 1f)
         state.copy(
-            progressByUrl = (state.progressByUrl + (sourceUrl to progress.coerceIn(0f, 1f)))
+            progressByUrl = (state.progressByUrl + (sourceUrl to safeProgress))
                 .entries
                 .toList()
                 .takeLast(MAX_PROGRESS_ENTRIES)
@@ -143,9 +145,12 @@ object ReaderLibraryRules {
     ): ReaderLibraryState = if (isPrivate) {
         state
     } else {
+        val safeSnapshot = snapshot.copy(
+            progress = (snapshot.progress.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 1f),
+        )
         state.copy(
-            snapshots = (listOf(snapshot) + state.snapshots.filterNot {
-                it.id == snapshot.id || it.document.sourceUrl == snapshot.document.sourceUrl
+            snapshots = (listOf(safeSnapshot) + state.snapshots.filterNot {
+                it.id == safeSnapshot.id || it.document.sourceUrl == safeSnapshot.document.sourceUrl
             })
                 .sortedByDescending(ReaderSnapshot::savedAtMillis)
                 .take(MAX_SNAPSHOTS),

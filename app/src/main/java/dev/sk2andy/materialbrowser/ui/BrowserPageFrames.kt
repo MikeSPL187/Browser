@@ -3,11 +3,13 @@ package dev.sk2andy.materialbrowser.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +30,7 @@ import dev.sk2andy.materialbrowser.browser.SplitViewState
 import dev.sk2andy.materialbrowser.ui.theme.VolaFrame
 import dev.sk2andy.materialbrowser.ui.theme.VolaMotion
 import dev.sk2andy.materialbrowser.ui.theme.VolaSplit
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
@@ -67,6 +70,7 @@ internal fun rememberBrowserPageFrames(
     browserHeightPx: Float,
     tabletChromeVisible: Boolean = false,
     compactBarAtTop: Boolean = false,
+    topBarBottomPx: FloatState? = null,
 ): BrowserPageFrames {
     val density = LocalDensity.current
     val splitState = controller.splitView.state
@@ -101,10 +105,15 @@ internal fun rememberBrowserPageFrames(
         V5Sizes.bar
     }
     // Keep a stable top reserve when the compact bar is docked at the top so scroll transitions
-    // never trigger a 1-frame viewport reflow jump.
+    // never trigger a 1-frame viewport reflow jump, while expanding for any top accessory row.
+    val measuredTopBarReservePx = topBarBottomPx?.floatValue
+        ?.takeIf { it.isFinite() && it > 0f }
+        ?.roundToInt()
+        ?: 0
+    val staticCompactTopReservePx = frameSafeInsets.getTop(density) +
+        with(density) { (barExpandedDp + V5Spacing.hairline + V5Sizes.barProgress).roundToPx() }
     val compactTopReservePx = if (compactBarAtTop) {
-        frameSafeInsets.getTop(density) +
-            with(density) { (barExpandedDp + V5Spacing.hairline + V5Sizes.barProgress).roundToPx() }
+        maxOf(staticCompactTopReservePx, measuredTopBarReservePx)
     } else {
         0
     }
@@ -149,7 +158,7 @@ internal fun rememberBrowserPageFrames(
     val navBottomPx = if (controller.isFullImmersiveModeEnabled) {
         0
     } else {
-        WindowInsets.navigationBars.getBottom(density)
+        WindowInsets.navigationBars.union(WindowInsets.mandatorySystemGestures).getBottom(density)
     }
     val dynamicCover = DynamicContentFrameRules.resolve(
         enabled = dynamicContentFrame,
@@ -177,10 +186,11 @@ internal fun rememberBrowserPageFrames(
     val primaryFrame = split?.frames?.of(split.state.activePane) ?: contentFrame
     val coveredBottomPx = remember { Animatable(0f) }
     var coveredBottomMaxPx by remember { mutableIntStateOf(0) }
-    LaunchedEffect(dynamicCover, addressBarCompactShown) {
+    val animationsEnabled = V5Motion.rememberAnimationsEnabled()
+    LaunchedEffect(dynamicCover, addressBarCompactShown, animationsEnabled) {
         val target = dynamicCover.targetPx(addressBarCompactShown).toFloat()
-        if (coveredBottomMaxPx != dynamicBottomMaxPx) {
-            // A new card size is not a bar transition: settle at once.
+        if (coveredBottomMaxPx != dynamicBottomMaxPx || !animationsEnabled) {
+            // A new card size (or reduced motion) is not a spatial bar transition: settle at once.
             coveredBottomMaxPx = dynamicBottomMaxPx
             coveredBottomPx.snapTo(target)
         } else {

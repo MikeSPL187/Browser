@@ -3,15 +3,19 @@ package dev.sk2andy.materialbrowser.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -23,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,6 +37,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.blocking.CandyDecisionAction
 import dev.sk2andy.materialbrowser.blocking.CandyRule
@@ -39,6 +45,7 @@ import dev.sk2andy.materialbrowser.blocking.CandyRuleDecision
 import dev.sk2andy.materialbrowser.blocking.CandyRulePreview
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
@@ -129,52 +136,132 @@ internal fun FilterStudioV5(
                 }
             },
         )
-        Column(
-            Modifier
+        val listColors = V5Theme.colors
+        LazyColumn(
+            modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(top = V5Spacing.space2, bottom = V5Spacing.space8)
+                .weight(1f)
                 .testTag(FilterStudioTestTags.Body),
-            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+            contentPadding = PaddingValues(top = V5Spacing.space2, bottom = V5Spacing.space8),
         ) {
             if (open == null) {
-                RuleFinder(
-                    query = query,
-                    onQueryChange = { query = it },
-                    typeFilter = typeFilter,
-                    onTypeFilterChange = { typeFilter = it },
-                    profileOnly = profileOnly,
-                    onProfileOnlyChange = { profileOnly = it },
-                )
-                RuleList(
-                    rules = filtered,
-                    anyRules = rules.isNotEmpty(),
-                    onOpen = { openId = it.id },
-                )
-                RequestTest(
-                    input = liveInput,
-                    onInputChange = {
-                        liveInput = it
-                        liveDecision = null
-                    },
-                    result = liveDecision,
-                    onTest = { liveDecision = FilterStudioV5Test(onTest(liveInput)) },
-                )
-                Tools(
-                    onWebList = { dialogs.subscriptionVisible = true },
-                    onImport = { dialogs.importVisible = true },
-                    onExport = { dialogs.exportVisible = true },
-                )
+                item(key = "finder") {
+                    Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                        RuleFinder(
+                            query = query,
+                            onQueryChange = { query = it },
+                            typeFilter = typeFilter,
+                            onTypeFilterChange = { typeFilter = it },
+                            profileOnly = profileOnly,
+                            onProfileOnlyChange = { profileOnly = it },
+                        )
+                    }
+                }
+                if (filtered.isEmpty()) {
+                    item(key = "empty") {
+                        Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                            RuleList(
+                                rules = filtered,
+                                anyRules = rules.isNotEmpty(),
+                                onOpen = { openId = it.id },
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "rules-header") {
+                        Text(
+                            stringResource(R.string.filter_rule_results_section),
+                            style = V5Theme.type.caption,
+                            color = listColors.labelSecondary,
+                            modifier = Modifier
+                                .padding(
+                                    start = V5Spacing.marginPhone + V5Spacing.space4,
+                                    end = V5Spacing.marginPhone + V5Spacing.space4,
+                                    bottom = V5Spacing.space2,
+                                )
+                                .semantics { heading() },
+                        )
+                    }
+                    itemsIndexed(filtered, key = { _, rule -> rule.id }) { index, rule ->
+                        val first = index == 0
+                        val last = index == filtered.lastIndex
+                        val shape = RoundedCornerShape(
+                            topStart = if (first) V5Shapes.radiusL else 0.dp,
+                            topEnd = if (first) V5Shapes.radiusL else 0.dp,
+                            bottomStart = if (last) V5Shapes.radiusL else 0.dp,
+                            bottomEnd = if (last) V5Shapes.radiusL else 0.dp,
+                        )
+                        Column(
+                            Modifier
+                                .padding(horizontal = V5Spacing.marginPhone)
+                                .clip(shape)
+                                .background(listColors.surface),
+                        ) {
+                            V5ListRow(
+                                title = rule.displayTarget(),
+                                subtitle = "${rule.action.label()} · ${rule.scopeLabel()} · ${rule.group}",
+                                value = stringResource(if (rule.active) R.string.filter_v5_on else R.string.filter_v5_off),
+                                trailing = V5RowTrailing.Chevron,
+                                onClick = { openId = rule.id },
+                            )
+                            if (!last) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = V5ListDefaults.dividerInsetText)
+                                        .height(V5Spacing.hairline)
+                                        .background(listColors.separator),
+                                )
+                            }
+                        }
+                    }
+                    item(key = "rules-footer") {
+                        Text(
+                            stringResource(R.string.filter_rules_count, filtered.size),
+                            style = V5Theme.type.footnote,
+                            color = listColors.labelSecondary,
+                            modifier = Modifier
+                                .padding(
+                                    start = V5Spacing.marginPhone + V5Spacing.space4,
+                                    end = V5Spacing.marginPhone + V5Spacing.space4,
+                                    top = V5Spacing.space2,
+                                    bottom = V5Spacing.space6,
+                                ),
+                        )
+                    }
+                }
+                item(key = "request-test") {
+                    Box(Modifier.padding(bottom = V5Spacing.space6)) {
+                        RequestTest(
+                            input = liveInput,
+                            onInputChange = {
+                                liveInput = it
+                                liveDecision = null
+                            },
+                            result = liveDecision,
+                            onTest = { liveDecision = FilterStudioV5Test(onTest(liveInput)) },
+                        )
+                    }
+                }
+                item(key = "tools") {
+                    Tools(
+                        onWebList = { dialogs.subscriptionVisible = true },
+                        onImport = { dialogs.importVisible = true },
+                        onExport = { dialogs.exportVisible = true },
+                    )
+                }
             } else {
-                RulePage(
-                    rule = open,
-                    profileLabel = open.profileId?.let { id ->
-                        FilterStudioV5Rules.profileOf(open, profiles)?.workspaceDisplayName() ?: id
-                    } ?: stringResource(R.string.filter_scope_global),
-                    onToggle = { onToggle(open.id, it) },
-                    onEdit = { dialogs.editingRule = open },
-                    onDelete = { deletingId = open.id },
-                )
+                item(key = "rule-page:${open.id}") {
+                    RulePage(
+                        rule = open,
+                        profileLabel = open.profileId?.let { id ->
+                            FilterStudioV5Rules.profileOf(open, profiles)?.workspaceDisplayName() ?: id
+                        } ?: stringResource(R.string.filter_scope_global),
+                        onToggle = { onToggle(open.id, it) },
+                        onEdit = { dialogs.editingRule = open },
+                        onDelete = { deletingId = open.id },
+                    )
+                }
             }
         }
     }

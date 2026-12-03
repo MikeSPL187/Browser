@@ -111,6 +111,7 @@ private class StatusBarStaticOverlayView(context: Context) : View(context) {
             return
         }
         val safeBlurHeight = geometry.statusBarHeightPx.coerceAtLeast(1).toFloat()
+        tintPaint.alpha = 255
         val tintStops = floatArrayOf(
             0f,
             0.55f,

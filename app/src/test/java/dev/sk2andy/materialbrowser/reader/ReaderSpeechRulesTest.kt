@@ -86,4 +86,25 @@ class ReaderSpeechRulesTest {
             ReaderSpeechRules.reduce(closed, ReaderSpeechEvent.InitializationFailed, 10),
         )
     }
+
+    @Test
+    fun `stop and completed do not recover initializing or unavailable and negative length clamps`() {
+        val initializing = ReaderSpeechState(ReaderSpeechStatus.Initializing)
+        val unavailable = ReaderSpeechState(ReaderSpeechStatus.Unavailable)
+
+        assertEquals(initializing, ReaderSpeechRules.reduce(initializing, ReaderSpeechEvent.Stop, 10))
+        assertEquals(initializing, ReaderSpeechRules.reduce(initializing, ReaderSpeechEvent.Completed, 10))
+        assertEquals(unavailable, ReaderSpeechRules.reduce(unavailable, ReaderSpeechEvent.Stop, 10))
+        assertEquals(unavailable, ReaderSpeechRules.reduce(unavailable, ReaderSpeechEvent.Completed, 10))
+
+        val speaking = ReaderSpeechState(ReaderSpeechStatus.Speaking, 0)
+        assertEquals(
+            ReaderSpeechState(ReaderSpeechStatus.Speaking, 0),
+            ReaderSpeechRules.reduce(speaking, ReaderSpeechEvent.RangeStarted(5), -1),
+        )
+        assertEquals(
+            ReaderSpeechState(ReaderSpeechStatus.Speaking, 0),
+            ReaderSpeechRules.reduce(speaking, ReaderSpeechEvent.SeekTo(5), -1),
+        )
+    }
 }

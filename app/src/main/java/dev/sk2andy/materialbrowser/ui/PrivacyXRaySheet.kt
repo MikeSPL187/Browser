@@ -189,10 +189,13 @@ internal fun PrivacyXRaySheet(
                         onDecisionChanged = onPermissionDecisionChanged,
                         onResetSite = onResetSitePermissions,
                         modifier = Modifier
-                            .heightIn(max = 720.dp)
                             .verticalScroll(rememberScrollState())
                             .navigationBarsPadding()
-                            .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+                            .padding(
+                                start = VolaSiteInfo.sidePadding,
+                                end = VolaSiteInfo.sidePadding,
+                                bottom = VolaSiteInfo.bottomPadding,
+                            ),
                     )
                 }
     }

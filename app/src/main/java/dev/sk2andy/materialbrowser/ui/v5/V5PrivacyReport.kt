@@ -87,7 +87,8 @@ fun V5PrivacyReport(
 ) {
     val title = stringResource(R.string.v5_report_title)
     val colors = V5Theme.colors
-    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    val opening = rememberSheetOpening(visible)
+    var confirmClear by rememberSaveable(opening) { mutableStateOf(false) }
     V5WindowSheet(visible = visible, onDismiss = onDismiss, title = title, backdrop = backdrop) {
         // The sheet's own close stays (section 9); the title below it is the screen's, in the large size.
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -116,24 +117,24 @@ fun V5PrivacyReport(
             DeviceNote(Modifier.padding(top = V5Spacing.space5))
             ClearButton(enabled = hasData, onClick = { confirmClear = true })
         }
-        V5PromptSheet(
-            visible = confirmClear,
-            title = stringResource(R.string.protection_report_clear_title),
-            message = stringResource(R.string.v5_report_clear_body),
-            actions = listOf(
-                V5PromptAction(
-                    label = stringResource(R.string.v5_report_clear),
-                    role = V5PromptRole.Destructive,
-                    onClick = {
-                        confirmClear = false
-                        onClear()
-                    },
-                    testTag = V5PrivacyReportTestTags.ClearConfirm,
-                ),
-            ),
-            onDismiss = { confirmClear = false },
-        )
     }
+    V5PromptSheet(
+        visible = visible && confirmClear,
+        title = stringResource(R.string.protection_report_clear_title),
+        message = stringResource(R.string.v5_report_clear_body),
+        actions = listOf(
+            V5PromptAction(
+                label = stringResource(R.string.v5_report_clear),
+                role = V5PromptRole.Destructive,
+                onClick = {
+                    confirmClear = false
+                    onClear()
+                },
+                testTag = V5PrivacyReportTestTags.ClearConfirm,
+            ),
+        ),
+        onDismiss = { confirmClear = false },
+    )
 }
 
 /** The one big number, the words under it, and the bars by day; a week names its days. */

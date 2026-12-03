@@ -126,7 +126,7 @@ object V5TabletLayoutRules {
         windowSizeClass.showsTabletSidebarByDefault
 
     fun docksSidebarBesideContent(windowSizeClass: V5WindowSizeClass): Boolean =
-        windowSizeClass.widthSizeClass == V5WidthSizeClass.Expanded
+        windowSizeClass.isTabletLayout && windowSizeClass.widthSizeClass == V5WidthSizeClass.Expanded
 
     fun pageMarginDp(widthDp: Float): Float =
         if (V5WindowSizeClass.widthClassFor(widthDp) == V5WidthSizeClass.Compact) {
@@ -734,7 +734,7 @@ internal fun V5TabletSidebar(
     onNewPrivateTab: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     AnimatedVisibility(
         visible = state.sidebarOpen,
         enter = if (moves) {

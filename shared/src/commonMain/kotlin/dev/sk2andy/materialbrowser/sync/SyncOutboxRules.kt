@@ -2,11 +2,8 @@ package dev.sk2andy.materialbrowser.sync
 
 object SyncOutboxRules {
     fun enqueue(pending: List<SyncPendingMutation>, mutation: SyncPendingMutation): List<SyncPendingMutation> {
-        val replaceIndex = pending.indexOfLast { existing -> existing.isSupersededBy(mutation) }
         val retained = pending.filterNot { existing -> existing.isDiscardedBy(mutation) }
-        if (replaceIndex < 0) return retained + mutation
-        val insertionIndex = pending.take(replaceIndex).count { existing -> !existing.isDiscardedBy(mutation) }
-        return retained.toMutableList().also { values -> values.add(insertionIndex.coerceAtMost(values.size), mutation) }
+        return retained + mutation
     }
     private fun SyncPendingMutation.isSupersededBy(next: SyncPendingMutation): Boolean = when {
         this is SyncPendingMutation.Navigate && next is SyncPendingMutation.Navigate -> sameTab(next.targetDeviceId, next.candyId)

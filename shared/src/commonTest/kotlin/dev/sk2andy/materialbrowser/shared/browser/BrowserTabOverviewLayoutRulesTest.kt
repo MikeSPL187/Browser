@@ -105,4 +105,18 @@ class BrowserTabOverviewLayoutRulesTest {
         assertEquals(8f, layout.itemSpacing)
         assertEquals(18f, layout.cornerRadius)
     }
+
+    @Test
+    fun `previewCrop and interpolatePreviewCrop guard zero and non-finite inputs`() {
+        val zeroCrop = BrowserTabOverviewLayoutRules.previewCrop(0f, 0f, 0f, 0f, 0.25f)
+        assertTrue(zeroCrop.sourceTop.isFinite() && zeroCrop.sourceHeight.isFinite())
+
+        val nanInterpolated = BrowserTabOverviewLayoutRules.interpolatePreviewCrop(
+            startTop = Float.NaN,
+            startHeight = Float.POSITIVE_INFINITY,
+            target = BrowserTabPreviewCropLayout(10f, 100f),
+            progress = Float.NaN,
+        )
+        assertTrue(nanInterpolated.sourceTop.isFinite() && nanInterpolated.sourceHeight.isFinite())
+    }
 }

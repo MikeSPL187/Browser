@@ -59,11 +59,11 @@ internal fun rememberAddressClipboardOffer(
 }
 
 /** Reads the clip's text. Call it only from the user's tap on the chip. */
-internal fun readClipboardText(context: Context): String? {
+internal fun readClipboardText(context: Context): String? = runCatching {
     val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return null
     if (clip.itemCount == 0) return null
-    return clip.getItemAt(0).coerceToText(context)?.toString()
-}
+    clip.getItemAt(0).coerceToText(context)?.toString()
+}.getOrNull()
 
 private fun ClipboardManager.readDescription(): ClipboardDescription? {
     val description = runCatching { primaryClipDescription }.getOrNull() ?: return null

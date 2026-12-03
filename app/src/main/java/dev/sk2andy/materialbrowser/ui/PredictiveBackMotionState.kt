@@ -81,14 +81,14 @@ internal class PredictiveBackChannel {
         committed = false
         val target = PredictiveBackMotionRules.cancelTargetProgress()
         scope.launch {
-            progress.animateTo(
-                targetValue = target,
-                animationSpec = if (V5Motion.animationsEnabled) {
-                    V5Motion.tabSwipe.spec()
-                } else {
-                    V5Motion.reducedFade()
-                },
-            )
+            if (V5Motion.animationsEnabled) {
+                progress.animateTo(
+                    targetValue = target,
+                    animationSpec = V5Motion.tabSwipe.spec(),
+                )
+            } else {
+                progress.snapTo(target)
+            }
         }
     }
 
@@ -164,8 +164,16 @@ internal fun BrowserPredictiveBackSyncEffects(
 @Composable
 internal fun Modifier.predictiveBackSurface(channel: PredictiveBackChannel): Modifier {
     val cornerSteps = remember { V5Shapes.smoothCornerSteps(V5Shapes.radiusXl) }
+    val moves = V5Motion.rememberAnimationsEnabled()
     return graphicsLayer {
         val clampedProgress = PredictiveBackMotionRules.clampedProgress(channel.progress.value)
+        if (!moves) {
+            translationX = 0f
+            scaleX = 1f
+            scaleY = 1f
+            clip = false
+            return@graphicsLayer
+        }
         val transform = PredictiveBackMotion.transform(
             progress = clampedProgress,
             width = size.width,

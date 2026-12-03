@@ -15,7 +15,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserTab
 @Composable
 internal fun rememberPageBackdrop(controller: BrowserController, tab: BrowserTab, visible: Boolean): Bitmap? {
     val page = !tab.isIncognito && tab.url != BLANK_URL
-    LaunchedEffect(visible, page) {
+    LaunchedEffect(visible, page, tab.id, tab.url) {
         if (visible && page && tab.id == controller.selectedTabId) controller.refreshSelectedTabPreview()
     }
     return controller.previews[tab.id]?.takeIf { page }

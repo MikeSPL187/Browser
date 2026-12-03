@@ -118,6 +118,9 @@ class PasswordHealthRulesTest {
         assertFalse(PasswordHealthRules.isPlainHttp("http://0.0.0.0/"))
         assertFalse(PasswordHealthRules.isPlainHttp("http://[::ffff:127.0.0.1]/"))
         assertFalse(PasswordHealthRules.isPlainHttp("http://[0:0:0:0:0:0:0:1]:8080"))
+        assertFalse(PasswordHealthRules.isPlainHttp("http://[::0001]:8080"))
+        assertFalse(PasswordHealthRules.isPlainHttp("http://[0::1]:8080"))
+        assertTrue(PasswordHealthRules.isPlainHttp("http://[1::]:8080"))
         assertTrue(PasswordHealthRules.isPlainHttp("http://[::ffff:10.0.0.1]/"))
         assertTrue(PasswordHealthRules.isPlainHttp("http://128.0.0.1/"))
     }

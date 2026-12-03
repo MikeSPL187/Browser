@@ -98,6 +98,8 @@ internal fun BrowserSyncSettingsV5(
     var mismatchHost by rememberSaveable { mutableStateOf("") }
     var disconnectAsked by remember { mutableStateOf(false) }
     var startOverAsked by remember { mutableStateOf(false) }
+    var startOverAttempt by remember { mutableStateOf(0) }
+    var mismatchStartingOver by remember { mutableStateOf(false) }
     var startOverPhrase by remember { mutableStateOf("") }
     var startOverPhraseRepeat by remember { mutableStateOf("") }
     var startOverConnecting by remember { mutableStateOf(false) }
@@ -154,12 +156,22 @@ internal fun BrowserSyncSettingsV5(
             )
         }
         BrowserSyncRules.Page.Mismatch -> {
-            val retry = { page = BrowserSyncRules.Page.Connect }
+            val retry = {
+                startOverAttempt++
+                mismatchStartingOver = false
+                page = BrowserSyncRules.Page.Connect
+            }
             BackHandler(onBack = retry)
-            V5WebDavPhraseMismatch(mismatchHost, onRetry = retry, onStartOver = { startOverAsked = true })
+            V5WebDavPhraseMismatch(
+                host = mismatchHost,
+                onRetry = retry,
+                onStartOver = { if (!mismatchStartingOver) startOverAsked = true },
+                busy = mismatchStartingOver,
+            )
         }
         BrowserSyncRules.Page.StartOverPhrase -> {
             val cancelStartOver = {
+                startOverAttempt++
                 startOverPhrase = ""
                 startOverPhraseRepeat = ""
                 startOverConnecting = false
@@ -183,10 +195,12 @@ internal fun BrowserSyncSettingsV5(
                 },
                 onBack = cancelStartOver,
                 onConfirm = {
+                    val attempt = ++startOverAttempt
                     val confirmedPhrase = startOverPhrase
                     startOverConnecting = true
                     startOverError = null
                     remote.port.startOver(confirmedPhrase) { result ->
+                        if (attempt != startOverAttempt) return@startOver
                         startOverConnecting = false
                         when (result) {
                             RemoteSyncConnectResult.Connected -> {
@@ -283,11 +297,16 @@ internal fun BrowserSyncSettingsV5(
         onDismiss = { deleteFailedHost = null },
     )
     V5WebDavStartOverSheet(
-        visible = startOverAsked,
+        visible = startOverAsked && !mismatchStartingOver,
         host = mismatchHost,
         onConfirm = {
+            if (mismatchStartingOver) return@V5WebDavStartOverSheet
+            val attempt = ++startOverAttempt
             startOverAsked = false
+            mismatchStartingOver = true
             remote.port.startOver { result ->
+                if (attempt != startOverAttempt) return@startOver
+                mismatchStartingOver = false
                 if (result == RemoteSyncConnectResult.Connected) {
                     form.clear()
                     toMain()

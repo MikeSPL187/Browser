@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -60,11 +62,13 @@ internal fun rememberNetworkChecks(): NetworkChecks {
                 seen.remove(network)
             }
         }
+        val mainHandler = Handler(Looper.getMainLooper())
         val registered = manager != null && runCatching {
-            manager.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+            manager.registerNetworkCallback(NetworkRequest.Builder().build(), callback, mainHandler)
         }.isSuccess
         onDispose {
             if (registered) runCatching { manager?.unregisterNetworkCallback(callback) }
+            seen.clear()
         }
     }
     return NetworkCheckRules.checks(seen.values)

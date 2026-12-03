@@ -6,27 +6,27 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -49,9 +49,11 @@ internal fun V5SwipeToDelete(
     content: @Composable () -> Unit,
 ) {
     val colors = V5Theme.colors
+    val moves = V5Motion.rememberAnimationsEnabled()
     val offset = remember(key) { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var widthPx by remember { mutableFloatStateOf(0f) }
+    var returnJob by remember(key) { mutableStateOf<Job?>(null) }
     val density = LocalDensity.current.density
     Box(modifier.onSizeChanged { widthPx = it.width.toFloat() }) {
         if (offset.value < 0f) {
@@ -62,32 +64,41 @@ internal fun V5SwipeToDelete(
                     .clip(V5Theme.shapes.s)
                     .background(colors.danger)
                     .padding(horizontal = V5Spacing.space4),
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = AbsoluteAlignment.CenterRight,
             ) {
                 Icon(VolaIcons.Delete, contentDescription = null, tint = colors.onAccentFill)
             }
         }
         Box(
             Modifier
-                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .graphicsLayer { translationX = offset.value }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
+                        returnJob?.cancel()
+                        returnJob = null
                         scope.launch { offset.snapTo((offset.value + delta).coerceIn(-widthPx, 0f)) }
                     },
+                    onDragStarted = {
+                        returnJob?.cancel()
+                        returnJob = null
+                    },
                     onDragStopped = { velocity ->
-                        val deletes = V5SwipeToDeleteRules.deletes(offset.value, velocity, widthPx, density)
-                        val target = if (deletes) -widthPx else 0f
-                        if (V5Motion.animationsEnabled) {
-                            offset.animateTo(target, V5Motion.tabSwipe.spec())
-                        } else {
-                            offset.snapTo(target)
-                        }
-                        if (target < 0f) {
-                            onDelete()
-                            // A row that left the list took this coroutine with it; one still here comes back.
-                            if (!springsBack) delay(V5SwipeToDeleteRules.RETURN_AFTER_MILLIS)
-                            if (V5Motion.animationsEnabled) offset.animateTo(0f, V5Motion.tabSwipe.spec()) else offset.snapTo(0f)
+                        returnJob?.cancel()
+                        returnJob = scope.launch {
+                            val deletes = V5SwipeToDeleteRules.deletes(offset.value, velocity, widthPx, density)
+                            val target = if (deletes) -widthPx else 0f
+                            if (moves) {
+                                offset.animateTo(target, V5Motion.tabSwipe.spec())
+                            } else {
+                                offset.snapTo(target)
+                            }
+                            if (target < 0f) {
+                                onDelete()
+                                // A row that left the list took this coroutine with it; one still here comes back.
+                                if (!springsBack) delay(V5SwipeToDeleteRules.RETURN_AFTER_MILLIS)
+                                if (moves) offset.animateTo(0f, V5Motion.tabSwipe.spec()) else offset.snapTo(0f)
+                            }
                         }
                     },
                 ),
