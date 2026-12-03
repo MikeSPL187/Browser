@@ -171,8 +171,10 @@ class ThreatHostListTest {
 
         val otaBytes = "ota-only.example\n".toByteArray()
         val version = ThreatHostList.BUNDLED_VERSION + 1L
+        val payloadUrl = "${SignedListOtaConfig.THREAT_HOSTS_MANIFEST_URL.substringBeforeLast('/')}/threat_hosts.txt"
         val sha = SignedListOtaStore.sha256Hex(otaBytes)
-        val sigMsg = "vola-ota-v1\n${ThreatHostList.LIST_ID}\n$version\n$sha\n${otaBytes.size}".toByteArray(Charsets.US_ASCII)
+        val sigMsg = "vola-ota-v1\n${ThreatHostList.LIST_ID}\n$version\n$sha\n${otaBytes.size}\n$payloadUrl"
+            .toByteArray(Charsets.UTF_8)
         val sigBytes = Signature.getInstance("Ed25519").run {
             initSign(keyPair.private)
             update(sigMsg)
@@ -184,7 +186,7 @@ class ThreatHostListTest {
             version = version,
             sha256 = sha,
             sizeBytes = otaBytes.size.toLong(),
-            payloadUrl = "https://updates.example.com/threat_hosts.txt",
+            payloadUrl = payloadUrl,
             signatureBase64 = Base64.getEncoder().encodeToString(sigBytes),
         )
         assertEquals(

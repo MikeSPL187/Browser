@@ -46,7 +46,7 @@ class SignedListOtaStoreTest {
         )
 
         assertEquals(OtaInstallResult.Installed, result)
-        assertEquals(2026120105L, store.currentVersion(listId))
+        assertEquals(2026120105L, store.currentVersion(listId, listOf(pub), minVersion = 2026120100L))
         assertArrayEquals(payload, store.readVerified(listId, listOf(pub), minVersion = 2026120100L))
         val files = dir.listFiles().orEmpty().map(File::getName).sorted()
         assertEquals(listOf("threat_hosts.dat", "threat_hosts.meta.json"), files)
@@ -74,7 +74,7 @@ class SignedListOtaStoreTest {
             OtaInstallResult.HashMismatch,
             store.installVerified(listId, v2Manifest, tamperedPayload, listOf(pub), 1L, ::isSortedHosts),
         )
-        assertEquals(10L, store.currentVersion(listId))
+        assertEquals(10L, store.currentVersion(listId, listOf(pub)))
         assertArrayEquals(v1Payload, store.readVerified(listId, listOf(pub), 1L))
     }
 
@@ -118,7 +118,7 @@ class SignedListOtaStoreTest {
             store.installVerified(listId, badSigManifest, v2Payload, listOf(pub), 1L, ::isSortedHosts),
         )
 
-        assertEquals(10L, store.currentVersion(listId))
+        assertEquals(10L, store.currentVersion(listId, listOf(pub)))
         assertArrayEquals(v1Payload, store.readVerified(listId, listOf(pub), 1L))
     }
 
@@ -135,7 +135,7 @@ class SignedListOtaStoreTest {
             OtaInstallResult.InvalidManifest,
             store.installVerified(listId, otherListManifest, payload, listOf(pub), 1L, ::isSortedHosts),
         )
-        assertNull(store.currentVersion(listId))
+        assertNull(store.currentVersion(listId, listOf(pub)))
     }
 
     @Test
@@ -170,7 +170,7 @@ class SignedListOtaStoreTest {
             store.installVerified("fresh_list", manifest50, payload10, listOf(pub), 100L, ::isSortedHosts),
         )
 
-        assertEquals(10L, store.currentVersion(listId))
+        assertEquals(10L, store.currentVersion(listId, listOf(pub)))
         assertArrayEquals(payload10, store.readVerified(listId, listOf(pub), 10L))
     }
 
@@ -194,7 +194,7 @@ class SignedListOtaStoreTest {
             OtaInstallResult.InvalidPayload,
             store.installVerified(listId, unsortedManifest, unsortedPayload, listOf(pub), 1L, ::isSortedHosts),
         )
-        assertEquals(10L, store.currentVersion(listId))
+        assertEquals(10L, store.currentVersion(listId, listOf(pub)))
         assertArrayEquals(validPayload, store.readVerified(listId, listOf(pub), 1L))
         assertFalse(dir.listFiles().orEmpty().any { ".tmp." in it.name })
     }
@@ -256,9 +256,110 @@ class SignedListOtaStoreTest {
             OtaInstallResult.InvalidManifest,
             store.installVerified("../evil", traversalManifest, payload, listOf(pub), 1L, ::isSortedHosts),
         )
-        assertNull(store.currentVersion("../evil"))
+        assertNull(store.currentVersion("../evil", listOf(pub)))
         assertNull(store.readVerified("../evil", listOf(pub), 1L))
         store.delete("../evil")
+    }
+
+    @Test
+    fun `payloadUrl is bound into signature and restricted to repository hosts`() {
+        val dir = tempFolder.newFolder("ota-url-pin")
+        val store = SignedListOtaStore(dir)
+        val kp = generateKeyPair()
+        val pub = rawPublicKey(kp)
+        val payload = "a.example\n".toByteArray()
+
+        val signedRaw = signedManifest(
+            kp,
+            listId = listId,
+            version = 10L,
+            payload = payload,
+            payloadUrl = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/$listId.txt",
+        )
+        // Swapping payloadUrl across even trusted hosts without re-signing fails InvalidSignature.
+        val swappedUrl = signedRaw.copy(
+            payloadUrl = "https://github.com/MikeSPL187/Browser/releases/download/v1/$listId.txt",
+        )
+        assertEquals(
+            OtaInstallResult.InvalidSignature,
+            store.installVerified(listId, swappedUrl, payload, listOf(pub), 1L, ::isSortedHosts),
+        )
+
+        // Untrusted payload hosts are rejected both in parseJson and installVerified.
+        listOf(
+            "https://updates.example.com/$listId.txt",
+            "https://evil.raw.githubusercontent.com/$listId.txt",
+            "https://raw.githubusercontent.com.attacker.example/$listId.txt",
+            "http://raw.githubusercontent.com/MikeSPL187/Browser/main/$listId.txt",
+            "https://raw.githubusercontent.com:8443/MikeSPL187/Browser/main/$listId.txt",
+            "https://user@raw.githubusercontent.com/MikeSPL187/Browser/main/$listId.txt",
+        ).forEach { badUrl ->
+            val badManifest = signedManifest(kp, listId = listId, version = 10L, payload = payload, payloadUrl = badUrl)
+            assertNull("Expected parseJson to reject $badUrl", SignedListOtaManifest.parseJson(badManifest.toJsonString()))
+            assertEquals(
+                OtaInstallResult.InvalidManifest,
+                store.installVerified(listId, badManifest, payload, listOf(pub), 1L, ::isSortedHosts),
+            )
+        }
+
+        // All three GitHub repository hosts are accepted when properly signed.
+        listOf(
+            "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/$listId.txt",
+            "https://github.com/MikeSPL187/Browser/releases/download/v1/$listId.txt",
+            "https://objects.githubusercontent.com/github-production-release-asset/$listId.txt",
+        ).forEachIndexed { idx, trustedUrl ->
+            val manifest = signedManifest(
+                kp,
+                listId = listId,
+                version = 10L + idx,
+                payload = payload,
+                payloadUrl = trustedUrl,
+            )
+            assertEquals(
+                OtaInstallResult.Installed,
+                store.installVerified(listId, manifest, payload, listOf(pub), 1L, ::isSortedHosts),
+            )
+        }
+    }
+
+    @Test
+    fun `orphaned or invalid metadata is purged by readVerified and currentVersion`() {
+        val dir = tempFolder.newFolder("ota-orphans")
+        val store = SignedListOtaStore(dir)
+        val kp1 = generateKeyPair()
+        val kp2 = generateKeyPair()
+        val pub1 = rawPublicKey(kp1)
+        val pub2 = rawPublicKey(kp2)
+        val payload = "a.example\n".toByteArray()
+        val manifest = signedManifest(kp1, listId = listId, version = 500L, payload = payload)
+
+        assertEquals(
+            OtaInstallResult.Installed,
+            store.installVerified(listId, manifest, payload, listOf(pub1), 1L, ::isSortedHosts),
+        )
+
+        // Delete .dat -> orphaned .meta.json is purged by readVerified and currentVersion.
+        assertTrue(File(dir, "$listId.dat").delete())
+        assertNull(store.readVerified(listId, listOf(pub1), 1L))
+        assertFalse(File(dir, "$listId.meta.json").exists())
+
+        // Reinstall, delete .meta.json -> orphaned .dat is purged by currentVersion.
+        assertEquals(
+            OtaInstallResult.Installed,
+            store.installVerified(listId, manifest, payload, listOf(pub1), 1L, ::isSortedHosts),
+        )
+        assertTrue(File(dir, "$listId.meta.json").delete())
+        assertNull(store.currentVersion(listId, listOf(pub1)))
+        assertFalse(File(dir, "$listId.dat").exists())
+
+        // Key rotation K1 -> K2: old K1-signed files do not pin currentVersion under K2 and are purged.
+        assertEquals(
+            OtaInstallResult.Installed,
+            store.installVerified(listId, manifest, payload, listOf(pub1), 1L, ::isSortedHosts),
+        )
+        assertNull(store.currentVersion(listId, listOf(pub2), 1L))
+        assertFalse(File(dir, "$listId.meta.json").exists())
+        assertFalse(File(dir, "$listId.dat").exists())
     }
 
     @Test
@@ -326,7 +427,7 @@ class SignedListOtaStoreTest {
         readers.forEach { it.join(10_000) }
 
         assertTrue("concurrent errors: $errors", errors.isEmpty())
-        val finalVersion = store.currentVersion(listId)
+        val finalVersion = store.currentVersion(listId, listOf(pub))
         assertTrue("expected final version >= 250, got $finalVersion", (finalVersion ?: 0L) >= 250L)
         val files = dir.listFiles().orEmpty().map(File::getName).sorted()
         assertEquals(listOf("threat_hosts.dat", "threat_hosts.meta.json"), files)
@@ -347,7 +448,7 @@ class SignedListOtaStoreTest {
         listId: String,
         version: Long,
         payload: ByteArray,
-        payloadUrl: String = "https://updates.example.com/$listId.txt",
+        payloadUrl: String = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/$listId.txt",
     ): SignedListOtaManifest {
         val sha256 = SignedListOtaStore.sha256Hex(payload)
         val unsigned = SignedListOtaManifest(

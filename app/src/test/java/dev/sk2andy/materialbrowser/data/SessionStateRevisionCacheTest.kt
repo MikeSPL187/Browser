@@ -55,4 +55,22 @@ class SessionStateRevisionCacheTest {
         assertFalse(cache.recordLoaded("tab-b", staleToken, "older-state"))
         assertEquals("newer-state", cache.peek("tab-b"))
     }
+
+    @Test
+    fun `recordPrune invalidates in-flight load tokens for removed tabs while keeping valid ones`() {
+        val cache = SessionStateRevisionCache<String>(maxEntries = 4)
+        val validToken = cache.currentToken("tab-valid")
+        val prunedColdToken = cache.currentToken("tab-pruned-cold")
+        val savedPrunedToken = cache.recordSave("tab-pruned-saved", "saved")
+
+        cache.recordPrune(setOf("tab-valid"))
+
+        assertTrue(cache.recordLoaded("tab-valid", validToken, "valid-loaded"))
+        assertEquals("valid-loaded", cache.peek("tab-valid"))
+
+        assertFalse(cache.isCurrent("tab-pruned-saved", savedPrunedToken))
+        assertFalse(cache.recordLoaded("tab-pruned-cold", prunedColdToken, "stale-cold"))
+        assertNull(cache.peek("tab-pruned-cold"))
+        assertNull(cache.peek("tab-pruned-saved"))
+    }
 }

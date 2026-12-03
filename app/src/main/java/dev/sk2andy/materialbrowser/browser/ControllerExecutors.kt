@@ -1,5 +1,8 @@
 package dev.sk2andy.materialbrowser.browser
 
+import android.content.Context
+import android.os.Handler
+import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import kotlinx.coroutines.runBlocking
@@ -47,3 +50,51 @@ internal fun awaitPushCleanup(
 
 /** Long enough for a slow push server to answer, short enough not to stall history for long. */
 internal const val PUSH_CLEANUP_TIMEOUT_MILLIS = 15_000L
+
+internal fun Executor.awaitReaderAndFlushRepositories(
+    context: Context,
+    mainHandler: Handler,
+    isDestroyed: () -> Boolean,
+    prepareOnMain: () -> Unit,
+    flushes: () -> List<Boolean>,
+    extraFlush: () -> Boolean = { true },
+    onFailureOnMain: () -> Unit,
+    onReady: (Boolean) -> Unit,
+) {
+    ReaderLibraryRepository.get(context).awaitIdle {
+        if (isDestroyed()) {
+            onReady(false)
+            return@awaitIdle
+        }
+        prepareOnMain()
+        runProcessStopFlush(
+            mainHandler = mainHandler,
+            flushActions = { flushes().all { it } && extraFlush() },
+            onFailureOnMain = onFailureOnMain,
+            onReady = onReady,
+        )
+    }
+}
+
+internal fun Executor.runProcessStopFlush(
+    mainHandler: Handler,
+    flushActions: () -> Boolean,
+    onFailureOnMain: () -> Unit,
+    onReady: (Boolean) -> Unit,
+) {
+    executeOrCancel(
+        task = {
+            val ready = flushActions()
+            mainHandler.post {
+                if (!ready) onFailureOnMain()
+                onReady(ready)
+            }
+        },
+        onCancelled = {
+            mainHandler.post {
+                onFailureOnMain()
+                onReady(false)
+            }
+        },
+    )
+}

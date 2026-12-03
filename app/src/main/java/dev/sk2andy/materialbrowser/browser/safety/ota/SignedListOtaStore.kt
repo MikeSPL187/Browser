@@ -26,9 +26,16 @@ internal enum class OtaInstallResult {
 internal class SignedListOtaStore(private val directory: File) {
     private val lock: ReentrantLock = lockFor(directory)
 
-    fun currentVersion(listId: String): Long? {
+    fun currentVersion(
+        listId: String,
+        publicKeys: List<ByteArray>,
+        minVersion: Long = 1L,
+    ): Long? {
+        if (publicKeys.isEmpty()) return null
         if (!SignedListOtaManifest.isValidListId(listId)) return null
-        return lock.withLock { currentVersionLocked(listId) }
+        return lock.withLock {
+            readVerifiedEntryLocked(listId, publicKeys, minVersion)?.first?.version
+        }
     }
 
     fun installVerified(
@@ -42,18 +49,22 @@ internal class SignedListOtaStore(private val directory: File) {
         if (publicKeys.isEmpty()) return@withLock OtaInstallResult.NoTrustedKeys
         if (!SignedListOtaManifest.isValidListId(listId) ||
             manifest.schemaVersion != 1 ||
-            manifest.listId != listId
+            manifest.listId != listId ||
+            !SignedListOtaConfig.isTrustedPayloadUrl(manifest.payloadUrl)
         ) {
             return@withLock OtaInstallResult.InvalidManifest
         }
-        val current = currentVersionLocked(listId) ?: 0L
-        if (manifest.version < minVersion || manifest.version <= current) {
+        if (manifest.version < minVersion) {
             return@withLock OtaInstallResult.RollbackOrStale
         }
         val signature = manifest.decodedSignature() ?: return@withLock OtaInstallResult.InvalidSignature
         val signingMessage = manifest.canonicalSigningMessage()
         if (publicKeys.none { key -> Ed25519Verifier.verify(key, signingMessage, signature) }) {
             return@withLock OtaInstallResult.InvalidSignature
+        }
+        val current = readVerifiedEntryLocked(listId, publicKeys, minVersion)?.first?.version ?: 0L
+        if (manifest.version <= current) {
+            return@withLock OtaInstallResult.RollbackOrStale
         }
         if (payload.isEmpty() ||
             payload.size > SignedListOtaConfig.MAX_PAYLOAD_BYTES ||
@@ -107,39 +118,7 @@ internal class SignedListOtaStore(private val directory: File) {
         if (publicKeys.isEmpty()) return null
         if (!SignedListOtaManifest.isValidListId(listId)) return null
         return lock.withLock {
-            val meta = metaFile(listId)
-            val data = dataFile(listId)
-            if (!meta.isFile || !data.isFile) return@withLock null
-            if (meta.length() !in 1L..SignedListOtaConfig.MAX_MANIFEST_BYTES.toLong() ||
-                data.length() !in 1L..SignedListOtaConfig.MAX_PAYLOAD_BYTES.toLong()
-            ) {
-                purgeLocked(listId)
-                return@withLock null
-            }
-            val manifest = runCatching {
-                SignedListOtaManifest.parseJson(meta.readText(Charsets.UTF_8))
-            }.getOrNull()
-            if (manifest == null || manifest.listId != listId || manifest.version < minVersion) {
-                purgeLocked(listId)
-                return@withLock null
-            }
-            val signature = manifest.decodedSignature()
-            val message = manifest.canonicalSigningMessage()
-            if (signature == null ||
-                publicKeys.none { key -> Ed25519Verifier.verify(key, message, signature) }
-            ) {
-                purgeLocked(listId)
-                return@withLock null
-            }
-            val payload = runCatching { data.readBytes() }.getOrNull()
-            if (payload == null ||
-                payload.size.toLong() != manifest.sizeBytes ||
-                sha256Hex(payload) != manifest.sha256
-            ) {
-                purgeLocked(listId)
-                return@withLock null
-            }
-            payload
+            readVerifiedEntryLocked(listId, publicKeys, minVersion)?.second
         }
     }
 
@@ -151,15 +130,49 @@ internal class SignedListOtaStore(private val directory: File) {
         }
     }
 
-    private fun currentVersionLocked(listId: String): Long? {
+    private fun readVerifiedEntryLocked(
+        listId: String,
+        publicKeys: List<ByteArray>,
+        minVersion: Long,
+    ): Pair<SignedListOtaManifest, ByteArray>? {
         val meta = metaFile(listId)
-        if (!meta.isFile || meta.length() !in 1L..SignedListOtaConfig.MAX_MANIFEST_BYTES.toLong()) {
+        val data = dataFile(listId)
+        if (!meta.isFile || !data.isFile) {
+            if (meta.isFile != data.isFile || meta.exists() || data.exists()) {
+                purgeLocked(listId)
+            }
+            return null
+        }
+        if (meta.length() !in 1L..SignedListOtaConfig.MAX_MANIFEST_BYTES.toLong() ||
+            data.length() !in 1L..SignedListOtaConfig.MAX_PAYLOAD_BYTES.toLong()
+        ) {
+            purgeLocked(listId)
             return null
         }
         val manifest = runCatching {
             SignedListOtaManifest.parseJson(meta.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return null
-        return manifest.version.takeIf { manifest.listId == listId }
+        }.getOrNull()
+        if (manifest == null || manifest.listId != listId || manifest.version < minVersion) {
+            purgeLocked(listId)
+            return null
+        }
+        val signature = manifest.decodedSignature()
+        val message = manifest.canonicalSigningMessage()
+        if (signature == null ||
+            publicKeys.none { key -> Ed25519Verifier.verify(key, message, signature) }
+        ) {
+            purgeLocked(listId)
+            return null
+        }
+        val payload = runCatching { data.readBytes() }.getOrNull()
+        if (payload == null ||
+            payload.size.toLong() != manifest.sizeBytes ||
+            sha256Hex(payload) != manifest.sha256
+        ) {
+            purgeLocked(listId)
+            return null
+        }
+        return manifest to payload
     }
 
     private fun purgeLocked(listId: String) {

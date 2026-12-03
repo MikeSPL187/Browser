@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.security.KeyChain
 import android.security.KeyChainAliasCallback
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.browser.credentials.AndroidCredentialPromptHost
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -68,8 +69,14 @@ internal object GeckoClientCertPrompt {
         val (host, port) = parsed
         val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
         val completed = AtomicBoolean(false)
+        val releaseExternalFlow = BrowsingHistoryLifecycle.beginTransientExternalActivityFlow(
+            activity = activity,
+            includeVaultFlow = true,
+            releaseOnResumeAfterPause = false,
+        )
         val callback = KeyChainAliasCallback { alias ->
             mainHandler.post {
+                releaseExternalFlow()
                 if (!completed.compareAndSet(false, true)) return@post
                 val response = if (!isSessionClosed() && !alias.isNullOrBlank()) {
                     prompt.confirm(alias)
@@ -90,6 +97,7 @@ internal object GeckoClientCertPrompt {
                 null,
             )
         }.onFailure {
+            releaseExternalFlow()
             if (completed.compareAndSet(false, true)) {
                 result.complete(prompt.dismiss())
             }

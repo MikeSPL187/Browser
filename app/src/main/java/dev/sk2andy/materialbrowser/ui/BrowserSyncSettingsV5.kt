@@ -1,22 +1,16 @@
 package dev.sk2andy.materialbrowser.ui
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,7 +31,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import dev.sk2andy.materialbrowser.findActivity
 import dev.sk2andy.materialbrowser.browser.transfer.AndroidLocalTransferPort
 import dev.sk2andy.materialbrowser.browser.transfer.LocalTransferViewfinder
 import dev.sk2andy.materialbrowser.browser.transfer.applyTransfer
@@ -383,7 +379,7 @@ private fun SyncScan(controller: BrowserController, onClose: () -> Unit, onAppli
     var received by remember { mutableStateOf<LocalTransferPayload?>(null) }
     var handle by remember { mutableStateOf<LocalTransferHandle?>(null) }
     var applying by remember { mutableStateOf(false) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+    val permission = rememberTransientExternalLauncher(ActivityResultContracts.RequestPermission()) { allowed ->
         granted = allowed
         if (!allowed) status = V5SyncScanStatus.NoCamera
     }
@@ -497,19 +493,11 @@ private fun WifiArrivals(onAvailable: () -> Unit) {
 }
 
 private fun Context.openAppSettings() {
-    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { startActivity(intent) }
+    BrowsingHistoryLifecycle.openAppSettingsTransiently(this)
 }
 
 private fun hasCameraPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 /** Pure decisions of the sync binding, for unit tests. */
 internal object BrowserSyncRules {

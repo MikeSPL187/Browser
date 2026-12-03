@@ -9,6 +9,40 @@ import dev.sk2andy.materialbrowser.data.HistoryEntry
 import dev.sk2andy.materialbrowser.data.SnoozedTab
 import java.util.concurrent.Executor
 
+internal enum class SnoozeCallbackAction {
+    HandleRestore,
+    RetryLater,
+    DelegateToBackground,
+}
+
+internal object SnoozeCallbackRules {
+    fun decide(
+        destroyed: Boolean,
+        browsingDataClearPending: Boolean,
+        shouldRunResumeSnoozeMaintenance: Boolean,
+    ): SnoozeCallbackAction = when {
+        destroyed -> SnoozeCallbackAction.DelegateToBackground
+        browsingDataClearPending -> SnoozeCallbackAction.RetryLater
+        !shouldRunResumeSnoozeMaintenance -> SnoozeCallbackAction.DelegateToBackground
+        else -> SnoozeCallbackAction.HandleRestore
+    }
+
+    fun dispatch(
+        destroyed: Boolean,
+        browsingDataClearPending: Boolean,
+        shouldRunResumeSnoozeMaintenance: Boolean,
+        onRetryLater: () -> Unit,
+        onHandleRestore: () -> Unit,
+        onHandled: (Boolean) -> Unit,
+    ) {
+        when (decide(destroyed, browsingDataClearPending, shouldRunResumeSnoozeMaintenance)) {
+            SnoozeCallbackAction.RetryLater -> { onRetryLater(); onHandled(true) }
+            SnoozeCallbackAction.HandleRestore -> { onHandleRestore(); onHandled(true) }
+            SnoozeCallbackAction.DelegateToBackground -> onHandled(false)
+        }
+    }
+}
+
 internal interface StartupSectionTracer {
     fun <T> section(name: String, block: () -> T): T
 }

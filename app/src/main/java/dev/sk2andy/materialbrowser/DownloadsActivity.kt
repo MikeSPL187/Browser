@@ -55,6 +55,7 @@ class DownloadsActivity : ComponentActivity() {
             finish()
             return
         }
+        BrowsingHistoryLifecycle.install(application)
         enableEdgeToEdge()
         val store = BrowserSessionStore.getInstance(this)
         updateRecentsPreview(store, controller.downloads)
@@ -133,7 +134,7 @@ class DownloadsActivity : ComponentActivity() {
         val mime = entry.mime.takeIf(String::isNotBlank)
             ?: contentResolver.getType(uri)
             ?: "*/*"
-        runCatching {
+        BrowsingHistoryLifecycle.launchTransientExternalActivity(this) {
             startActivity(
                 Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, mime)

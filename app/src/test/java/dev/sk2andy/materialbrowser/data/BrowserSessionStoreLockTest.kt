@@ -76,6 +76,46 @@ class BrowserSessionStoreLockTest {
         assertEquals(0, preferences.overlappingCommits.get())
     }
 
+    @Test
+    fun `commitHistory with HistoryStorage does not hold STORE_LOCK or COMMIT_LOCK across write`() {
+        val preferences = ContentionCheckingPreferences()
+        val writeEntered = CountDownLatch(1)
+        val allowWriteFinish = CountDownLatch(1)
+        val storage = object : HistoryStorage {
+            @Volatile
+            var writtenText: String? = null
+            override fun stamp(): String = "1"
+            override fun read(preferences: SharedPreferences, legacyKey: String): String? = writtenText
+            override fun write(text: String, clearing: Boolean): Boolean {
+                writeEntered.countDown()
+                allowWriteFinish.await(5, TimeUnit.SECONDS)
+                writtenText = text
+                return true
+            }
+        }
+        val store = BrowserSessionStore(preferences = preferences, historyFile = storage)
+        val writerExecutor = Executors.newSingleThreadExecutor()
+        try {
+            val writeFuture = writerExecutor.submit<Boolean> {
+                store.commitHistory(
+                    listOf(HistoryEntry("https://example.com/", "Example", 10L, "default")),
+                )
+            }
+            assertTrue(writeEntered.await(5, TimeUnit.SECONDS))
+
+            // While HistoryStorage.write is blocked, STORE_LOCK and COMMIT_LOCK remain free.
+            store.saveMutedDomains(mapOf("default" to setOf("ads.example")))
+            assertEquals(setOf("ads.example"), store.loadMutedDomains()["default"])
+
+            allowWriteFinish.countDown()
+            assertTrue(writeFuture.get(5, TimeUnit.SECONDS))
+            assertTrue(storage.writtenText?.contains("https://example.com/") == true)
+        } finally {
+            allowWriteFinish.countDown()
+            writerExecutor.shutdownNow()
+        }
+    }
+
     private class ContentionCheckingPreferences : SharedPreferences {
         private val values = mutableMapOf<String, Any?>()
         private val activeCommitters = AtomicInteger(0)

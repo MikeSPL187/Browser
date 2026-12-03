@@ -80,4 +80,30 @@ class TabWebViewStateRepositoryTest {
 
         assertEquals(setOf("tab-1", "tab-2"), observedKeepSet)
     }
+
+    @Test
+    fun `loadAsync drops stale result when prune removes tab while load is in flight`() {
+        val backing = mutableMapOf("tab-keep" to "keep-state", "tab-pruned" to "stale-state")
+        val queued = ArrayDeque<Runnable>()
+        val repository = TabWebViewStateAsyncCoordinator(
+            loadState = backing::get,
+            saveState = { id, value -> backing[id] = value },
+            deleteState = { id -> backing.remove(id) },
+            pruneStates = { keep -> backing.keys.retainAll(keep) },
+            clearStates = backing::clear,
+            executor = Executor { task -> queued.add(task) },
+            postToMain = { action -> action() },
+        )
+
+        var keepResult: String? = null
+        var prunedResult: String? = "unset"
+        repository.loadAsync("tab-keep") { keepResult = it }
+        repository.loadAsync("tab-pruned") { prunedResult = it }
+        repository.prune(setOf("tab-keep"))
+
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+
+        assertEquals("keep-state", keepResult)
+        assertNull(prunedResult)
+    }
 }

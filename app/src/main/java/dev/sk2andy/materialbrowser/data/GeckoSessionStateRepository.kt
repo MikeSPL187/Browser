@@ -28,7 +28,7 @@ internal class SessionStateRevisionCache<T : Any>(
     fun peek(tabId: String): T? = synchronized(lock) { cache[tabId] }
 
     fun currentToken(tabId: String): TabStateRevisionToken = synchronized(lock) {
-        TabStateRevisionToken(epoch = epoch, revision = tabRevisions.getOrDefault(tabId, 0L))
+        TabStateRevisionToken(epoch = epoch, revision = tabRevisions.getOrPut(tabId) { 0L })
     }
 
     fun recordSave(tabId: String, value: T): TabStateRevisionToken = synchronized(lock) {
@@ -58,6 +58,11 @@ internal class SessionStateRevisionCache<T : Any>(
 
     fun recordPrune(validTabIds: Set<String>) {
         synchronized(lock) {
+            for (entry in tabRevisions.entries) {
+                if (entry.key !in validTabIds) {
+                    entry.setValue(entry.value + 1L)
+                }
+            }
             val iterator = cache.keys.iterator()
             while (iterator.hasNext()) {
                 if (iterator.next() !in validTabIds) iterator.remove()
@@ -147,8 +152,9 @@ internal class GeckoSessionStateRepository private constructor(
     }
 
     fun prune(validTabIds: Set<String>) {
-        cache.recordPrune(validTabIds)
-        executor.execute { store.prune(validTabIds) }
+        val retainedIds = validTabIds.toSet()
+        cache.recordPrune(retainedIds)
+        executor.execute { store.prune(retainedIds) }
     }
 
     fun clear() {

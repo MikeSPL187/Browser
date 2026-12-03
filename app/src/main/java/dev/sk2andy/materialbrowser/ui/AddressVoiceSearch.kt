@@ -1,14 +1,7 @@
 package dev.sk2andy.materialbrowser.ui
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.runtime.DisposableEffect
@@ -17,6 +10,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
+import dev.sk2andy.materialbrowser.findActivity
 import dev.sk2andy.materialbrowser.voice.LocalVoiceInputFactory
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -371,7 +366,7 @@ internal fun rememberAddressVoiceSearch(
         configuration.locales[0]?.toLanguageTag().orEmpty().ifBlank { "en-US" }
     }
     var controllerRef by remember { mutableStateOf<AddressVoiceSearch?>(null) }
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val permissionLauncher = rememberTransientExternalLauncher(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         val activity = context.findActivity()
@@ -407,24 +402,11 @@ internal fun rememberAddressVoiceSearch(
             dialog = dialog,
             onConfirm = {
                 controller.onDialogConfirmed {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
+                    BrowsingHistoryLifecycle.openAppSettingsTransiently(context)
                 }
             },
             onDismiss = controller::onDialogDismissed,
         )
     }
     return controller
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

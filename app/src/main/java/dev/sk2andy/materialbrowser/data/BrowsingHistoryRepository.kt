@@ -217,13 +217,23 @@ internal class BrowsingHistoryRepository private constructor(
         )
     }
 
-    fun beginSession() {
+    fun beginSession(untilExclusiveMillis: Long = System.currentTimeMillis()) {
         synchronized(ioLock) {
             val clearsOnExit = recordingMode() == HistoryRecordingMode.ClearOnExit
             if (clearsOnExit && store.loadHistorySessionActive()) {
-                val versionBefore = synchronized(stateLock) { cacheVersion }
+                if (!clearRecallBeforeLocked(untilExclusiveMillis)) return@synchronized
+                val (current, versionBefore) = synchronized(stateLock) {
+                    currentLocked() to cacheVersion
+                }
+                val retainedHistory = BrowsingHistoryRules.retainEntriesFrom(
+                    history = current,
+                    untilExclusiveMillis = untilExclusiveMillis,
+                )
                 saveClearedHistoryLocked(
                     sessionActive = true,
+                    clearRecall = false,
+                    retainedHistory = retainedHistory,
+                    untilExclusiveMillis = untilExclusiveMillis,
                     versionBefore = versionBefore,
                 )
             } else {
@@ -238,6 +248,11 @@ internal class BrowsingHistoryRepository private constructor(
         }
     }
 
+    /** Flushes pending history and clears the active-session marker before a planned engine restart. */
+    fun prepareForProcessRestart(): Boolean = synchronized(ioLock) {
+        flush() && store.saveHistorySessionActive(false)
+    }
+
     fun clearOnExit(): Boolean = clearOnExit(
         isSessionCurrent = { true },
         untilExclusiveMillis = Long.MAX_VALUE,
@@ -250,18 +265,7 @@ internal class BrowsingHistoryRepository private constructor(
         if (recordingMode() != HistoryRecordingMode.ClearOnExit || !isSessionCurrent()) return false
         return synchronized(ioLock) {
             if (recordingMode() != HistoryRecordingMode.ClearOnExit) return@synchronized false
-            val recallCleared = if (untilExclusiveMillis == Long.MAX_VALUE) {
-                recallRepository.clear()
-            } else {
-                recallRepository.deleteRange(
-                    HistoryClearRequest(
-                        profileIds = regularProfileIds(),
-                        sinceInclusiveMillis = Long.MIN_VALUE,
-                        untilExclusiveMillis = untilExclusiveMillis,
-                    ),
-                )
-            }
-            if (!recallCleared) return@synchronized false
+            if (!clearRecallBeforeLocked(untilExclusiveMillis)) return@synchronized false
             val sessionStillCurrent = isSessionCurrent()
             val (current, versionBefore) = synchronized(stateLock) {
                 currentLocked() to cacheVersion
@@ -269,9 +273,10 @@ internal class BrowsingHistoryRepository private constructor(
             val retainedHistory = if (sessionStillCurrent) {
                 emptyList()
             } else {
-                current.filter { entry ->
-                    entry.lastVisitedAt >= untilExclusiveMillis
-                }
+                BrowsingHistoryRules.retainEntriesFrom(
+                    history = current,
+                    untilExclusiveMillis = untilExclusiveMillis,
+                )
             }
             saveClearedHistoryLocked(
                 sessionActive = !sessionStillCurrent &&
@@ -283,6 +288,19 @@ internal class BrowsingHistoryRepository private constructor(
             )
         }
     }
+
+    private fun clearRecallBeforeLocked(untilExclusiveMillis: Long): Boolean =
+        if (untilExclusiveMillis == Long.MAX_VALUE) {
+            recallRepository.clear()
+        } else {
+            recallRepository.deleteRange(
+                HistoryClearRequest(
+                    profileIds = regularProfileIds(),
+                    sinceInclusiveMillis = Long.MIN_VALUE,
+                    untilExclusiveMillis = untilExclusiveMillis,
+                ),
+            )
+        }
 
     private fun mutateResultLocked(
         transform: (List<HistoryEntry>) -> List<HistoryEntry>,
@@ -315,12 +333,12 @@ internal class BrowsingHistoryRepository private constructor(
 
     private fun saveClearedHistoryLocked(
         sessionActive: Boolean,
-        clearRecall: Boolean = true,
+        clearRecall: Boolean,
         retainedHistory: List<HistoryEntry> = emptyList(),
-        untilExclusiveMillis: Long = Long.MAX_VALUE,
+        untilExclusiveMillis: Long,
         versionBefore: Long,
     ): Boolean {
-        if (clearRecall && !recallRepository.clear()) return false
+        if (clearRecall && !clearRecallBeforeLocked(untilExclusiveMillis)) return false
         synchronized(stateLock) { backgroundWriting = true }
         var saved = false
         try {
@@ -333,11 +351,10 @@ internal class BrowsingHistoryRepository private constructor(
                         updated = retainedHistory,
                         versionBefore = versionBefore,
                         transform = { latest ->
-                            if (untilExclusiveMillis == Long.MAX_VALUE) {
-                                emptyList()
-                            } else {
-                                latest.filter { entry -> entry.lastVisitedAt >= untilExclusiveMillis }
-                            }
+                            BrowsingHistoryRules.retainEntriesFrom(
+                                history = latest,
+                                untilExclusiveMillis = untilExclusiveMillis,
+                            )
                         },
                     )
                 }

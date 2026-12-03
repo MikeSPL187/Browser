@@ -5,10 +5,12 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.transfer.LocalTransferLibraryRules
+import dev.sk2andy.materialbrowser.data.BrowserProfile
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.FavoriteEntry
 import dev.sk2andy.materialbrowser.data.FavoriteLibrary
 import dev.sk2andy.materialbrowser.data.FavoriteProfileKeys
+import dev.sk2andy.materialbrowser.data.WorkspaceAccent
 import dev.sk2andy.materialbrowser.shared.sync.webdav.RemoteSyncConnectResult
 import dev.sk2andy.materialbrowser.shared.sync.webdav.WebDavBookmarkChanges
 import dev.sk2andy.materialbrowser.shared.sync.webdav.WebDavConnectOutcome
@@ -267,6 +269,81 @@ class VolaRemoteSyncThreadTest {
         )
         currentStore = null
         posted.removeFirst().invoke()
+        assertEquals(0, reloadCount.get())
+    }
+
+    @Test
+    fun `ControllerLibrary delegates non-active profile sync via store without cross-profile leakage`() {
+        val prefs = ThreadRecordingPreferences()
+        val store = BrowserSessionStore(prefs)
+        val personal = BrowserProfile("default", "Personal", WorkspaceAccent.Blue)
+        val work = BrowserProfile("work", "Work", WorkspaceAccent.Green)
+        store.saveProfiles(listOf(personal, work), activeProfileId = "work")
+        store.saveTabsImmediately(
+            tabs = listOf(
+                BrowserTab(id = "t-default", url = "https://personal.example/", title = "Personal Tab", profileId = "default"),
+                BrowserTab(id = "t-work", url = "https://work.example/", title = "Work Tab", profileId = "work"),
+            ),
+            selectedTabId = "t-work",
+        )
+        store.saveFavoriteLibraryCommitted(
+            library = FavoriteLibrary(
+                listOf(FavoriteEntry(url = "https://personal-fav.example/", title = "Personal Fav", addedAt = 1L)),
+            ),
+            profileId = "default",
+        )
+        store.saveFavoriteLibraryCommitted(
+            library = FavoriteLibrary(
+                listOf(FavoriteEntry(url = "https://work-fav.example/", title = "Work Fav", addedAt = 2L)),
+            ),
+            profileId = "work",
+        )
+
+        val reloadCount = AtomicInteger(0)
+        val controllerLibrary = VolaRemoteSync.ControllerLibrary(
+            host = object : VolaRemoteSync.LibraryHost {
+                override val store: BrowserSessionStore = store
+                override val activeProfileId: String = "work"
+                override val activeTabs: List<BrowserTab> = listOf(
+                    BrowserTab(id = "t-work-live", url = "https://work-live.example/", title = "Live", profileId = "work"),
+                )
+                override fun reloadFavorites() {
+                    reloadCount.incrementAndGet()
+                }
+            },
+            context = uninitializedContext(),
+            postMain = { it() },
+            deviceName = { "Pixel 8" },
+        )
+
+        val nonActiveState = controllerLibrary.local("default")
+        requireNotNull(nonActiveState)
+        assertEquals("Pixel 8", nonActiveState.deviceName)
+        assertEquals(listOf("https://personal.example/"), nonActiveState.tabs.map { it.url })
+        assertEquals(listOf("https://personal-fav.example/"), nonActiveState.bookmarks.map { it.url })
+        assertEquals(null, controllerLibrary.local("deleted-profile"))
+
+        val applied = controllerLibrary.apply(
+            scope = "default",
+            changes = WebDavBookmarkChanges(
+                add = listOf(LocalTransferBookmark("https://remote-personal.example/", "Remote")),
+                remove = emptyList(),
+                update = emptyList(),
+            ),
+        )
+
+        assertEquals(
+            setOf("https://personal-fav.example/", "https://remote-personal.example/"),
+            applied.map { it.url }.toSet(),
+        )
+        assertEquals(
+            setOf("https://personal-fav.example/", "https://remote-personal.example/"),
+            store.loadFavoriteLibrary("default").favorites.map { it.url }.toSet(),
+        )
+        assertEquals(
+            listOf("https://work-fav.example/"),
+            store.loadFavoriteLibrary("work").favorites.map { it.url },
+        )
         assertEquals(0, reloadCount.get())
     }
 

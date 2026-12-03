@@ -4,7 +4,9 @@ import dev.sk2andy.materialbrowser.VolaProject
 import dev.sk2andy.materialbrowser.blocking.CandyRuleValidator
 import dev.sk2andy.materialbrowser.blocking.SortedHostIndex
 import dev.sk2andy.materialbrowser.browser.safety.ThreatHostList
+import java.net.URI
 import java.util.Base64
+import java.util.Locale
 import org.json.JSONObject
 
 internal data class SignedListOtaManifest(
@@ -17,7 +19,7 @@ internal data class SignedListOtaManifest(
     val signatureBase64: String,
 ) {
     fun canonicalSigningMessage(): ByteArray =
-        "vola-ota-v1\n$listId\n$version\n$sha256\n$sizeBytes".toByteArray(Charsets.US_ASCII)
+        "vola-ota-v1\n$listId\n$version\n$sha256\n$sizeBytes\n$payloadUrl".toByteArray(Charsets.UTF_8)
 
     fun decodedSignature(): ByteArray? = runCatching {
         Base64.getDecoder().decode(signatureBase64)
@@ -52,7 +54,7 @@ internal data class SignedListOtaManifest(
                 ?.takeIf { it in 1L..SignedListOtaConfig.MAX_PAYLOAD_BYTES.toLong() }
                 ?: return null
             val payloadUrl = json.strictString("payloadUrl")
-                ?.takeIf(CandyRuleValidator::isSafeHttpsUrl)
+                ?.takeIf(SignedListOtaConfig::isTrustedPayloadUrl)
                 ?: return null
             val signatureBase64 = json.strictString("signatureBase64") ?: return null
             val manifest = SignedListOtaManifest(
@@ -95,6 +97,21 @@ internal object SignedListOtaConfig {
     const val MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
     const val THREAT_HOSTS_MANIFEST_URL =
         "${VolaProject.RAW_CONTENT_URL}/main/ota/lists/threat_hosts.manifest.json"
+    private val ALLOWED_PAYLOAD_HOSTS = setOf(
+        "raw.githubusercontent.com",
+        "github.com",
+        "objects.githubusercontent.com",
+    )
+
+    fun isTrustedPayloadUrl(url: String): Boolean {
+        if (url.any { it.isWhitespace() || it.isISOControl() }) return false
+        if (!CandyRuleValidator.isSafeHttpsUrl(url)) return false
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        if (uri.port != -1 && uri.port != 443) return false
+        if (uri.rawPath.isNullOrBlank()) return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return host in ALLOWED_PAYLOAD_HOSTS
+    }
 
     /**
      * Pinned release Ed25519 public keys (32 bytes each). Empty until a release OTA signing key
