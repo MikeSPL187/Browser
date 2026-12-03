@@ -603,9 +603,9 @@ class WebDavRemoteSyncTest {
         assertNull(phone2.store.account)
         assertNull(phone2.store.memory)
 
-        // Connect cleanly, then disconnect mid-flight during syncNow() PUT
+        // Connect cleanly with the rotated passphrase, then disconnect mid-flight during syncNow() PUT
         val phone3 = Phone("Pixel 10")
-        phone3.connect()
+        assertEquals(RemoteSyncConnectResult.Connected, phone3.connect("brand new secure phrase"))
         phone3.library.bookmarks += LocalTransferBookmark("https://example.org/new", "New")
         var syncDisconnected: Boolean? = null
         triggered = false

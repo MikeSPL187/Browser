@@ -290,7 +290,7 @@ internal class SessionReaderLibraryDataSource : ReaderLibraryDataSource {
             snapshot = ReaderSnapshot(
                 id = "reader-$snapshotId",
                 document = document,
-                progress = progress.coerceIn(0f, 1f),
+                progress = (progress.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 1f),
                 savedAtMillis = snapshotId,
             ),
             isPrivate = isPrivate,
