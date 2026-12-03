@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -140,7 +141,7 @@ internal object VaultUnlockCoordinator {
         onOpened: () -> Unit,
         onFailed: (VaultOpenResult?) -> Unit,
     ): Job {
-        if (isClosed()) {
+        if (isClosed() || !scope.isActive) {
             if (finished.compareAndSet(false, true)) onFailed(null)
             return Job().apply { cancel() }
         }
@@ -178,7 +179,7 @@ internal object VaultUnlockCoordinator {
         onReady: (T) -> Unit,
         onFailed: () -> Unit,
     ): Job {
-        if (isClosed()) {
+        if (isClosed() || !scope.isActive) {
             if (finished.compareAndSet(false, true)) onFailed()
             return Job().apply { cancel() }
         }

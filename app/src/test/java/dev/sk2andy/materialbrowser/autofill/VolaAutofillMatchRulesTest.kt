@@ -320,11 +320,11 @@ class VolaAutofillMatchRulesTest {
         assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(s3Victim), s3AttackerTarget))
         assertNull(AutofillMatchRules.registrableDomain("s3.amazonaws.com"))
 
-        // Private multi-tenant suffixes absent from the old hardcoded set
+        // Private multi-tenant suffixes listed in Mozilla PSL (absent from the old hardcoded set)
         listOf(
             "blogspot.com",
-            "wordpress.com",
-            "myshopify.com",
+            "herokuapp.com",
+            "firebaseapp.com",
             "duckdns.org",
         ).forEach { suffix ->
             assertNull("PSL root $suffix must return null", AutofillMatchRules.registrableDomain(suffix))
