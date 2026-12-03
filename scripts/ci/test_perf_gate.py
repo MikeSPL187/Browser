@@ -99,6 +99,23 @@ class PerfGateTest(unittest.TestCase):
         _, errors = perf_gate.report(rows, approved=True)
         self.assertEqual(errors, ["s: no cold start, median ms result for this pull request"])
 
+    def test_a_missing_result_for_the_base_build_fails_closed(self):
+        rows = perf_gate.evaluate({}, {"s": {"timeToInitialDisplayMs": [500]}})
+        self.assertTrue(rows[0]["missing"])
+        _, errors = perf_gate.report(rows, approved=True)
+        self.assertEqual(errors, ["s: no cold start, median ms result for the base build"])
+
+    def test_main_fails_when_base_directory_has_no_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "base").mkdir()
+            write_round(root / "head" / "1", startup_result([505, 505]))
+            output = StringIO()
+            with redirect_stdout(output):
+                status = perf_gate.main(["--base", str(root / "base"), "--head", str(root / "head")])
+            self.assertEqual(status, 1)
+            self.assertIn("no cold start, median ms result for the base build", output.getvalue())
+
     def test_no_results_at_all_fails(self):
         self.assertEqual(perf_gate.report([], approved=False)[1], ["no benchmark results were found"])
 

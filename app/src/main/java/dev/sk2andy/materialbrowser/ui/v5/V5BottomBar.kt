@@ -54,6 +54,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -211,7 +212,7 @@ internal fun BoxScope.V5BottomBar(
     }
     // 0 = the 28 dp strip while scrolling, 1 = the full bar. Collapsing settles without overshoot,
     // coming back has a hint of it; with animations removed the bar only fades between the two.
-    val expanded by animateFloatAsState(
+    val expandedState = animateFloatAsState(
         targetValue = if (collapsed) 0f else 1f,
         animationSpec = when {
             !moves -> V5Motion.reducedFade()
@@ -220,6 +221,8 @@ internal fun BoxScope.V5BottomBar(
         },
         label = "v5 bar collapse",
     )
+    val showExpanded by remember(expandedState) { derivedStateOf { expandedState.value > 0f } }
+    val showCollapsed by remember(expandedState) { derivedStateOf { expandedState.value < 1f } }
     val fullHeight = if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) V5Sizes.barLargeFont else V5Sizes.bar
     val showBarLabel = stringResource(R.string.compact_mode_show_bar)
     val tabsLabel = stringResource(R.string.v5_bar_open_tabs)
@@ -282,18 +285,21 @@ internal fun BoxScope.V5BottomBar(
                     .windowInsetsPadding(V5SafeSides),
             ) {
                 val accessorySlot: @Composable () -> Unit = {
-                    if (accessory != null && expanded > 0f) {
+                    if (accessory != null && showExpanded) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .clipToBounds()
                                 .layout { measurable, constraints ->
                                     val placeable = measurable.measure(constraints)
-                                    layout(placeable.width, (placeable.height * expanded).roundToInt()) {
+                                    val heightPx = (placeable.height * expandedState.value.coerceIn(0f, 1f))
+                                        .roundToInt()
+                                        .coerceAtLeast(0)
+                                    layout(placeable.width, heightPx) {
                                         placeable.place(0, 0)
                                     }
                                 }
-                                .graphicsLayer { alpha = expanded },
+                                .graphicsLayer { alpha = expandedState.value.coerceIn(0f, 1f) },
                         ) {
                             accessory()
                         }
@@ -303,11 +309,21 @@ internal fun BoxScope.V5BottomBar(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(lerp(V5Sizes.barCollapsed, fullHeight, expanded))
+                        .layout { measurable, constraints ->
+                            val heightPx = lerp(V5Sizes.barCollapsed, fullHeight, expandedState.value)
+                                .roundToPx()
+                                .coerceIn(constraints.minHeight, constraints.maxHeight)
+                            val placeable = measurable.measure(
+                                constraints.copy(minHeight = heightPx, maxHeight = heightPx),
+                            )
+                            layout(placeable.width, heightPx) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
                         .clipToBounds()
                         .then(if (!dockAtTop && collapsed && gestures.tabSwipeEnabled) Modifier.systemGestureExclusion() else Modifier),
                 ) {
-                    if (expanded > 0f) {
+                    if (showExpanded) {
                         Row(
                             Modifier
                                 // The strip spans the window; its row keeps a phone's width on a tablet.
@@ -317,7 +333,7 @@ internal fun BoxScope.V5BottomBar(
                                 .wrapContentHeight(Alignment.Top, unbounded = true)
                                 .heightIn(min = fullHeight)
                                 .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2)
-                                .graphicsLayer { alpha = expanded },
+                                .graphicsLayer { alpha = expandedState.value.coerceIn(0f, 1f) },
                             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -337,13 +353,13 @@ internal fun BoxScope.V5BottomBar(
                             RoundButton { menuButton() }
                         }
                     }
-                    if (expanded < 1f) {
+                    if (showCollapsed) {
                         // The strip keeps the connection beside the site (canvas «Bar», collapsed).
                         Row(
                             Modifier
                                 .align(Alignment.Center)
                                 .padding(horizontal = V5Spacing.space6)
-                                .graphicsLayer { alpha = 1f - expanded },
+                                .graphicsLayer { alpha = (1f - expandedState.value).coerceIn(0f, 1f) },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
                         ) {

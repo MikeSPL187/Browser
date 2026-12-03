@@ -361,6 +361,76 @@ class ReportTest(unittest.TestCase):
         self.assertIn(("shell", "dumpsys", "window", "displays"), calls)
         self.assertNotIn(("shell", "dumpsys", "window", "windows"), calls)
 
+    def test_enable_adb_root_retries_transient_adbd_disconnect(self):
+        slept = []
+        after_root = False
+        boot_probes = 0
+
+        def adb(*args, **kwargs):
+            nonlocal after_root, boot_probes
+            if args == ("root",):
+                after_root = True
+                return "restarting adbd as root\n"
+            if after_root and args == ("shell", "getprop", "sys.boot_completed"):
+                boot_probes += 1
+                if boot_probes <= 2:
+                    raise smoke.EmulatorStuck("adb shell getprop sys.boot_completed: protocol fault")
+                return "1\n"
+            return ""
+
+        real_adb, real_sleep = smoke.adb, smoke.time.sleep
+        smoke.adb, smoke.time.sleep = adb, slept.append
+        try:
+            smoke.enable_adb_root(timeout=60, attempts=5)
+        finally:
+            smoke.adb, smoke.time.sleep = real_adb, real_sleep
+        self.assertEqual(boot_probes, 3)
+        self.assertEqual(slept, [2, 2, 2])
+
+    def test_enable_adb_root_raises_when_disconnect_never_recovers(self):
+        def adb(*args, **kwargs):
+            if args == ("root",):
+                return "restarting adbd as root\n"
+            if args == ("wait-for-device",):
+                raise smoke.EmulatorStuck("adb wait-for-device: error: closed")
+            return ""
+
+        real_adb, real_sleep = smoke.adb, smoke.time.sleep
+        smoke.adb, smoke.time.sleep = adb, lambda _: None
+        try:
+            with self.assertRaisesRegex(smoke.EmulatorStuck, "error: closed"):
+                smoke.enable_adb_root(timeout=60, attempts=3)
+        finally:
+            smoke.adb, smoke.time.sleep = real_adb, real_sleep
+
+    def test_recover_survives_transient_disconnect_after_adb_root(self):
+        rooted = False
+        post_root_probes = 0
+
+        def adb(*args, **kwargs):
+            nonlocal rooted, post_root_probes
+            if args == ("root",):
+                rooted = True
+                return "restarting adbd as root\n"
+            if args == ("shell", "getprop", "sys.boot_completed"):
+                if rooted:
+                    post_root_probes += 1
+                    if post_root_probes == 1:
+                        raise smoke.EmulatorStuck("adb shell getprop sys.boot_completed: device offline")
+                return "1\n"
+            if args == ("shell", "echo", "ok"):
+                return "ok\n"
+            return ""
+
+        real_adb, real_sleep = smoke.adb, smoke.time.sleep
+        smoke.adb, smoke.time.sleep = adb, lambda _: None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(smoke.recover("system_server перезапустился (pid 612 → 7569)"))
+        finally:
+            smoke.adb, smoke.time.sleep = real_adb, real_sleep
+        self.assertEqual(post_root_probes, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,12 +54,18 @@ done
 # Conflict markers a merge left behind: --fast reads no Kotlin, so nothing else here sees them.
 step "no conflict markers" bash -c '! git grep -nE "^(<<<<<<<|>>>>>>>) " -- .'
 
-# Script tests: the list build.yml runs (the APK checks need built APKs and stay in CI).
-for test in scripts/test_compile_*.py scripts/test_generate_gecko_default_extensions.py \
-  scripts/test_translations.py scripts/test_geckoview_latest.py \
-  scripts/test_quality_gates.py scripts/test_a11y_audit.py scripts/ci/test_*.py; do
-  [ -f "$test" ] && step "$test" python3 "$test"
-done
+# Script tests: match the glob in build.yml (APK checks skip without VOLA_REQUIRE_APK=1).
+shopt -s nullglob
+tests=(scripts/test_*.py scripts/ci/test_*.py)
+shopt -u nullglob
+if [ "${#tests[@]}" -eq 0 ]; then
+  echo "✗ no Python script tests discovered"
+  failed+=("python tests")
+else
+  for test in "${tests[@]}"; do
+    step "$test" python3 "$test"
+  done
+fi
 step "default extensions" python3 scripts/generate_gecko_default_extensions.py verify
 if command -v node >/dev/null; then
   step "node tests" node --test scripts/*.test.mjs

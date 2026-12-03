@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import dev.sk2andy.materialbrowser.browser.SiteConnectionRules
 import dev.sk2andy.materialbrowser.browser.commands.AddressSuggestionItem
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
+import dev.sk2andy.materialbrowser.ui.theme.rememberSystemHighContrast
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
@@ -104,6 +106,10 @@ internal fun BrowserV5Bar(
     commandFeedback: AddressCommandFeedback? = null,
     /** When true, docks the compact bar at the top of the screen. */
     dockAtTop: Boolean = false,
+    /** Measured bottom edge of the top-docked compact bar (including status bar & accessories). */
+    topBarBottomPx: FloatState? = null,
+    /** True while a full-screen modal overlay covers the browser; suppresses child BackHandlers. */
+    modalCovered: Boolean = false,
     /** Neighbour tab during horizontal swipe for live OKLab bar tint blending. */
     adjacentTab: BrowserTab? = null,
     /** Cached site theme-color of [adjacentTab], hoisted by the caller across bar mounts. */
@@ -150,16 +156,26 @@ internal fun BrowserV5Bar(
             ?.takeIf { siteTint }
             ?.takeUnless { it.isIncognito || it.url == BLANK_URL || it.error != null || it.failureKind != null }
             ?.let { adjacentSiteColor }
-        val adjacentTint = remember(adjacentTab?.id, adjacentColor, darkShell, chrome, label) {
+        val highContrast = rememberSystemHighContrast()
+        val adjacentTint = remember(
+            adjacentTab?.id,
+            adjacentColor,
+            darkShell,
+            chrome,
+            label,
+            controller.v5Accent,
+            highContrast,
+        ) {
             adjacentTab?.let { adj ->
                 if (adj.isIncognito == tab.isIncognito) {
                     V5SiteTints.of(adjacentColor, chrome, label)
                 } else {
-                    val adjColors = when {
+                    val base = when {
                         adj.isIncognito -> V5Colors.privateBrowsing()
                         darkShell -> V5Colors.dark(controller.v5Accent)
                         else -> V5Colors.light(controller.v5Accent)
                     }
+                    val adjColors = if (highContrast) with(V5Colors) { base.highContrast() } else base
                     V5SiteTints.of(adjacentColor, adjColors.chrome, adjColors.label)
                 }
             }
@@ -226,7 +242,7 @@ internal fun BrowserV5Bar(
             // «Hide distracting items» (V20): while the page chooses, the hint sits at the top edge.
             val distractions = controller.hiddenDistractions
             val picking = distractions.pickingTabId == tab.id
-            BackHandler(enabled = picking) { distractions.stopPicking() }
+            BackHandler(enabled = picking && !modalCovered) { distractions.stopPicking() }
             val topBarClearance = (
                 if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) {
                     V5Sizes.barLargeFont
@@ -234,6 +250,13 @@ internal fun BrowserV5Bar(
                     V5Sizes.bar
                 }
             ) + V5Sizes.barProgress + V5Spacing.hairline
+            val measuredTopBarBottom = topBarBottomPx?.floatValue ?: Float.NaN
+            val hasMeasuredTopBar = dockAtTop && measuredTopBarBottom.isFinite() && measuredTopBarBottom > 0f
+            val effectiveTopClearance = if (hasMeasuredTopBar) {
+                with(LocalDensity.current) { measuredTopBarBottom.toDp() }
+            } else {
+                topBarClearance
+            }
             V5DistractionsPanel(
                 visible = picking,
                 site = v5BarDomain(tab.url) ?: tab.url,
@@ -244,9 +267,10 @@ internal fun BrowserV5Bar(
                 onUndo = distractions::undoLastHide,
                 onShowHidden = { distractions.showAll(tab) },
                 onDone = distractions::stopPicking,
+                includeStatusBarPadding = !hasMeasuredTopBar,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .then(if (dockAtTop) Modifier.padding(top = topBarClearance) else Modifier),
+                    .then(if (dockAtTop) Modifier.padding(top = effectiveTopClearance) else Modifier),
             )
             // A tap outlined a block: the card above the bar hides it, takes a larger one or lets go.
             V5DistractionChoice(

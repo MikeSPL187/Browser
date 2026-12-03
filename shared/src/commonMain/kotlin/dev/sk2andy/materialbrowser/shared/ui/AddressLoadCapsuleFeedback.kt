@@ -183,6 +183,7 @@ fun AddressLoadCapsuleFeedback(
     morphTargetSizePx: Float,
     sourceCornerRadiusPx: Float? = null,
     modifier: Modifier = Modifier,
+    animationsEnabled: Boolean = true,
 ) {
     var observedActiveLoad by remember(tabId) { mutableStateOf(isLoading) }
     val settleProgress = remember(tabId) { Animatable(0f) }
@@ -193,20 +194,24 @@ fun AddressLoadCapsuleFeedback(
         observedActiveLoad = observedActiveLoad,
     )
 
-    LaunchedEffect(tabId, isLoading, loadCompleted) {
+    LaunchedEffect(tabId, isLoading, loadCompleted, animationsEnabled) {
         if (isLoading) {
             observedActiveLoad = true
             settleProgress.snapTo(0f)
         } else if (observedActiveLoad) {
             settleProgress.snapTo(0f)
             if (loadCompleted) {
-                settleProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = AddressLoadCapsuleRules.SETTLE_DURATION_MILLIS,
-                        easing = FastOutSlowInEasing,
-                    ),
-                )
+                if (animationsEnabled) {
+                    settleProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = AddressLoadCapsuleRules.SETTLE_DURATION_MILLIS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                } else {
+                    settleProgress.snapTo(1f)
+                }
             }
             observedActiveLoad = false
         }
@@ -214,7 +219,7 @@ fun AddressLoadCapsuleFeedback(
 
     if (state.mode == AddressLoadFeedbackMode.Hidden) return
 
-    val activeMotion = if (isLoading) {
+    val activeMotion = if (isLoading && animationsEnabled) {
         rememberAddressLoadActiveMotion()
     } else {
         remember {
@@ -229,10 +234,11 @@ fun AddressLoadCapsuleFeedback(
         animationSpec = tween(AddressLoadCapsuleRules.PROGRESS_DURATION_MILLIS),
         label = "Address load progress",
     )
+    val displayedProgress = if (animationsEnabled) animatedProgress.value else (state.progress ?: 0f)
     val semanticsModifier = when (state.mode) {
         AddressLoadFeedbackMode.Indeterminate -> Modifier.progressSemantics()
         AddressLoadFeedbackMode.Determinate,
-        AddressLoadFeedbackMode.Settling -> Modifier.progressSemantics(animatedProgress.value)
+        AddressLoadFeedbackMode.Settling -> Modifier.progressSemantics(displayedProgress)
         AddressLoadFeedbackMode.Hidden -> Modifier
     }
 
@@ -314,7 +320,7 @@ fun AddressLoadCapsuleFeedback(
                             .indeterminateSegments(activeMotion.travelPhase.value)
                         AddressLoadFeedbackMode.Determinate,
                         AddressLoadFeedbackMode.Settling -> listOf(
-                            AddressLoadSegment(start = 0f, end = animatedProgress.value),
+                            AddressLoadSegment(start = 0f, end = displayedProgress),
                         )
                         AddressLoadFeedbackMode.Hidden -> emptyList()
                     }

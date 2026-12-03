@@ -1,5 +1,10 @@
 package dev.sk2andy.materialbrowser.ui
 
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,5 +55,50 @@ class V5PullRefreshRulesTest {
     fun `the indicator sits in the middle of the gap`() {
         // Gap from 60 (status bar) to 200 (page): its middle is 130, the indicator's top 130 - 50.
         assertEquals(80f, V5PullRefreshRules.indicatorTop(200f, topInsetPx = 60f, indicatorPx = 100f), 0.001f)
+    }
+
+    @Test
+    fun `reduced motion tracks pull progress without moving page and clears on release cancel reset`() {
+        val scope = CoroutineScope(Job())
+        try {
+            val haptics = mutableListOf<V5Haptic>()
+            val state = V5PullRefreshState(scope, onHaptic = { haptics.add(it) })
+            state.thresholdPx = threshold
+            state.holdPx = threshold
+            state.animated = false
+
+            state.pull(200f)
+            assertEquals(0f, state.offsetPx, 0f)
+            assertEquals(200f, state.pullDistancePx, 0.001f)
+            assertEquals(200f * V5Motion.PULL_RESISTANCE, state.effectivePullOffsetPx(animated = false), 0.001f)
+            assertEquals(
+                0.55f,
+                V5PullRefreshRules.progress(state.effectivePullOffsetPx(animated = false), threshold),
+                0.001f,
+            )
+
+            // Crossing threshold fires ThresholdReached haptic and clamps progress to 1f.
+            state.pull(400f)
+            assertEquals(0f, state.offsetPx, 0f)
+            assertEquals(1f, V5PullRefreshRules.progress(state.effectivePullOffsetPx(animated = false), threshold), 0.001f)
+            assertEquals(listOf(V5Haptic.ThresholdReached), haptics)
+
+            state.cancel()
+            assertEquals(0f, state.pullDistancePx, 0f)
+            assertEquals(0f, state.effectivePullOffsetPx(animated = false), 0f)
+
+            state.pull(100f)
+            assertTrue(state.effectivePullOffsetPx(animated = false) > 0f)
+            state.release()
+            assertEquals(0f, state.pullDistancePx, 0f)
+            assertFalse(state.refreshing)
+
+            state.pull(100f)
+            state.reset()
+            assertEquals(0f, state.pullDistancePx, 0f)
+            assertEquals(0f, state.offsetPx, 0f)
+        } finally {
+            scope.cancel()
+        }
     }
 }

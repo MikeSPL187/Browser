@@ -292,6 +292,40 @@ class MotionTest(unittest.TestCase):
         text = "AnimatedContent(page) { }\nval moves = V5Motion.animationsEnabled\n"
         self.assertEqual(gates.motion_findings_in_text(text, self.PATH), [])
 
+    def test_v5_motion_spec_without_enabled_or_reduced_fade_is_a_finding(self):
+        text = "AnimatedVisibility(visible = x, enter = slideInVertically { it } + fadeIn(V5Motion.effects.spec())) { }\n"
+        self.assertEqual([(line,) for _, line, _ in gates.motion_findings_in_text(text, self.PATH)], [(1,)])
+
+    def test_remember_animations_enabled_and_reduced_fade_pass(self):
+        for guard in ("V5Motion.rememberAnimationsEnabled()", "V5Motion.reducedFade<Float>()"):
+            with self.subTest(guard=guard):
+                text = f"AnimatedVisibility(visible = x) {{ }}\nval g = {guard}\n"
+                self.assertEqual(gates.motion_findings_in_text(text, self.PATH), [])
+
+    def test_shared_ui_requires_reading_animations_enabled(self):
+        shared_path = "shared/src/commonMain/kotlin/dev/sk2andy/materialbrowser/shared/ui/ReaderStudioScreen.kt"
+        without = "AnimatedVisibility(visible = x, enter = slideInVertically { it }) { }\n"
+        self.assertEqual([(line,) for _, line, _ in gates.motion_findings_in_text(without, shared_path)], [(1,)])
+
+        unused_param = "fun Foo(animationsEnabled: Boolean = true) {\n    AnimatedVisibility(visible = x) { }\n}\n"
+        self.assertEqual([(line,) for _, line, _ in gates.motion_findings_in_text(unused_param, shared_path)], [(2,)])
+
+        via_style = "AnimatedVisibility(visible = x, enter = if (style.animationsEnabled) fadeIn() else fadeOut()) { }\n"
+        self.assertEqual(gates.motion_findings_in_text(via_style, shared_path), [])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / shared_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(without, encoding="utf-8")
+            original = gates.ROOT
+            gates.ROOT = root
+            try:
+                found = gates.motion_findings([target])
+            finally:
+                gates.ROOT = original
+        self.assertEqual([path for path, _, _ in found], [shared_path])
+
     def test_naming_it_only_in_a_comment_is_not(self):
         text = "// V5Motion is somewhere\nval a by animateFloatAsState(1f)\n"
         self.assertEqual(len(gates.motion_findings_in_text(text, self.PATH)), 1)

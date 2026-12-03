@@ -1010,19 +1010,12 @@ internal fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(
-        addressEditorVisible,
-        tabOverviewVisible,
-        settingsVisible,
-        readerStudioSession,
-    ) {
-        if (
-            addressEditorVisible ||
-            tabOverviewVisible ||
-            settingsVisible ||
-            readerStudioSession != null
-        ) {
+    val modalCovered = settingsVisible || tabOverviewVisible || tabOverviewOpening ||
+        snoozedTabsVisible || readerStudioSession != null || filterStudioVisible || addressEditorVisible
+    LaunchedEffect(modalCovered) {
+        if (modalCovered) {
             controller.closeFindInPage()
+            controller.hiddenDistractions.stopPicking()
         }
     }
 
@@ -1206,6 +1199,7 @@ internal fun BrowserScreen(
                     onDownloads = onOpenDownloads,
                     onPrivacyXRay = { privacyXRayTabId = selectedTab.id; permissionRadarOrigin = null },
                     onReaderStudio = ::openReaderStudio,
+                    modalCovered = modalCovered,
                     modifier = Modifier.weight(1f),
                 ) {
                     Box(
@@ -1327,6 +1321,7 @@ internal fun BrowserScreen(
             onReaderStudio = ::openReaderStudio,
             chromeLayout = chromeLayout,
             tabletState = tabletState,
+            modalCovered = modalCovered,
             addressEditorModifier = Modifier.predictiveBackSurface(predictiveBackState.addressEditor),
             ) }
         }

@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.ui.v5
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,15 +17,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -43,6 +47,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,6 +102,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5OpaqueMaterials
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -216,17 +222,18 @@ fun V5TabOverview(
             val lock = state.privateLock?.takeIf { state.privateSegment }
             // Behind the lock a new private tab would open out of sight: «+» waits for the unlock.
             val canAddTab = lock == null && V5TabOverviewRules.canAddTab(state.privateSegment, state.canOpenPrivate)
-            Header(
-                query = state.query,
-                onQueryChange = onQueryChange,
-                onCloseAll = onCloseAll,
-                canCloseAll = state.cards.any(V5TabCard::closable),
-                onRecentlyClosed = onRecentlyClosed.takeUnless { state.privateSegment },
-                margin = margin,
-            )
-            Segments(state.privateSegment, state.counts, onSegmentChange, margin = margin)
-            // Another profile's tabs come in from the side they were paged from.
-            Box(Modifier.weight(1f).fillMaxWidth().v5ProfileSlide(state.profileDots?.active)) {
+            Column(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(V5SafeSides)) {
+                Header(
+                    query = state.query,
+                    onQueryChange = onQueryChange,
+                    onCloseAll = onCloseAll,
+                    canCloseAll = state.cards.any(V5TabCard::closable),
+                    onRecentlyClosed = onRecentlyClosed.takeUnless { state.privateSegment },
+                    margin = margin,
+                )
+                Segments(state.privateSegment, state.counts, onSegmentChange, margin = margin)
+                // Another profile's tabs come in from the side they were paged from.
+                Box(Modifier.weight(1f).fillMaxWidth().v5ProfileSlide(state.profileDots?.active)) {
                 if (lock != null) {
                     // Nothing of a locked tab is composed; the lock itself is the overlay below.
                 } else if (state.cards.isEmpty()) {
@@ -327,6 +334,7 @@ fun V5TabOverview(
                     onCloseAll = onCloseAllPrivate,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
             }
             Toolbar(
                 state.profileLabel,
@@ -558,47 +566,69 @@ private fun TabCard(
     val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
+    val moves = V5Motion.rememberAnimationsEnabled()
+    val currentMoves by rememberUpdatedState(moves)
     // Swipe sideways to close (system-v5.md, section 7.1): the card follows the finger, fades, and
     // past 40 % of its width or on a fling it leaves on the tabSwipe spring and the tab closes. The
     // tab closes once the card is off screen, so the leaving is seen (M-03) and the grid then closes
     // the gap; a pinned tab springs back, and the host says why.
-    val offset = remember(card.id) { Animatable(0f) }
+    var offsetPx by remember(card.id) { mutableFloatStateOf(0f) }
+    var settleJob by remember(card.id) { mutableStateOf<Job?>(null) }
     var widthPx by remember { mutableFloatStateOf(0f) }
-    val dragState = rememberDraggableState { delta -> scope.launch { offset.snapTo(offset.value + delta) } }
+    val dragState = rememberDraggableState { delta ->
+        settleJob?.cancel()
+        offsetPx += delta
+    }
     Column(
         modifier
             .onSizeChanged { widthPx = it.width.toFloat() }
             .graphicsLayer {
-                translationX = offset.value
-                alpha = if (hidden) 0f else V5TabOverviewRules.swipeAlpha(offset.value, widthPx)
+                translationX = offsetPx
+                alpha = if (hidden) 0f else V5TabOverviewRules.swipeAlpha(offsetPx, widthPx)
             }
             .draggable(
                 state = dragState,
                 orientation = Orientation.Horizontal,
+                onDragStarted = { settleJob?.cancel() },
                 onDragStopped = { velocity ->
-                    val closes = V5TabOverviewRules.closes(offset.value, velocity, widthPx, density)
-                    if (closes && card.closable) {
-                        view.performV5Haptic(V5Haptic.Confirm)
-                        if (V5Motion.animationsEnabled) {
-                            val away = if (offset.value < 0f) -widthPx * 2 else widthPx * 2
-                            offset.animateTo(away, V5Motion.tabSwipe.spec(), initialVelocity = velocity)
-                        }
-                        onClose(card.id)
-                        // A card still here a moment later was not closed (the overview is leaving): it comes back.
-                        delay(V5SwipeToDeleteRules.RETURN_AFTER_MILLIS)
-                        if (V5Motion.animationsEnabled) offset.animateTo(0f, V5Motion.tabSwipe.spec()) else offset.snapTo(0f)
-                    } else if (closes) {
-                        view.performV5Haptic(V5Haptic.Reject)
-                        onCloseRefused()
-                        if (V5Motion.animationsEnabled) {
-                            offset.animateTo(0f, V5Motion.tabSwipe.spec(), initialVelocity = velocity)
+                    settleJob?.cancel()
+                    settleJob = scope.launch {
+                        val closes = V5TabOverviewRules.closes(offsetPx, velocity, widthPx, density)
+                        if (closes && card.closable) {
+                            view.performV5Haptic(V5Haptic.Confirm)
+                            if (currentMoves) {
+                                val away = if (offsetPx < 0f) -widthPx * 2 else widthPx * 2
+                                animate(offsetPx, away, velocity, V5Motion.tabSwipe.spec()) { value, _ ->
+                                    offsetPx = value
+                                }
+                            }
+                            onClose(card.id)
+                            // A card still here a moment later was not closed (the overview is leaving): it comes back.
+                            delay(V5SwipeToDeleteRules.RETURN_AFTER_MILLIS)
+                            if (currentMoves) {
+                                animate(offsetPx, 0f, animationSpec = V5Motion.tabSwipe.spec()) { value, _ ->
+                                    offsetPx = value
+                                }
+                            } else {
+                                offsetPx = 0f
+                            }
+                        } else if (closes) {
+                            view.performV5Haptic(V5Haptic.Reject)
+                            onCloseRefused()
+                            if (currentMoves) {
+                                animate(offsetPx, 0f, velocity, V5Motion.tabSwipe.spec()) { value, _ ->
+                                    offsetPx = value
+                                }
+                            } else {
+                                offsetPx = 0f
+                            }
+                        } else if (currentMoves) {
+                            animate(offsetPx, 0f, velocity, V5Motion.tabSwipe.spec()) { value, _ ->
+                                offsetPx = value
+                            }
                         } else {
-                            offset.snapTo(0f)
+                            offsetPx = 0f
                         }
-                    } else if (V5Motion.animationsEnabled) {
-                        offset.animateTo(0f, V5Motion.tabSwipe.spec(), initialVelocity = velocity)
-                    } else {
-                        offset.snapTo(0f)
                     }
                 },
             )
@@ -753,7 +783,7 @@ private fun Toolbar(
             .background(V5Materials.regular.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = opaque))
             // A sideways swipe on the bar pages through the profiles; on the grid it closes a card.
             .v5ProfileSwipe(dots, onProfileStep)
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(V5SafeSides))
             .heightIn(min = V5Sizes.bar)
             .padding(horizontal = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,

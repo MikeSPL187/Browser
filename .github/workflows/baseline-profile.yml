@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: baseline-profile-${{ github.ref }}
@@ -36,6 +36,10 @@ jobs:
       (github.event.action != 'labeled' || github.event.label.name == 'baseline-profile')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      has_profile: ${{ steps.generate_profile.outputs.has_profile }}
 
     steps:
       - name: Check out source
@@ -112,15 +116,25 @@ jobs:
           adb shell input keyevent 82
 
       - name: Generate baseline profile
+        id: generate_profile
         run: |
           ./gradlew --no-daemon --stacktrace :baselineprofile:connectedFullBenchmarkAndroidTest \
             -Pandroid.testInstrumentationRunnerArguments.class="$GENERATOR"
           profile="$(find baselineprofile/build/outputs -name '*-baseline-prof.txt' | head -n 1)"
-          if [[ -z "$profile" ]]; then
-            echo "No baseline profile was written." >&2
+          if [[ -z "$profile" || -L "$profile" || ! -f "$profile" || ! -s "$profile" ]]; then
+            echo "No valid baseline profile was written." >&2
+            echo "has_profile=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-          cp "$profile" app/src/main/baseline-prof.txt
+          if ! python3 -c 'import pathlib, sys; data = pathlib.Path(sys.argv[1]).read_bytes(); sys.exit(0 if 0 < len(data) <= 20 * 1024 * 1024 and b"\0" not in data else 1)' "$profile"; then
+            echo "Baseline profile failed size or NUL-byte validation." >&2
+            echo "has_profile=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/baseline-profile-txt"
+          cp -- "$profile" "$RUNNER_TEMP/baseline-profile-txt/baseline-prof.txt"
+          cp -- "$profile" app/src/main/baseline-prof.txt
+          echo "has_profile=true" >> "$GITHUB_OUTPUT"
           echo "Profile rules: $(wc -l < app/src/main/baseline-prof.txt)"
 
       - name: Measure cold start
@@ -138,31 +152,14 @@ jobs:
                   print(f"- {benchmark['name']}: {initial}")
           PY
 
-      - name: Publish profile
-        if: ${{ github.event.pull_request.head.repo.fork != true }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          branch="baseline-profile/${SOURCE_BRANCH//\//-}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
-          git add -- app/src/main/baseline-prof.txt
-          if git diff --cached --quiet; then
-            echo "Baseline profile is unchanged; skipping push."
-            echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
-            echo "Unchanged ($(wc -l < app/src/main/baseline-prof.txt) rules)." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git commit --quiet -m "perf(startup): baseline profile from run ${{ github.run_id }}"
-          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          GIT_CONFIG_COUNT=1 \
-          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-          GIT_CONFIG_VALUE_0="$auth_header" \
-          git push --quiet --force origin "$branch"
-          echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
-          echo "Branch \`$branch\`, $(wc -l < app/src/main/baseline-prof.txt) rules." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload baseline profile text for publishing
+        if: ${{ success() && steps.generate_profile.outputs.has_profile == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baseline-profile-txt-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/baseline-profile-txt/baseline-prof.txt
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload profile
         if: ${{ always() }}
@@ -181,3 +178,85 @@ jobs:
       - name: Stop emulator
         if: ${{ always() }}
         run: adb emu kill || true
+
+  publish:
+    name: Publish profile
+    needs: baseline-profile
+    if: >-
+      ${{ needs.baseline-profile.result == 'success' &&
+      needs.baseline-profile.outputs.has_profile == 'true' &&
+      github.event.pull_request.head.repo.fork != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download baseline profile artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: baseline-profile-txt-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/downloaded-profile
+
+      - name: Publish profile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          PROFILE_DIR: ${{ runner.temp }}/downloaded-profile
+        run: |
+          safe_branch="${SOURCE_BRANCH//\//-}"
+          if [[ ! "$safe_branch" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$safe_branch" == .* ]] || [[ "$safe_branch" == -* ]] || [[ "$safe_branch" == *".."* ]]; then
+            echo "::error::Unsafe source branch name: ${SOURCE_BRANCH}"
+            exit 1
+          fi
+          profile_dir="$(realpath "$PROFILE_DIR")"
+          if [ -n "$(find "$profile_dir" -mindepth 2 -print -quit)" ]; then
+            echo "::error::Rejected nested paths inside baseline profile artifact."
+            exit 1
+          fi
+          profile_file="${profile_dir}/baseline-prof.txt"
+          extra_files="$(find "$profile_dir" -mindepth 1 -maxdepth 1 ! -name 'baseline-prof.txt' -print)"
+          if [[ -n "$extra_files" ]] || [[ -L "$profile_file" ]] || [[ ! -f "$profile_file" ]] || [[ ! -s "$profile_file" ]]; then
+            echo "::error::Invalid or unexpected files in baseline profile artifact."
+            exit 1
+          fi
+          if ! python3 -c 'import pathlib, sys; data = pathlib.Path(sys.argv[1]).read_bytes(); sys.exit(0 if 0 < len(data) <= 20 * 1024 * 1024 and b"\0" not in data else 1)' "$profile_file"; then
+            echo "::error::Baseline profile artifact failed size or NUL-byte validation."
+            exit 1
+          fi
+          if [[ -L app ]] || [[ -L app/src ]] || [[ -L app/src/main ]] || [[ -L app/src/main/baseline-prof.txt ]]; then
+            echo "::error::Target path app/src/main/baseline-prof.txt contains a symlink."
+            exit 1
+          fi
+
+          branch="baseline-profile/${safe_branch}"
+          git_safe() {
+            git -c core.hooksPath=/dev/null "$@"
+          }
+          git_safe config user.name "github-actions[bot]"
+          git_safe config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git_safe checkout -B "$branch"
+          cp -- "$profile_file" app/src/main/baseline-prof.txt
+          git_safe add -- app/src/main/baseline-prof.txt
+          if git_safe diff --cached --quiet; then
+            echo "Baseline profile is unchanged; skipping push."
+            echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
+            echo "Unchanged ($(wc -l < app/src/main/baseline-prof.txt) rules)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git_safe commit --quiet -m "perf(startup): baseline profile from run ${RUN_ID}"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="$auth_header" \
+          git_safe push --quiet --force origin "$branch"
+          echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
+          echo "Branch \`$branch\`, $(wc -l < app/src/main/baseline-prof.txt) rules." >> "$GITHUB_STEP_SUMMARY"

@@ -220,29 +220,41 @@ def check_literals(base):
 # motion
 
 MOTION_EXEMPT_COMMENT = "motion-exempt:"
-MOTION_ROOTS = ("ui/v5/", "ui/passwords/")
+MOTION_ROOTS = ("ui/v5/", "ui/passwords/", "shared/ui/")
 ANIMATION_API = re.compile(
     r"\b(AnimatedVisibility|AnimatedContent|Crossfade|animate\w*AsState|slideIn\w*|slideOut\w*|"
     r"expand(?:Vertically|Horizontally)|shrink(?:Vertically|Horizontally)|scaleIn|scaleOut|"
     r"animateContentSize|animateItem|updateTransition|rememberInfiniteTransition)\b"
 )
+V5_MOTION_GUARD = re.compile(
+    r"\bV5Motion\.(?:rememberAnimationsEnabled|animationsEnabled|isAnimationsEnabled|reducedFade)\b"
+)
+SHARED_MOTION_GUARD = re.compile(r"\banimationsEnabled\b")
+SHARED_MOTION_PARAM = re.compile(r"\banimationsEnabled\s*:")
 
 
 def motion_findings_in_text(text, path):
-    """A v5 file that animates must read V5Motion: with system animations off, content may only fade
-    (plan-v5.md, section 5), and V5Motion.animationsEnabled / reducedFade / the specs are how a file
-    knows. A file that animates without naming V5Motion once ignored the setting."""
+    """A v5 or shared UI file that animates must guard motion: with system animations off, content
+    may only fade (plan-v5.md, section 5). App files read V5Motion (animationsEnabled /
+    rememberAnimationsEnabled / reducedFade); shared files read an animationsEnabled flag."""
     if MOTION_EXEMPT_COMMENT in text:
         return []
     code = kotlin_code(text)
-    if "V5Motion" in code:
-        return []
     match = ANIMATION_API.search(code)
     if not match:
         return []
+    if "/shared/" in f"/{path}":
+        guard_matches = SHARED_MOTION_GUARD.findall(code)
+        if guard_matches and (not SHARED_MOTION_PARAM.search(code) or len(guard_matches) >= 2):
+            return []
+        line = text.count("\n", 0, match.start()) + 1
+        return [(path, line, f"`{match.group(1)}` animates without reading `animationsEnabled`; "
+                             f"honor reduced motion (or `// {MOTION_EXEMPT_COMMENT} reason`)")]
+    if V5_MOTION_GUARD.search(code):
+        return []
     line = text.count("\n", 0, match.start()) + 1
-    return [(path, line, f"`{match.group(1)}` animates without V5Motion; honor V5Motion.animationsEnabled and use "
-                         f"V5Motion.reducedFade() when it is off (or `// {MOTION_EXEMPT_COMMENT} reason`)")]
+    return [(path, line, f"`{match.group(1)}` animates without V5Motion.animationsEnabled / "
+                         f"rememberAnimationsEnabled() / reducedFade() (or `// {MOTION_EXEMPT_COMMENT} reason`)")]
 
 
 # A file outside the v5 roots that draws v5 (the bindings in ui/, such as the first run's): it imports

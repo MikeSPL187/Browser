@@ -178,12 +178,15 @@ fun SettingsChoice(
     containerColor: Color,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    animationsEnabled: Boolean = true,
 ) {
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
+    val targetRotation = if (expanded) 180f else 0f
+    val animatedChevronRotation by animateFloatAsState(
+        targetValue = targetRotation,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
         label = "Selection indicator",
     )
+    val chevronRotation = if (animationsEnabled) animatedChevronRotation else targetRotation
     Surface(
         onClick = onClick,
         enabled = enabled,

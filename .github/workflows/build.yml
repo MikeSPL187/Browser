@@ -453,6 +453,7 @@ jobs:
           -Pvola.releaseAbi="$RELEASE_ABI"
           -Pvola.compressNativeLibs=true
           lintFullRelease
+          :app:lintSystemwebviewRelease
 
       - name: Build signed release APKs
         env:
