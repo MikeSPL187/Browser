@@ -104,4 +104,37 @@ class SyncProtocolCodecTest {
             SyncProtocolCodec.decodeDeltaPull("""{"changes":[],"nextCursor":"epoch-1.4","hasMore":false,"unexpected":"field"}""")
         }
     }
+
+    @Test
+    fun `v2 checkpoint plaintext and envelope codecs validate strict schema`() {
+        val checkpoint = SyncTabCheckpoint(
+            targetDeviceId = "desktop-1",
+            revision = 5L,
+            tabs = listOf(SyncTab("tab-1", 0, 0, null, true, false, "Home", "https://example.com/")),
+        )
+        val encodedPayload = SyncProtocolCodec.encodeTabCheckpoint(checkpoint)
+        assertEquals(checkpoint, SyncProtocolCodec.decodeTabCheckpoint(encodedPayload))
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncProtocolCodec.decodeTabCheckpoint(encodedPayload.replace("\"schemaVersion\":2", "\"schemaVersion\":1"))
+        }
+
+        val rawEnvelope = """{
+            "workspaceId":"workspace-1","targetDeviceId":"desktop-1","revision":"5",
+            "schemaVersion":2,"cryptoVersion":1,"keyVersion":1,
+            "nonce":"AAAAAAAAAAAAAAAA","ciphertext":"AAAAAAAAAAAAAAAAAAAAAA",
+            "updatedAt":"2026-12-03T12:00:00Z"
+        }""".trimIndent()
+        val decodedEnvelope = SyncProtocolCodec.decodeEncryptedCheckpoint(rawEnvelope)
+        assertEquals("workspace-1", decodedEnvelope.workspaceId)
+        assertEquals("desktop-1", decodedEnvelope.targetDeviceId)
+        assertEquals(5L, decodedEnvelope.revision)
+        assertEquals("2026-12-03T12:00:00Z", decodedEnvelope.updatedAt)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncProtocolCodec.decodeEncryptedCheckpoint(rawEnvelope.replace("\"keyVersion\":1", "\"keyVersion\":2"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncProtocolCodec.decodeEncryptedCheckpoint(rawEnvelope.replace("\"updatedAt\":\"2026-12-03T12:00:00Z\"", "\"updatedAt\":\"2026-12-03T12:00:00Z\",\"extra\":1"))
+        }
+    }
 }

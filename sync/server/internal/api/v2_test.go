@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -587,6 +588,94 @@ func TestRealtimeRejectsRevokedDeviceTicketEvenIfTicketNotEvicted(t *testing.T) 
 		t.Fatalf("revoked realtime dial resp=%v err=%v", wsResp, err)
 	}
 	wsResp.Body.Close()
+}
+
+func TestV2PullExplicitEpochZeroCursorReturns410AfterCompaction(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	devA := enrollV2Device(t, server.URL, true)
+	devB := enrollV2Device(t, server.URL, false)
+
+	// Push 2 deltas and checkpoint rev 1 so compactedBeforeSequence = 1.
+	for i := range 2 {
+		baseRev := fmt.Sprintf("%d", i)
+		chID := fmt.Sprintf("change_ez_http_%d", i)
+		resp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devA.Token, chID, map[string]any{
+			"changes": []any{v2Envelope(devA.WorkspaceID, devA.DeviceID, devA.DeviceID, chID, fmt.Sprintf("mut_ez_http_%d", i), baseRev)},
+		})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("push %d status = %d", i, resp.StatusCode)
+		}
+	}
+	putResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devA.Token, "", map[string]any{
+		"workspaceId": devA.WorkspaceID, "targetDeviceId": devA.DeviceID,
+		"revision": "1", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+		"nonce": testNonce, "ciphertext": testCiphertext,
+	})
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("put checkpoint status = %d", putResp.StatusCode)
+	}
+
+	// Pulling with enrolled cursor (<epoch>.0) MUST return 410 cursor_reset.
+	staleZero := get(t, server.URL+"/v2/sync/pull?after="+devB.Cursor, devB.Token)
+	defer staleZero.Body.Close()
+	if staleZero.StatusCode != http.StatusGone {
+		body, _ := io.ReadAll(staleZero.Body)
+		t.Fatalf("pull with explicit epoch.0 status = %d body=%s, want 410", staleZero.StatusCode, body)
+	}
+}
+
+func TestRealtimeWebsocketSurvivesHTTPServerReadAndWriteTimeouts(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "realtime-timeouts.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := &http.Server{
+		Handler:      handler,
+		ReadTimeout:  100 * time.Millisecond,
+		WriteTimeout: 100 * time.Millisecond,
+	}
+	go func() { _ = httpServer.Serve(listener) }()
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	})
+
+	baseURL := "http://" + listener.Addr().String()
+	dev := enrollV2Device(t, baseURL, true)
+	conn := dialRealtime(t, baseURL, dev.Token)
+
+	// Wait longer than ReadTimeout/WriteTimeout (100ms) to prove deadlines were cleared before Hijack.
+	time.Sleep(250 * time.Millisecond)
+
+	change := v2Envelope(dev.WorkspaceID, dev.DeviceID, dev.DeviceID, "change_after_timeout", "mut_after_timeout", "0")
+	resp := bearerJSON(t, http.MethodPost, baseURL+"/v2/sync/push", dev.Token, "change_after_timeout", map[string]any{"changes": []any{change}})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("push after timeout status = %d", resp.StatusCode)
+	}
+
+	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var frame realtimeFrame
+	if err := wsjson.Read(readCtx, conn, &frame); err != nil {
+		t.Fatalf("websocket died before delivering frame past HTTP ReadTimeout/WriteTimeout: %v", err)
+	}
+	if frame.Type != "change" || frame.Change.ChangeID != "change_after_timeout" {
+		t.Fatalf("unexpected frame: %+v", frame)
+	}
 }
 
 type v2EnrolledDevice struct {

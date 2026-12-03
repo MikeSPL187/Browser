@@ -12,6 +12,19 @@ data class SyncTab(val candyId: String, val windowId: Int, val index: Int, val g
 data class SyncTabSnapshot(val capturedAt: String, val tabs: List<SyncTab>)
 data class SyncEncryptedChange(val changeId: String, val writerDeviceId: String, val targetDeviceId: String, val baseRevision: Long, val revision: Long?, val nonce: String, val ciphertext: String)
 data class SyncEncryptedDelta(val changeId: String, val mutationId: String, val workspaceId: String, val writerDeviceId: String, val targetDeviceId: String, val baseRevision: Long, val revision: Long?, val nonce: String, val ciphertext: String)
+data class SyncEncryptedCheckpoint(
+    val workspaceId: String,
+    val targetDeviceId: String,
+    val revision: Long,
+    val nonce: String,
+    val ciphertext: String,
+    val updatedAt: String? = null,
+)
+data class SyncTabCheckpoint(
+    val targetDeviceId: String,
+    val revision: Long,
+    val tabs: List<SyncTab>,
+)
 data class SyncDeltaPullPage(
     val changes: List<SyncEncryptedDelta>,
     val nextCursor: String,

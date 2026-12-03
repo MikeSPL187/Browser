@@ -197,6 +197,47 @@ class SyncCryptoTest {
         assertEquals(mutation, crypto.decryptTabMutation(workspaceKey, encrypted))
     }
 
+    @Test
+    fun `matches extension tab checkpoint known answer vector and binds authenticated metadata`() {
+        val key = ByteArray(32) { it.toByte() }
+        val checkpoint = SyncTabCheckpoint(
+            targetDeviceId = "desktop-1",
+            revision = 5L,
+            tabs = listOf(
+                SyncTab("tab-1", 0, 0, null, true, false, "Example", "https://example.com/"),
+            ),
+        )
+        val metadata = SyncEncryptedCheckpoint(
+            workspaceId = "workspace-1",
+            targetDeviceId = checkpoint.targetDeviceId,
+            revision = checkpoint.revision,
+            nonce = "",
+            ciphertext = "",
+        )
+
+        val encrypted = SyncCrypto(OffsetSecureRandom(0xa0)).encryptTabCheckpoint(
+            key,
+            metadata,
+            checkpoint,
+        )
+
+        assertEquals("oKGio6Slpqeoqaqr", encrypted.nonce)
+        assertEquals(
+            "LCxVi-TyCen6TjnJXR9T752_ZytMySAH_v43a2XBPdQ0h988fsFwRqyEJT-IP50Hl1JINIwQBkCyhyoRVNCM1HlF-fHn-ELAB00czxn_JW91zlmQlOiU4gpcFbKeeLoX7AFU_es1Revs7C-9pXACN5NnqQnKFzk6aPgWN2UVoo7ux4aNiPmAsW8LSA5KnQdcxrSGFlVnn0tp4BblzFFmK2LQqHC6k7ualpX9w7Ns_h0OTU6vhEcM3qmKOQKWIvmw3V0Lrc4eksYVcngYnFUimN-svecGvOSvI8Zzc39G",
+            encrypted.ciphertext,
+        )
+        assertEquals(checkpoint, crypto.decryptTabCheckpoint(key, encrypted))
+        listOf(
+            encrypted.copy(workspaceId = "workspace-2"),
+            encrypted.copy(targetDeviceId = "other-target"),
+            encrypted.copy(revision = 6L),
+        ).forEach { tampered ->
+            assertThrows(AEADBadTagException::class.java) {
+                crypto.decryptTabCheckpoint(key, tampered)
+            }
+        }
+    }
+
     private class IncrementingSecureRandom : SecureRandom() {
         private var next = 0
 

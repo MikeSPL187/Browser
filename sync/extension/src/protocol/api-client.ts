@@ -57,6 +57,11 @@ export interface PullResponse {
   hasMore: boolean;
 }
 
+export interface SnapshotResponse {
+  cursor: string;
+  tabSnapshots: PulledChange[];
+}
+
 export interface DeltaPullResponse {
   changes: CommittedTabDelta[];
   nextCursor: string;
@@ -206,6 +211,26 @@ function requireRecoveryParameter(value: unknown, expected: number, name: string
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed !== expected) throw new ApiError(`Server field ${name} is invalid.`);
   return parsed;
+}
+
+function parsePulledTabSnapshot(raw: unknown): PulledChange {
+  const value = requireObject(raw);
+  if (value.entity !== "tabs" || value.operation !== "snapshot") throw new ApiError("Server change has an unsupported type.");
+  if (value.schemaVersion !== 1 || value.cryptoVersion !== 1 || value.keyVersion !== 1) throw new ApiError("Server change has an unsupported version.");
+  return {
+    changeId: requireIdentifier(value.changeId, "changeId"),
+    deviceId: requireIdentifier(value.deviceId, "deviceId"),
+    entity: "tabs",
+    entityId: requireIdentifier(value.entityId, "entityId"),
+    operation: "snapshot",
+    baseRevision: requireRevision(value.baseRevision, "baseRevision"),
+    revision: requireRevision(value.revision, "revision"),
+    schemaVersion: 1,
+    cryptoVersion: 1,
+    keyVersion: 1,
+    nonce: requireString(value.nonce, "nonce"),
+    ciphertext: requireCiphertext(value.ciphertext, "ciphertext"),
+  };
 }
 
 export function parseCommittedTabDelta(raw: unknown): CommittedTabDelta {
@@ -439,29 +464,22 @@ export class CandySyncApiClient {
       headers: { Authorization: `Bearer ${token}` },
     }));
     if (!Array.isArray(object.changes)) throw new ApiError("Server field changes is invalid.");
-    const changes = object.changes.map((raw): PulledChange => {
-      const value = requireObject(raw);
-      if (value.entity !== "tabs" || value.operation !== "snapshot") throw new ApiError("Server change has an unsupported type.");
-      if (value.schemaVersion !== 1 || value.cryptoVersion !== 1 || value.keyVersion !== 1) throw new ApiError("Server change has an unsupported version.");
-      return {
-        changeId: requireIdentifier(value.changeId, "changeId"),
-        deviceId: requireIdentifier(value.deviceId, "deviceId"),
-        entity: "tabs",
-        entityId: requireIdentifier(value.entityId, "entityId"),
-        operation: "snapshot",
-        baseRevision: requireRevision(value.baseRevision, "baseRevision"),
-        revision: requireRevision(value.revision, "revision"),
-        schemaVersion: 1,
-        cryptoVersion: 1,
-        keyVersion: 1,
-        nonce: requireString(value.nonce, "nonce"),
-        ciphertext: requireCiphertext(value.ciphertext, "ciphertext"),
-      };
-    });
     return {
-      changes,
+      changes: object.changes.map(parsePulledTabSnapshot),
       nextCursor: requireString(object.nextCursor, "nextCursor"),
       hasMore: object.hasMore === true,
+    };
+  }
+
+  async snapshot(token: string): Promise<SnapshotResponse> {
+    const object = requireObject(await this.request("/v1/sync/snapshot", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    }));
+    if (!Array.isArray(object.tabSnapshots)) throw new ApiError("Server field tabSnapshots is invalid.");
+    return {
+      cursor: requireString(object.cursor, "cursor"),
+      tabSnapshots: object.tabSnapshots.map(parsePulledTabSnapshot),
     };
   }
 

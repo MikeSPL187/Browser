@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { StoredSettings, TabDeltaOutbox, TabMutation, TabMutationState, VaultSecrets } from "../src/core/models.js";
-import { decryptTabMutation, encryptTabCheckpoint, encryptTabMutation, randomBytes } from "../src/crypto/crypto.js";
+import { decryptTabMutation, encryptTabCheckpoint, encryptTabMutation, encryptTabSnapshot, randomBytes } from "../src/crypto/crypto.js";
 import { bytesToBase64Url } from "../src/crypto/encoding.js";
-import { MAX_TAB_DELTA_OUTBOX_ITEMS } from "../src/storage/stores.js";
+import { MAX_SYNCED_TAB_IDS, MAX_TAB_DELTA_OUTBOX_ITEMS } from "../src/storage/stores.js";
 
 test("v2 pull retires only the confirmed prefix and still pushes a locally applied pending mutation", async () => {
   const workspaceKey = randomBytes(32);
@@ -1406,4 +1406,532 @@ test("v2 outbox overflow preserves v2ReconciliationPending until outbox drains a
   const stored = local.get("candySyncSettingsV1") as StoredSettings;
   assert.equal(stored.v2ReconciliationPending, undefined);
   assert.ok((local.get("candySyncSyncedTabIdsV1") as string[]).includes("tab-overflow"));
+});
+
+test("v2 recovers v1->v2 migrated head revision from /v1/sync/snapshot after 410 + 404 checkpoint without 409 loop", async () => {
+  const workspaceKey = randomBytes(32);
+  const settings: StoredSettings = {
+    schemaVersion: 1, endpoint: "https://v1v2-410.sync.example/", username: "alice",
+    deviceName: "Desktop", deviceIconId: "computer", workspaceId: "workspace-1",
+    deviceId: "desktop-1", cursor: "epoch-v1.5", tabRevision: "5", protocolVersion: 2,
+    v2Cursor: "epoch-v2.1", v2TabRevision: "5", v2Initialized: true,
+    selection: { tabs: true, bookmarks: false, groups: false },
+    vault: {
+      cryptoVersion: 1,
+      kdf: { name: "argon2id", salt: "AAAAAAAAAAAAAAAAAAAAAA", memoryKiB: 65_536, iterations: 3, parallelism: 1 },
+      nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+    },
+  };
+  const secrets: VaultSecrets = {
+    workspaceKey: bytesToBase64Url(workspaceKey), devicePrivateKeyPkcs8: bytesToBase64Url(randomBytes(64)),
+    deviceToken: "device-token-v1v2", workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+  };
+  const v1Snapshot = await encryptTabSnapshot(workspaceKey, {
+    changeId: "v1-snap-5", deviceId: settings.deviceId, entity: "tabs", entityId: settings.deviceId,
+    operation: "snapshot", baseRevision: "4", schemaVersion: 1, cryptoVersion: 1, keyVersion: 1,
+  }, {
+    schemaVersion: 1,
+    capturedAt: "2026-12-03T10:00:00Z",
+    tabs: [{
+      candyId: "tab-v1", windowId: 1, index: 0, groupId: null,
+      active: true, pinned: false, title: "Old V1", url: "https://v1.example/",
+    }],
+  });
+
+  const local = new Map<string, unknown>([
+    ["candySyncSettingsV1", settings],
+    ["candySyncTabIdentitiesV1", { "1": "tab-v1", "2": "tab-new" }],
+  ]);
+  const session = new Map<string, unknown>([["candySyncSessionSecretsV1", secrets]]);
+  const area = (values: Map<string, unknown>) => ({
+    get: async (key: string) => ({ [key]: values.get(key) }),
+    set: async (items: Record<string, unknown>) => { for (const [k, v] of Object.entries(items)) values.set(k, v); },
+    remove: async (key: string | string[]) => { for (const k of Array.isArray(key) ? key : [key]) values.delete(k); },
+  });
+  const event = { addListener: () => undefined };
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = {
+    permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+    tabs: {
+      query: async () => [
+        { id: 1, windowId: 1, index: 0, groupId: -1, active: true, pinned: false, incognito: false, url: "https://v1.example/", title: "Old V1" },
+        { id: 2, windowId: 1, index: 1, groupId: -1, active: false, pinned: false, incognito: false, url: "https://new.example/", title: "New Tab" },
+      ],
+      onCreated: event, onRemoved: event, onMoved: event, onUpdated: event,
+    },
+    storage: { local: area(local), session: area(session) },
+  } as unknown as typeof chrome;
+
+  let serverRevision = 5n;
+  let conflictCount = 0;
+  const pushedBaseRevisions: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
+  class QuietWebSocket {
+    readyState = 0;
+    addEventListener(): void {}
+    send(): void {}
+    close(): void {}
+  }
+  globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/.well-known/candy-sync") {
+      return Response.json({
+        protocol: "candy-sync", versions: [1, 2], allowHttp: false,
+        features: ["e2ee", "encrypted-snapshot", "tab-mutations-v2", "v2-checkpoints", "realtime"],
+        limits: { payloadBytes: 1_048_576 },
+      });
+    }
+    if (url.pathname === "/v2/sync/pull") {
+      if (url.searchParams.get("after") === "epoch-v2.1") {
+        return Response.json({ code: "cursor_reset" }, { status: 410 });
+      }
+      return Response.json({ changes: [], nextCursor: "epoch-v2.2", hasMore: false, compactedBeforeSequence: "2" });
+    }
+    if (url.pathname === "/v2/sync/checkpoint" && (!init?.method || init.method === "GET")) {
+      return Response.json({ code: "checkpoint_not_found" }, { status: 404 });
+    }
+    if (url.pathname === "/v1/sync/snapshot") {
+      return Response.json({
+        cursor: "epoch-v1.5",
+        changes: [],
+        tabSnapshots: [{ ...v1Snapshot, revision: "5" }],
+      });
+    }
+    if (url.pathname === "/v2/sync/push") {
+      const body = JSON.parse(String(init?.body)) as { changes: Array<{ changeId: string; baseRevision: string }> };
+      const change = body.changes[0]!;
+      pushedBaseRevisions.push(change.baseRevision);
+      if (BigInt(change.baseRevision) !== serverRevision) {
+        conflictCount += 1;
+        return Response.json({ code: "revision_conflict" }, { status: 409 });
+      }
+      serverRevision += 1n;
+      return Response.json({
+        cursor: `epoch-v2.${serverRevision}`,
+        results: [{ changeId: change.changeId, revision: serverRevision.toString() }],
+      });
+    }
+    if (url.pathname === "/v2/sync/checkpoint" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as { revision: string };
+      return Response.json({
+        workspaceId: settings.workspaceId, targetDeviceId: settings.deviceId,
+        revision: body.revision, compactedBeforeSequence: "0", cursor: `epoch-v2.${serverRevision}`,
+      });
+    }
+    if (url.pathname === "/v2/realtime/tickets") {
+      return Response.json({ ticket: "ticket-v1v2", expiresAt: "2026-12-03T12:00:00Z" }, { status: 201 });
+    }
+    throw new Error(`Unexpected ${init?.method} ${url.pathname}`);
+  };
+  try {
+    const { synchronizeTabs } = await import("../src/background/background.js");
+    await synchronizeTabs();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.WebSocket = originalWebSocket;
+    workspaceKey.fill(0);
+  }
+
+  assert.equal(conflictCount, 0, "expected zero 409 conflicts after hydrating v1 snapshot revision");
+  assert.equal(pushedBaseRevisions[0], "5");
+  const stored = local.get("candySyncSettingsV1") as StoredSettings;
+  assert.ok(BigInt(stored.v2TabRevision ?? "0") > 5n);
+  assert.equal(stored.v2ReconciliationPending, undefined);
+});
+
+test("v2 409 revision_conflict recovers server revision from /v1/sync/snapshot and stops cleanly if unrecoverable", async () => {
+  const workspaceKey = randomBytes(32);
+  const settings: StoredSettings = {
+    schemaVersion: 1, endpoint: "https://v1v2-409.sync.example/", username: "alice",
+    deviceName: "Desktop", deviceIconId: "computer", workspaceId: "workspace-1",
+    deviceId: "desktop-1", cursor: "epoch-v1.1", tabRevision: "1", protocolVersion: 2,
+    v2Cursor: "epoch-v2.0", v2TabRevision: "1", v2Initialized: true,
+    selection: { tabs: true, bookmarks: false, groups: false },
+    vault: {
+      cryptoVersion: 1,
+      kdf: { name: "argon2id", salt: "AAAAAAAAAAAAAAAAAAAAAA", memoryKiB: 65_536, iterations: 3, parallelism: 1 },
+      nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+    },
+  };
+  const secrets: VaultSecrets = {
+    workspaceKey: bytesToBase64Url(workspaceKey), devicePrivateKeyPkcs8: bytesToBase64Url(randomBytes(64)),
+    deviceToken: "device-token-409", workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+  };
+  const pendingMutation = {
+    schemaVersion: 2 as const, mutationId: "mut-409-nav", targetDeviceId: settings.deviceId,
+    type: "navigate" as const, candyId: "tab-1", title: "Updated", url: "https://updated.example/",
+  };
+  const staleEnvelope = await encryptTabMutation(workspaceKey, {
+    changeId: "ch-409-stale", mutationId: pendingMutation.mutationId,
+    workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+    entity: "tabs", entityId: settings.deviceId, operation: "delta",
+    baseRevision: "1", schemaVersion: 2, cryptoVersion: 1, keyVersion: 1,
+  }, pendingMutation);
+  const v1Snapshot = await encryptTabSnapshot(workspaceKey, {
+    changeId: "v1-snap-5-conflict", deviceId: "other-device", entity: "tabs", entityId: settings.deviceId,
+    operation: "snapshot", baseRevision: "4", schemaVersion: 1, cryptoVersion: 1, keyVersion: 1,
+  }, {
+    schemaVersion: 1,
+    capturedAt: "2026-12-03T10:00:00Z",
+    tabs: [{
+      candyId: "tab-1", windowId: 1, index: 0, groupId: null,
+      active: true, pinned: false, title: "Remote V1", url: "https://remote-v1.example/",
+    }],
+  });
+
+  const local = new Map<string, unknown>([
+    ["candySyncSettingsV1", settings],
+    ["candySyncTabDeltaOutboxV2", {
+      schemaVersion: 2,
+      items: [{ envelope: staleEnvelope, mutationType: "navigate", candyId: "tab-1", createdAt: "2026-12-03T10:00:00Z" }],
+    } satisfies TabDeltaOutbox],
+  ]);
+  const session = new Map<string, unknown>([["candySyncSessionSecretsV1", secrets]]);
+  const area = (values: Map<string, unknown>) => ({
+    get: async (key: string) => ({ [key]: values.get(key) }),
+    set: async (items: Record<string, unknown>) => { for (const [k, v] of Object.entries(items)) values.set(k, v); },
+    remove: async (key: string | string[]) => { for (const k of Array.isArray(key) ? key : [key]) values.delete(k); },
+  });
+  const event = { addListener: () => undefined };
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = {
+    permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+    tabs: {
+      query: async () => [{ id: 1, windowId: 1, index: 0, groupId: -1, active: true, pinned: false, incognito: false, url: "https://updated.example/", title: "Updated" }],
+      onCreated: event, onRemoved: event, onMoved: event, onUpdated: event,
+    },
+    storage: { local: area(local), session: area(session) },
+  } as unknown as typeof chrome;
+
+  let serverRevision = 5n;
+  let pushAttempts = 0;
+  let mode: "recoverable" | "unrecoverable" = "recoverable";
+  const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
+  class QuietWebSocket {
+    readyState = 0;
+    addEventListener(): void {}
+    send(): void {}
+    close(): void {}
+  }
+  globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/.well-known/candy-sync") {
+      return Response.json({
+        protocol: "candy-sync", versions: [1, 2], allowHttp: false,
+        features: ["e2ee", "encrypted-snapshot", "tab-mutations-v2", "v2-checkpoints", "realtime"],
+        limits: { payloadBytes: 1_048_576 },
+      });
+    }
+    if (url.pathname === "/v2/sync/pull") {
+      return Response.json({ changes: [], nextCursor: `epoch-v2.${serverRevision}`, hasMore: false, compactedBeforeSequence: "0" });
+    }
+    if (url.pathname === "/v2/sync/checkpoint" && (!init?.method || init.method === "GET")) {
+      return Response.json({ code: "checkpoint_not_found" }, { status: 404 });
+    }
+    if (url.pathname === "/v1/sync/snapshot") {
+      return Response.json({
+        cursor: "epoch-v1.5",
+        changes: [],
+        tabSnapshots: mode === "recoverable" ? [{ ...v1Snapshot, revision: "5" }] : [],
+      });
+    }
+    if (url.pathname === "/v2/sync/push") {
+      pushAttempts += 1;
+      const body = JSON.parse(String(init?.body)) as { changes: Array<{ changeId: string; baseRevision: string }> };
+      const change = body.changes[0]!;
+      if (mode === "unrecoverable" || BigInt(change.baseRevision) !== serverRevision) {
+        return Response.json({ code: "revision_conflict" }, { status: 409 });
+      }
+      serverRevision += 1n;
+      return Response.json({
+        cursor: `epoch-v2.${serverRevision}`,
+        results: [{ changeId: change.changeId, revision: serverRevision.toString() }],
+      });
+    }
+    if (url.pathname === "/v2/sync/checkpoint" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as { revision: string };
+      return Response.json({
+        workspaceId: settings.workspaceId, targetDeviceId: settings.deviceId,
+        revision: body.revision, compactedBeforeSequence: "0", cursor: `epoch-v2.${serverRevision}`,
+      });
+    }
+    if (url.pathname === "/v2/realtime/tickets") {
+      return Response.json({ ticket: "ticket-409", expiresAt: "2026-12-03T12:00:00Z" }, { status: 201 });
+    }
+    throw new Error(`Unexpected ${init?.method} ${url.pathname}`);
+  };
+  try {
+    const { synchronizeTabs } = await import("../src/background/background.js");
+    // Part 1: recoverable 409 -> recovers rev 5 from /v1/sync/snapshot, rebases, pushes rev 6.
+    await synchronizeTabs();
+    assert.equal(pushAttempts, 2);
+    const recoveredSettings = local.get("candySyncSettingsV1") as StoredSettings;
+    assert.equal(recoveredSettings.v2TabRevision, "6");
+    assert.deepEqual((local.get("candySyncTabDeltaOutboxV2") as TabDeltaOutbox).items, []);
+
+    // Part 2: unrecoverable 409 -> fails cleanly in a single push attempt without spinning.
+    mode = "unrecoverable";
+    pushAttempts = 0;
+    const stuckEnvelope = await encryptTabMutation(workspaceKey, {
+      changeId: "ch-409-stuck", mutationId: "mut-409-stuck",
+      workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+      entity: "tabs", entityId: settings.deviceId, operation: "delta",
+      baseRevision: "6", schemaVersion: 2, cryptoVersion: 1, keyVersion: 1,
+    }, { ...pendingMutation, mutationId: "mut-409-stuck" });
+    local.set("candySyncTabDeltaOutboxV2", {
+      schemaVersion: 2,
+      items: [{ envelope: stuckEnvelope, mutationType: "navigate", candyId: "tab-1", createdAt: "2026-12-03T10:01:00Z" }],
+    } satisfies TabDeltaOutbox);
+    await synchronizeTabs();
+    assert.equal(pushAttempts, 1, "unrecoverable 409 must not spin in repeated sync passes");
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.WebSocket = originalWebSocket;
+    workspaceKey.fill(0);
+  }
+});
+
+test("reconcileV2AfterOptIn caps MAX_SYNCED_TAB_IDS to 1000 and persists partial close/open progress on outbox overflow", async () => {
+  assert.equal(MAX_SYNCED_TAB_IDS, 1_000);
+  const workspaceKey = randomBytes(32);
+  const settings: StoredSettings = {
+    schemaVersion: 1, endpoint: "https://partial-overflow.sync.example/", username: "alice",
+    deviceName: "Desktop", deviceIconId: "computer", workspaceId: "workspace-1",
+    deviceId: "desktop-1", cursor: "epoch-v1.0", tabRevision: "0", protocolVersion: 2,
+    v2Cursor: "epoch-v2.0", v2TabRevision: "0", v2Initialized: true,
+    v2ReconciliationPending: true,
+    v2DisabledTabIds: ["old-1", "old-2", "old-3"],
+    selection: { tabs: true, bookmarks: false, groups: false },
+    vault: {
+      cryptoVersion: 1,
+      kdf: { name: "argon2id", salt: "AAAAAAAAAAAAAAAAAAAAAA", memoryKiB: 65_536, iterations: 3, parallelism: 1 },
+      nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+    },
+  };
+  const secrets: VaultSecrets = {
+    workspaceKey: bytesToBase64Url(workspaceKey), devicePrivateKeyPkcs8: bytesToBase64Url(randomBytes(64)),
+    deviceToken: "device-token-partial", workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+  };
+
+  // Pre-fill outbox so exactly 2 reconciliation drafts (close old-1, close old-2) fit before overflow on close old-3.
+  const prefillCount = MAX_TAB_DELTA_OUTBOX_ITEMS - 2;
+  const existingItems: TabDeltaOutbox["items"] = [];
+  for (let i = 0; i < prefillCount; i += 1) {
+    const candyId = i % 2 === 0 ? "existing-a" : "existing-b";
+    const mutation = {
+      schemaVersion: 2 as const, mutationId: `prefill-${i}`, targetDeviceId: settings.deviceId,
+      type: "navigate" as const, candyId, title: `Prefill ${i}`, url: `https://example.com/p/${i}`,
+    };
+    const envelope = await encryptTabMutation(workspaceKey, {
+      changeId: `ch-prefill-${i}`, mutationId: mutation.mutationId,
+      workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+      entity: "tabs", entityId: settings.deviceId, operation: "delta",
+      baseRevision: String(i), schemaVersion: 2, cryptoVersion: 1, keyVersion: 1,
+    }, mutation);
+    existingItems.push({ envelope, mutationType: "navigate", candyId, createdAt: "2026-12-03T00:00:00Z" });
+  }
+
+  const local = new Map<string, unknown>([
+    ["candySyncSettingsV1", settings],
+    ["candySyncTabDeltaOutboxV2", { schemaVersion: 2, items: existingItems } satisfies TabDeltaOutbox],
+    ["candySyncTabIdentitiesV1", { "1": "new-1" }],
+  ]);
+  const session = new Map<string, unknown>([["candySyncSessionSecretsV1", secrets]]);
+  const area = (values: Map<string, unknown>) => ({
+    get: async (key: string) => ({ [key]: values.get(key) }),
+    set: async (items: Record<string, unknown>) => { for (const [k, v] of Object.entries(items)) values.set(k, v); },
+    remove: async (key: string | string[]) => { for (const k of Array.isArray(key) ? key : [key]) values.delete(k); },
+  });
+  const event = { addListener: () => undefined };
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = {
+    permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+    tabs: {
+      query: async () => [{
+        id: 1, windowId: 1, index: 0, groupId: -1, active: true, pinned: false,
+        incognito: false, url: "https://new-1.example/", title: "New 1",
+      }],
+      onCreated: event, onRemoved: event, onMoved: event, onUpdated: event,
+    },
+    storage: { local: area(local), session: area(session) },
+  } as unknown as typeof chrome;
+
+  let serverRevision = 0n;
+  const pushedCloses: string[] = [];
+  const pushedOpens: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
+  class QuietWebSocket {
+    readyState = 0;
+    addEventListener(): void {}
+    send(): void {}
+    close(): void {}
+  }
+  globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/.well-known/candy-sync") {
+      return Response.json({
+        protocol: "candy-sync", versions: [1, 2], allowHttp: false,
+        features: ["e2ee", "tab-mutations-v2", "realtime"], limits: { payloadBytes: 1_048_576 },
+      });
+    }
+    if (url.pathname === "/v2/sync/pull") {
+      return Response.json({ changes: [], nextCursor: `epoch-v2.${serverRevision}`, hasMore: false });
+    }
+    if (url.pathname === "/v2/sync/push") {
+      const body = JSON.parse(String(init?.body)) as { changes: Array<Parameters<typeof decryptTabMutation>[1]> };
+      const change = body.changes[0]!;
+      const mut = await decryptTabMutation(workspaceKey, change);
+      if (mut.type === "close") pushedCloses.push(mut.candyId);
+      if (mut.type === "open") pushedOpens.push(mut.tab.candyId);
+      serverRevision += 1n;
+      return Response.json({
+        cursor: `epoch-v2.${serverRevision}`,
+        results: [{ changeId: change.changeId, revision: serverRevision.toString() }],
+      });
+    }
+    if (url.pathname === "/v2/realtime/tickets") {
+      return Response.json({ ticket: "ticket-partial", expiresAt: "2026-12-03T12:00:00Z" }, { status: 201 });
+    }
+    throw new Error(`Unexpected ${init?.method} ${url.pathname}`);
+  };
+  try {
+    const { synchronizeTabs } = await import("../src/background/background.js");
+    await synchronizeTabs();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.WebSocket = originalWebSocket;
+    workspaceKey.fill(0);
+  }
+
+  // old-1 and old-2 were closed on pass 1 and removed from v2DisabledTabIds, so they must NOT be resent on pass 2!
+  assert.deepEqual(pushedCloses, ["old-1", "old-2", "old-3"]);
+  assert.deepEqual(pushedOpens, ["new-1"]);
+  const stored = local.get("candySyncSettingsV1") as StoredSettings;
+  assert.equal(stored.v2ReconciliationPending, undefined);
+  assert.equal(stored.v2DisabledTabIds, undefined);
+});
+
+test("409 recovery does not resurrect a single-item outbox entry retired by pullV2", async () => {
+  const workspaceKey = randomBytes(32);
+  const settings: StoredSettings = {
+    schemaVersion: 1, endpoint: "https://retire-409.sync.example/", username: "alice",
+    deviceName: "Desktop", deviceIconId: "computer", workspaceId: "workspace-1",
+    deviceId: "desktop-1", cursor: "epoch-v1.0", tabRevision: "0", protocolVersion: 2,
+    v2Cursor: "epoch-v2.0", v2TabRevision: "0", v2Initialized: true,
+    selection: { tabs: true, bookmarks: false, groups: false },
+    vault: {
+      cryptoVersion: 1,
+      kdf: { name: "argon2id", salt: "AAAAAAAAAAAAAAAAAAAAAA", memoryKiB: 65_536, iterations: 3, parallelism: 1 },
+      nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+    },
+  };
+  const secrets: VaultSecrets = {
+    workspaceKey: bytesToBase64Url(workspaceKey), devicePrivateKeyPkcs8: bytesToBase64Url(randomBytes(64)),
+    deviceToken: "device-token-retire-409", workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+  };
+  const mutation = {
+    schemaVersion: 2 as const, mutationId: "mut-already-committed", targetDeviceId: settings.deviceId,
+    type: "navigate" as const, candyId: "tab-1", title: "Committed", url: "https://committed.example/",
+  };
+  const envelope = await encryptTabMutation(workspaceKey, {
+    changeId: "ch-retry-new-id", mutationId: mutation.mutationId,
+    workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+    entity: "tabs", entityId: settings.deviceId, operation: "delta",
+    baseRevision: "0", schemaVersion: 2, cryptoVersion: 1, keyVersion: 1,
+  }, mutation);
+  const committedDelta = {
+    ...await encryptTabMutation(workspaceKey, {
+      changeId: "ch-original-committed", mutationId: mutation.mutationId,
+      workspaceId: settings.workspaceId, deviceId: settings.deviceId,
+      entity: "tabs", entityId: settings.deviceId, operation: "delta",
+      baseRevision: "0", schemaVersion: 2, cryptoVersion: 1, keyVersion: 1,
+    }, mutation),
+    revision: "1",
+  };
+
+  const local = new Map<string, unknown>([
+    ["candySyncSettingsV1", settings],
+    ["candySyncTabDeltaOutboxV2", {
+      schemaVersion: 2,
+      items: [{ envelope, mutationType: "navigate", candyId: "tab-1", createdAt: "2026-12-03T10:00:00Z" }],
+    } satisfies TabDeltaOutbox],
+  ]);
+  const session = new Map<string, unknown>([["candySyncSessionSecretsV1", secrets]]);
+  const area = (values: Map<string, unknown>) => ({
+    get: async (key: string) => ({ [key]: values.get(key) }),
+    set: async (items: Record<string, unknown>) => { for (const [k, v] of Object.entries(items)) values.set(k, v); },
+    remove: async (key: string | string[]) => { for (const k of Array.isArray(key) ? key : [key]) values.delete(k); },
+  });
+  const event = { addListener: () => undefined };
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = {
+    permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+    tabs: {
+      query: async () => [{
+        id: 1, windowId: 1, index: 0, groupId: -1, active: true, pinned: false,
+        incognito: false, url: "https://committed.example/", title: "Committed",
+      }],
+      onCreated: event, onRemoved: event, onMoved: event, onUpdated: event,
+    },
+    storage: { local: area(local), session: area(session) },
+  } as unknown as typeof chrome;
+
+  let pullCount = 0;
+  const pushedMutationIds: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
+  class QuietWebSocket {
+    readyState = 0;
+    addEventListener(): void {}
+    send(): void {}
+    close(): void {}
+  }
+  globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/.well-known/candy-sync") {
+      return Response.json({
+        protocol: "candy-sync", versions: [1, 2], allowHttp: false,
+        features: ["e2ee", "tab-mutations-v2", "realtime"], limits: { payloadBytes: 1_048_576 },
+      });
+    }
+    if (url.pathname === "/v2/sync/pull") {
+      pullCount += 1;
+      // Pass 1 initial pull sees nothing yet; pull inside 409 recovery sees the committed own-device delta.
+      if (pullCount === 1) {
+        return Response.json({ changes: [], nextCursor: "epoch-v2.0", hasMore: false });
+      }
+      if (url.searchParams.get("after") === "epoch-v2.0") {
+        return Response.json({ changes: [committedDelta], nextCursor: "epoch-v2.1", hasMore: false });
+      }
+      return Response.json({ changes: [], nextCursor: "epoch-v2.1", hasMore: false });
+    }
+    if (url.pathname === "/v2/sync/push") {
+      const body = JSON.parse(String(init?.body)) as { changes: Array<{ mutationId: string }> };
+      pushedMutationIds.push(body.changes[0]!.mutationId);
+      // First push hits 409 because the mutation was already committed under rev 1.
+      return Response.json({ code: "revision_conflict" }, { status: 409 });
+    }
+    if (url.pathname === "/v2/realtime/tickets") {
+      return Response.json({ ticket: "ticket-retire-409", expiresAt: "2026-12-03T12:00:00Z" }, { status: 201 });
+    }
+    throw new Error(`Unexpected ${init?.method} ${url.pathname}`);
+  };
+  try {
+    const { synchronizeTabs } = await import("../src/background/background.js");
+    await synchronizeTabs();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.WebSocket = originalWebSocket;
+    workspaceKey.fill(0);
+  }
+
+  // Push attempted only once (the initial 409); after pullV2 retired the 1-item outbox, it must stay empty and never re-push!
+  assert.deepEqual(pushedMutationIds, ["mut-already-committed"]);
+  assert.deepEqual((local.get("candySyncTabDeltaOutboxV2") as TabDeltaOutbox).items, []);
+  const stored = local.get("candySyncSettingsV1") as StoredSettings;
+  assert.equal(stored.v2TabRevision, "1");
+  assert.equal(stored.v2Cursor, "epoch-v2.1");
 });

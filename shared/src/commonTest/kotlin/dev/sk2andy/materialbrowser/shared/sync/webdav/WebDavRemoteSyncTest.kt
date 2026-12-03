@@ -663,6 +663,80 @@ class WebDavRemoteSyncTest {
         testSaveFailure(saveAccountOk = true, saveMemoryOk = false)
     }
 
+    @Test
+    fun syncSavesMemoryBeforeSettlingAndReportsLocalStorageErrorWhenSaveFails() {
+        val events = ArrayList<String>()
+        var failNextSaveMemory = false
+        val trackingStore = object : WebDavSyncStore {
+            private val delegate = MemoryStore()
+            override fun loadAccount() = delegate.loadAccount()
+            override fun saveAccount(stored: WebDavStoredAccount) = delegate.saveAccount(stored)
+            override fun loadMemory() = delegate.loadMemory()
+            override fun saveMemory(memory: WebDavSyncMemory): Boolean {
+                events += "saveMemory:${!failNextSaveMemory}"
+                if (failNextSaveMemory) return false
+                return delegate.saveMemory(memory)
+            }
+            override fun clear() = delegate.clear()
+        }
+        val settled = ArrayList<RemoteSyncFailure?>()
+        val port = WebDavRemoteSync(
+            engine = WebDavSyncEngine(server, crypto),
+            store = trackingStore,
+            runner = runner,
+            newDeviceId = { "s".repeat(22) },
+            nowMillis = { now },
+            onSyncSettled = { failure ->
+                events += "settled:$failure"
+                settled += failure
+            },
+        )
+        val library = Library("Pixel 8")
+        port.attach(library)
+        runner.drain()
+
+        var connectResult: RemoteSyncConnectResult? = null
+        port.connect(ADDRESS, LOGIN, PASSWORD, PHRASE) { connectResult = it }
+        runner.drain()
+        assertEquals(RemoteSyncConnectResult.Connected, connectResult)
+
+        // Normal sync: saveMemory MUST complete BEFORE awaitCurrentOrTriggerSync waiter or onSyncSettled runs.
+        events.clear()
+        settled.clear()
+        library.bookmarks += LocalTransferBookmark("https://example.org/a", "A")
+        var waiterFailure: RemoteSyncFailure? = RemoteSyncFailure.Unreachable
+        port.awaitCurrentOrTriggerSync { failure ->
+            events += "waiter:$failure"
+            waiterFailure = failure
+        }
+        runner.drain()
+
+        assertNull(waiterFailure)
+        assertEquals(listOf("saveMemory:true", "waiter:null", "settled:null"), events)
+        val lastSyncedBeforeFailure = port.state.lastSyncedAtMillis
+
+        // Failing saveMemory: MUST report LocalStorageError to waiters and onSyncSettled without marking synced.
+        events.clear()
+        settled.clear()
+        failNextSaveMemory = true
+        now += 60_000L
+        library.bookmarks += LocalTransferBookmark("https://example.org/b", "B")
+        var failedWaiter: RemoteSyncFailure? = null
+        port.awaitCurrentOrTriggerSync { failure ->
+            events += "waiter:$failure"
+            failedWaiter = failure
+        }
+        runner.drain()
+
+        assertEquals(RemoteSyncFailure.LocalStorageError, failedWaiter)
+        assertEquals(RemoteSyncFailure.LocalStorageError, port.state.lastError)
+        assertEquals(lastSyncedBeforeFailure, port.state.lastSyncedAtMillis)
+        assertEquals(
+            listOf("saveMemory:false", "waiter:LocalStorageError", "settled:LocalStorageError"),
+            events,
+        )
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

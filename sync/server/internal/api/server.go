@@ -412,7 +412,7 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 			Ciphertext:    request.RecoveryEnvelope.Ciphertext,
 		}
 	}
-	_, err = s.store.EnrollDevice(r.Context(), store.EnrollDeviceParams{
+	enrolled, err := s.store.EnrollDevice(r.Context(), store.EnrollDeviceParams{
 		DeviceID:                request.DeviceID,
 		PublicKeyAlgorithm:      request.PublicKeyAlgorithm,
 		PublicKey:               request.PublicKey,
@@ -438,17 +438,12 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	bootstrap, err := s.store.Bootstrap(r.Context())
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	response := map[string]any{
-		"workspaceId": bootstrap.WorkspaceID,
-		"deviceId":    request.DeviceID,
+		"workspaceId": enrolled.WorkspaceID,
+		"deviceId":    enrolled.Device.ID,
 		"token":       token,
-		"cursor":      formatCursor(bootstrap.ServerEpoch, 0),
+		"cursor":      formatCursor(enrolled.ServerEpoch, 0),
 	}
 	if expiresAt != nil {
 		response["expiresAt"] = expiresAt.Format(time.RFC3339Nano)
@@ -646,7 +641,6 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request, authenticated stor
 }
 
 func (s *Server) ack(w http.ResponseWriter, r *http.Request, authenticated store.AuthContext) {
-	deviceID := authenticated.DeviceID
 	var request struct {
 		Cursor string `json:"cursor"`
 	}
@@ -659,10 +653,16 @@ func (s *Server) ack(w http.ResponseWriter, r *http.Request, authenticated store
 		writeProblem(w, r, http.StatusBadRequest, "invalid_cursor", err.Error())
 		return
 	}
-	if err := s.store.Ack(r.Context(), deviceID, epoch, sequence); errors.Is(err, store.ErrCursorReset) {
+	err = s.store.Ack(r.Context(), authenticated, epoch, sequence)
+	if errors.Is(err, store.ErrCursorReset) {
 		writeProblem(w, r, http.StatusGone, "cursor_reset", "cursor no longer belongs to current server state")
 		return
-	} else if err != nil {
+	}
+	if errors.Is(err, store.ErrDeviceNotFound) || errors.Is(err, store.ErrDeviceRevoked) || errors.Is(err, store.ErrWriterDeviceRevoked) {
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
+		return
+	}
+	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}

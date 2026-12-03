@@ -10,7 +10,7 @@ const TAB_DELTA_OUTBOX_KEY = "candySyncTabDeltaOutboxV2";
 const TAB_MUTATION_STATE_KEY = "candySyncTabMutationStateV2";
 const SYNCED_TAB_IDS_KEY = "candySyncSyncedTabIdsV1";
 export const MAX_TAB_DELTA_OUTBOX_ITEMS = 2_001;
-const MAX_SYNCED_TAB_IDS = 2_000;
+export const MAX_SYNCED_TAB_IDS = 1_000;
 
 export async function loadSettings(): Promise<StoredSettings | null> {
   const result = await extensionApi().storage.local.get(SETTINGS_KEY);

@@ -64,6 +64,65 @@ object SyncProtocolCodec {
     }
 
     @Throws(Exception::class)
+    fun encodeTabCheckpoint(checkpoint: SyncTabCheckpoint): String {
+        require(checkpoint.targetDeviceId.length in 1..128 && checkpoint.targetDeviceId.matches(IDENTIFIER))
+        require(checkpoint.revision >= 0)
+        val safeTabs = requireNotNull(SyncTabRules.normalizeSnapshot(SyncTabSnapshot("1970-01-01T00:00:00Z", checkpoint.tabs))).tabs
+        return buildJsonObject {
+            put("schemaVersion", 2)
+            put("targetDeviceId", checkpoint.targetDeviceId)
+            put("revision", checkpoint.revision.toString())
+            put("tabs", JsonArray(safeTabs.map(::tabJson)))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun decodeTabCheckpoint(raw: String): SyncTabCheckpoint {
+        require(raw.encodeToByteArray().size <= MAX_PLAINTEXT_BYTES)
+        val root = parseStrictJsonObject(raw).also {
+            it.requireExactKeys("schemaVersion", "targetDeviceId", "revision", "tabs")
+            require(it.strictInt("schemaVersion") == 2)
+        }
+        val targetDeviceId = root.identifier("targetDeviceId")
+        val revision = root.revision("revision")
+        val tabs = root.requireArray("tabs").also { require(it.size <= SyncTabRules.MAX_TABS) }.map { decodeTab(it as? JsonObject ?: error("Invalid tab")) }
+        val safeTabs = requireNotNull(SyncTabRules.normalizeSnapshot(SyncTabSnapshot("1970-01-01T00:00:00Z", tabs))).tabs
+        return SyncTabCheckpoint(targetDeviceId, revision, safeTabs)
+    }
+
+    @Throws(Exception::class)
+    fun encodeEncryptedCheckpoint(checkpoint: SyncEncryptedCheckpoint): String {
+        require(checkpoint.workspaceId.length in 1..128 && checkpoint.workspaceId.matches(IDENTIFIER))
+        require(checkpoint.targetDeviceId.length in 1..128 && checkpoint.targetDeviceId.matches(IDENTIFIER))
+        require(checkpoint.revision >= 0)
+        return buildJsonObject {
+            put("workspaceId", checkpoint.workspaceId)
+            put("targetDeviceId", checkpoint.targetDeviceId)
+            put("revision", checkpoint.revision.toString())
+            put("schemaVersion", 2)
+            put("cryptoVersion", 1)
+            put("keyVersion", 1)
+            put("nonce", checkpoint.nonce)
+            put("ciphertext", checkpoint.ciphertext)
+        }.toString()
+    }
+
+    @Throws(Exception::class)
+    fun decodeEncryptedCheckpoint(raw: String): SyncEncryptedCheckpoint {
+        val value = parseStrictJsonObject(raw)
+        value.requireExactKeys("workspaceId", "targetDeviceId", "revision", "schemaVersion", "cryptoVersion", "keyVersion", "nonce", "ciphertext", "updatedAt")
+        require(value.strictInt("schemaVersion") == 2 && value.strictInt("cryptoVersion") == 1 && value.strictInt("keyVersion") == 1)
+        return SyncEncryptedCheckpoint(
+            workspaceId = value.identifier("workspaceId"),
+            targetDeviceId = value.identifier("targetDeviceId"),
+            revision = value.revision("revision"),
+            nonce = value.strictString("nonce", 16, 16).also { SyncBase64.decode(it, expectedBytes = 12) },
+            ciphertext = value.strictString("ciphertext", 22, 524_288).also { SyncBase64.decode(it, maxBytes = 393_216) },
+            updatedAt = value.strictString("updatedAt", 1, 64).also(::requireInstant),
+        )
+    }
+
+    @Throws(Exception::class)
     fun decodePull(raw: String): SyncPullPage = decodePage(raw, ::decodeChange) { changes, cursor, more -> SyncPullPage(changes, cursor, more) }
     @Throws(Exception::class)
     fun encodeDelta(change: SyncEncryptedDelta): String { require(change.revision == null); return deltaJson(change).toString() }

@@ -126,10 +126,16 @@ func (s *Store) PushDelta(ctx context.Context, auth store.AuthContext, change st
 }
 
 func (s *Store) PullDeltas(ctx context.Context, auth store.AuthContext, epoch string, after int64, limit int) (store.PullResult, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return store.PullResult{}, err
+	}
+	defer tx.Rollback()
+
 	var currentEpoch string
 	var head int64
 	var compactedBefore int64
-	err := s.reader.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT ss.server_epoch, v.head_sequence, v.compacted_before_sequence
 		FROM server_state ss
 		JOIN v2_workspace_state v ON v.workspace_id = ?
@@ -137,10 +143,10 @@ func (s *Store) PullDeltas(ctx context.Context, auth store.AuthContext, epoch st
 	if err != nil {
 		return store.PullResult{}, err
 	}
-	if epoch != "" && epoch != currentEpoch || after < 0 || after > head || (after > 0 && after < compactedBefore) {
+	if (epoch != "" && epoch != currentEpoch) || after < 0 || after > head || ((after > 0 || epoch != "") && after < compactedBefore) {
 		return store.PullResult{}, store.ErrCursorReset
 	}
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT sequence, change_id, mutation_id, workspace_id, writer_device_id,
 		       target_device_id, base_revision, revision, schema_version,
 		       crypto_version, key_version, nonce, ciphertext
@@ -324,9 +330,15 @@ func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, check
 }
 
 func (s *Store) GetCheckpoint(ctx context.Context, auth store.AuthContext, targetDeviceID string) (store.Checkpoint, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return store.Checkpoint{}, err
+	}
+	defer tx.Rollback()
+
 	var result store.Checkpoint
 	var updatedAt int64
-	err := s.reader.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT workspace_id, target_device_id, revision, schema_version,
 		       crypto_version, key_version, nonce, ciphertext, updated_at
 		FROM v2_checkpoints
@@ -339,7 +351,7 @@ func (s *Store) GetCheckpoint(ctx context.Context, auth store.AuthContext, targe
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists int
-		deviceErr := s.reader.QueryRowContext(ctx, `
+		deviceErr := tx.QueryRowContext(ctx, `
 			SELECT 1 FROM devices WHERE workspace_id = ? AND id = ?`,
 			auth.WorkspaceID, targetDeviceID,
 		).Scan(&exists)
