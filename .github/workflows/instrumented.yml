@@ -274,7 +274,13 @@ jobs:
           free -m
 
       - name: Start emulator
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
+          memory_args=()
+          if [[ "$SHARD" == "video" ]]; then
+            memory_args=(-memory 4096)
+          fi
           nohup "$ANDROID_HOME/emulator/emulator" \
             -avd vola_test \
             -port 5554 \
@@ -283,6 +289,7 @@ jobs:
             -no-boot-anim \
             -no-snapshot \
             -gpu swiftshader_indirect \
+            "${memory_args[@]}" \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Wait for emulator
@@ -379,8 +386,8 @@ jobs:
 
       - name: Script tests
         run: |
-          python3 scripts/ci/test_instrumented_summary.py
-          python3 scripts/ci/test_run_instrumented_shard.py
+          python3 scripts/ci/test_instrumented_summary.py -b
+          python3 scripts/ci/test_run_instrumented_shard.py -b
 
       # A shard that uploaded nothing keeps an empty directory, which the summary reports.
       - name: Download shard results

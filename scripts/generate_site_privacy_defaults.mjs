@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const HEADER = "# candy site privacy defaults v2";
-const HOST_PATTERN = /^(?=.{1,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}$/;
+const HOST_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export function parseCsv(text) {
   const rows = [];
@@ -110,7 +110,7 @@ export function generateDefaults(csvText, expectedRanks = 10_000) {
     }
     if (recommendation === "none") return;
     const host = row[column.current_final_host].trim().toLowerCase();
-    if (!HOST_PATTERN.test(host) || host.split(".").some((label) => label.endsWith("-"))) {
+    if (!HOST_PATTERN.test(host) || /^[0-9.]+$/.test(host)) {
       throw new Error(`Invalid recommended host at rank ${rank}: ${host}`);
     }
     const preset = recommendation === "force_vertical_scroll"

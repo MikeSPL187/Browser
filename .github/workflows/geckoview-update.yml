@@ -36,8 +36,41 @@ defaults:
     shell: bash
 
 jobs:
+  check:
+    name: GeckoView check (pull request)
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the latest release
+        id: release
+        run: |
+          python3 scripts/ci/geckoview_latest.py check | tee -a "$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          CURRENT: ${{ steps.release.outputs.current }}
+          LATEST: ${{ steps.release.outputs.latest }}
+          UPDATE: ${{ steps.release.outputs.update }}
+        run: |
+          {
+            echo "### GeckoView"
+            echo "- In the catalog: \`${CURRENT}\`"
+            echo "- Latest release: \`${LATEST}\`"
+            echo "- Update needed: ${UPDATE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   update:
     name: GeckoView release
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -49,7 +82,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -85,25 +118,30 @@ jobs:
             echo "- Update needed: ${UPDATE}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Open the update pull request
-        if: >-
-          ${{ github.event_name != 'pull_request' && steps.release.outputs.update == 'true' }}
+      - name: Prepare the update branch
+        id: prepare
+        if: ${{ steps.release.outputs.update == 'true' }}
         env:
-          GH_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
-          HAS_PR_BOT_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN != '' }}
-          CURRENT: ${{ steps.release.outputs.current }}
+          GH_TOKEN: ${{ github.token }}
           LATEST: ${{ steps.release.outputs.latest }}
           DISPLAY_VERSION: ${{ steps.release.outputs.display }}
         run: |
           branch="geckoview/${LATEST}"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
           existing="$(gh pr list --head "$branch" --state all --json number --jq '.[0].number')"
           if [ -n "$existing" ]; then
             echo "Pull request #${existing} already covers GeckoView ${LATEST}."
+            echo "open_pr=false" >> "$GITHUB_OUTPUT"
+            echo "push_branch=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           # A branch without a pull request means an earlier run pushed it but could not open the PR.
-          if ! git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+          if ! GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="$auth_header" \
+            git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
             python3 scripts/ci/geckoview_latest.py apply "$LATEST"
             # The build checks every dependency's sha256 (N-05): record the new GeckoView's
             # from an empty GRADLE_USER_HOME so parent POMs and .module files are always fetched.
@@ -115,6 +153,29 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git switch -c "$branch"
             git commit -am "build: GeckoView ${DISPLAY_VERSION}"
+            echo "push_branch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push_branch=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "open_pr=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open the update pull request
+        if: ${{ steps.prepare.outputs.open_pr == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN || github.token }}
+          HAS_PR_BOT_TOKEN: ${{ secrets.VOLA_PR_BOT_TOKEN != '' }}
+          CURRENT: ${{ steps.release.outputs.current }}
+          LATEST: ${{ steps.release.outputs.latest }}
+          DISPLAY_VERSION: ${{ steps.release.outputs.display }}
+          BRANCH: ${{ steps.prepare.outputs.branch }}
+          PUSH_BRANCH: ${{ steps.prepare.outputs.push_branch }}
+        run: |
+          branch="$BRANCH"
+          if [ "$PUSH_BRANCH" = "true" ]; then
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="$auth_header" \
             git push origin "$branch"
           fi
 

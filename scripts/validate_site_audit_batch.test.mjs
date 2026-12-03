@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { validateBatch } from "./validate_site_audit_batch.mjs";
@@ -34,4 +35,13 @@ test("validates schema, exact ranks, pass, build, and domains", () => {
     ),
     /Expected rank 2/,
   );
+});
+
+test("can be imported programmatically when process.argv[1] is undefined", () => {
+  const out = execFileSync(
+    process.execPath,
+    ["-e", "import('./scripts/validate_site_audit_batch.mjs').then((m) => console.log(typeof m.validateBatch))"],
+    { encoding: "utf8" },
+  );
+  assert.equal(out.trim(), "function");
 });

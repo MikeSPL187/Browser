@@ -146,7 +146,8 @@ class ReportTest(unittest.TestCase):
 
     def test_an_emulator_that_does_not_come_back_stops_the_run(self):
         results, aborted = self.run_with_stalls({"Т-Банк"}, recovers=False)
-        self.assertEqual(7, len(results))
+        expected_before = [name for name, _ in smoke.SITES].index("Т-Банк")
+        self.assertEqual(expected_before, len(results))
         self.assertTrue(aborted.startswith("Т-Банк: эмулятор перестал отвечать"))
 
     def test_hangs_that_keep_coming_back_stop_the_run(self):
@@ -295,6 +296,70 @@ class ReportTest(unittest.TestCase):
     def test_every_site_is_an_https_page(self):
         self.assertTrue(all(url.startswith("https://") for _, url in smoke.SITES))
         self.assertEqual(len({url for _, url in smoke.SITES}), len(smoke.SITES))
+
+    def test_heavy_youtube_sites_run_last(self):
+        names = [name for name, _ in smoke.SITES]
+        self.assertEqual(["YouTube", "YouTube: видео"], names[-2:])
+
+    def test_has_content_process_matches_legacy_and_geckoview_159_sandboxed_tabs(self):
+        pkg = "io.github.mikespl187.vola.preview"
+        self.assertTrue(smoke.has_content_process(f"NAME\n{pkg}\n{pkg}:tab0\n", pkg))
+        self.assertTrue(
+            smoke.has_content_process(
+                f"NAME\n{pkg}\n{pkg}:sandboxed_tab_disable_art_image_38\n",
+                pkg,
+            )
+        )
+        self.assertFalse(
+            smoke.has_content_process(
+                f"NAME\n{pkg}\n{pkg}:gpu_disable_art_image_\n",
+                pkg,
+            )
+        )
+        self.assertFalse(
+            smoke.has_content_process(
+                "NAME\nother.pkg:sandboxed_tab_disable_art_image_0\n",
+                pkg,
+            )
+        )
+
+    def test_format_crash_log_preserves_header_and_tail_on_long_stack_overflow(self):
+        header = "E AndroidRuntime: FATAL EXCEPTION: main"
+        exc = "E AndroidRuntime: java.lang.StackOverflowError: stack size 8192KB"
+        frames = [f"\tat dev.sk2andy.Frame.recurse(Frame.kt:{i})" for i in range(1, 101)]
+        crash = "\n".join([header, exc, *frames])
+        formatted = smoke.format_crash_log(crash)
+        self.assertEqual(formatted[0], header)
+        self.assertEqual(formatted[1], exc)
+        self.assertIn("... (52 lines omitted) ...", formatted)
+        self.assertEqual(formatted[-1], frames[-1])
+        self.assertEqual(len(formatted), 51)
+
+    def test_unopened_check_queries_window_displays_first(self):
+        calls = []
+
+        def adb(*args, **kwargs):
+            calls.append(args)
+            if args == ("shell", "pidof", "system_server"):
+                return "612"
+            if args == ("shell", "pidof", "pkg"):
+                return "1234"
+            if args == ("shell", "ps", "-A", "-o", "NAME"):
+                return "NAME\npkg\npkg:gpu_disable_art_image_\n"
+            if args == ("shell", "dumpsys", "window", "displays"):
+                return "  mCurrentFocus=Window{1 u0 pkg/MainActivity}\n"
+            return ""
+
+        real_adb, real_sleep = smoke.adb, smoke.time.sleep
+        smoke.adb, smoke.time.sleep = adb, lambda _: None
+        try:
+            res = smoke.check_site("pkg", "VK", "https://vk.com/", 0)
+        finally:
+            smoke.adb, smoke.time.sleep = real_adb, real_sleep
+        self.assertTrue(res.unopened)
+        self.assertIn("mCurrentFocus=Window{1 u0 pkg/MainActivity}", res.screen)
+        self.assertIn(("shell", "dumpsys", "window", "displays"), calls)
+        self.assertNotIn(("shell", "dumpsys", "window", "windows"), calls)
 
 
 if __name__ == "__main__":

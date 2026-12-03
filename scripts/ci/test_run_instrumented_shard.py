@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import io
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumented_summary  # noqa: E402
 import run_instrumented_shard as runner  # noqa: E402
+
+
+class QuietTestCase(unittest.TestCase):
+    """Captures stdout so synthetic ::warning:: / ::error:: annotations never leak into CI logs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._stdout_buffer = io.StringIO()
+        redirect = contextlib.redirect_stdout(self._stdout_buffer)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
 
 
 class BlockingFakePopen:
@@ -86,6 +99,9 @@ class FakeAdbDevice(runner.AdbDevice):
                 subprocess.CompletedProcess(["adb", "wait-for-device"], 0, "", ""),
                 subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "0\r\n", ""),
                 subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\r\n", ""),
+                subprocess.CompletedProcess(
+                    ["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""
+                ),
             ]
             seen = []
 
@@ -262,14 +278,20 @@ class ArgumentAssemblyTest(unittest.TestCase):
         )
 
 
-class StdinAndTimeoutTest(unittest.TestCase):
+class StdinAndTimeoutTest(QuietTestCase):
     def test_adb_and_run_instrument_pass_stdin_devnull(self):
         run_kwargs = []
         popen_kwargs = []
 
         def fake_run(cmd, **kwargs):
             run_kwargs.append(kwargs)
-            return subprocess.CompletedProcess(cmd, 0, "device\n", "")
+            if cmd[-1] == "get-state":
+                return subprocess.CompletedProcess(cmd, 0, "device\n", "")
+            if cmd[-1] == "sys.boot_completed":
+                return subprocess.CompletedProcess(cmd, 0, "1\n", "")
+            if cmd[-2:] == ["check", "activity"]:
+                return subprocess.CompletedProcess(cmd, 0, "Service activity: found\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
 
         def fake_popen(cmd, **kwargs):
             popen_kwargs.append(kwargs)
@@ -415,7 +437,7 @@ class StreamParsingAndXmlTest(unittest.TestCase):
         self.assertTrue(runner.did_run_fail_to_start(status_error_fail, 0))
 
 
-class EnsureDeviceTest(unittest.TestCase):
+class EnsureDeviceTest(QuietTestCase):
     def test_reconnects_and_waits_for_boot_when_offline(self):
         responses = [
             subprocess.CompletedProcess(["adb", "get-state"], 1, "", "error: device offline"),
@@ -423,6 +445,7 @@ class EnsureDeviceTest(unittest.TestCase):
             subprocess.CompletedProcess(["adb", "wait-for-device"], 0, "", ""),
             subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "0\n", ""),
             subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\r\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
         ]
         commands = []
 
@@ -444,12 +467,84 @@ class EnsureDeviceTest(unittest.TestCase):
                 ["adb", "wait-for-device"],
                 ["adb", "shell", "getprop", "sys.boot_completed"],
                 ["adb", "shell", "getprop", "sys.boot_completed"],
+                ["adb", "shell", "service", "check", "activity"],
             ],
             commands,
         )
 
+    def test_waits_for_activity_service_when_system_server_restarts_with_adb_online(self):
+        responses = [
+            subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: not found\n", ""),
+            # Poll loop iteration 1: boot_completed temporarily 0 during Zygote soft reboot
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "0\n", ""),
+            # Poll loop iteration 2: boot_completed 1 and activity service is back
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
+        ]
+        commands = []
+        sleeps = []
 
-class InstallApkTest(unittest.TestCase):
+        def fake_run(cmd, **_kwargs):
+            commands.append(cmd)
+            return responses.pop(0)
+
+        device = runner.AdbDevice(
+            shard="video",
+            runner=fake_run,
+            sleep_fn=sleeps.append,
+            monotonic_fn=iter([0.0, 1.0, 3.0]).__next__,
+        )
+        self.assertTrue(device.ensure_device("resuming incomplete shard"))
+        self.assertNotIn(["adb", "reconnect", "offline"], commands)
+        self.assertEqual([2.0], sleeps)
+
+
+class LogcatExtractionTest(QuietTestCase):
+    def test_matches_parameterized_method_names_and_rejects_other_classes(self):
+        logcat = "\n".join([
+            "10-06 10:00:00.000  100  100 I TestRunner: started: walk[0](pkg.OtherTest)",
+            "10-06 10:00:00.100  100  100 E WrongClass: should not match",
+            "10-06 10:00:00.200  100  100 I TestRunner: finished: walk[0](pkg.OtherTest)",
+            "10-06 10:00:01.000  100  100 I TestRunner: started: walk[0](pkg.AppScreenWalkInstrumentedTest)",
+            "10-06 10:00:01.100  100  100 E TargetClass: real failure trace",
+            "10-06 10:00:01.200  100  100 I TestRunner: failed: walk[0](pkg.AppScreenWalkInstrumentedTest)",
+        ])
+        snippet = runner.extract_failure_logcat(
+            logcat,
+            "pkg.AppScreenWalkInstrumentedTest",
+            "walk[0]",
+        )
+        self.assertIn("real failure trace", snippet)
+        self.assertNotIn("should not match", snippet)
+
+    def test_rejects_other_class_with_same_word_method_name(self):
+        logcat = "\n".join([
+            "10-06 10:00:00.000  100  100 I TestRunner: started: opensTab(pkg.OtherTest)",
+            "10-06 10:00:00.100  100  100 E Other: wrong slice",
+            "10-06 10:00:00.200  100  100 I TestRunner: finished: opensTab(pkg.OtherTest)",
+            "10-06 10:00:01.000  100  100 I TestRunner: started: opensTab(pkg.TargetTest)",
+            "10-06 10:00:01.100  100  100 E Target: right slice",
+            "10-06 10:00:01.200  100  100 I TestRunner: finished: opensTab(pkg.TargetTest)",
+        ])
+        snippet = runner.extract_failure_logcat(logcat, "pkg.TargetTest", "opensTab")
+        self.assertIn("right slice", snippet)
+        self.assertNotIn("wrong slice", snippet)
+
+    def test_prefers_last_started_entry_over_earlier_discovery_lines(self):
+        logcat = "\n".join([
+            "10-06 10:00:00.000  100  100 I TestRunner: started: playsVideo(pkg.VideoTest)",
+            "10-06 10:00:00.001  100  100 I TestRunner: finished: playsVideo(pkg.VideoTest)",
+            "10-06 10:00:05.000  200  200 I TestRunner: started: playsVideo(pkg.VideoTest)",
+            "10-06 10:00:06.000  200  200 F DEBUG   : Fatal signal 11 (SIGSEGV) in libxul.so",
+            "10-06 10:00:07.000  200  200 I TestRunner: failed: playsVideo(pkg.VideoTest)",
+        ])
+        snippet = runner.extract_failure_logcat(logcat, "pkg.VideoTest", "playsVideo")
+        self.assertIn("Fatal signal 11 (SIGSEGV)", snippet)
+
+
+class InstallApkTest(QuietTestCase):
     def test_install_apk_retries_transient_failures_and_succeeds(self):
         sleeps = []
         commands = []
@@ -458,10 +553,14 @@ class InstallApkTest(unittest.TestCase):
                 ["adb", "install"], 1, "Performing Streamed Install", "adb: failed to install"
             ),
             subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
             subprocess.CompletedProcess(
                 ["adb", "install"], 1, "", "cmd: Can't find service: package"
             ),
             subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
             subprocess.CompletedProcess(["adb", "install"], 0, "Success\n", ""),
         ]
 
@@ -480,8 +579,12 @@ class InstallApkTest(unittest.TestCase):
             [
                 ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
                 ["adb", "get-state"],
+                ["adb", "shell", "getprop", "sys.boot_completed"],
+                ["adb", "shell", "service", "check", "activity"],
                 ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
                 ["adb", "get-state"],
+                ["adb", "shell", "getprop", "sys.boot_completed"],
+                ["adb", "shell", "service", "check", "activity"],
                 ["adb", "install", "--force-queryable", "-r", "-t", "/tmp/orchestrator-1.6.1.apk"],
             ],
             commands,
@@ -492,8 +595,12 @@ class InstallApkTest(unittest.TestCase):
         responses = [
             subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 1"),
             subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
             subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 2"),
             subprocess.CompletedProcess(["adb", "get-state"], 0, "device\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "getprop", "sys.boot_completed"], 0, "1\n", ""),
+            subprocess.CompletedProcess(["adb", "shell", "service", "check", "activity"], 0, "Service activity: found\n", ""),
             subprocess.CompletedProcess(["adb", "install"], 1, "", "failed 3"),
         ]
 
@@ -508,7 +615,7 @@ class InstallApkTest(unittest.TestCase):
         self.assertEqual([5.0, 5.0], sleeps)
 
 
-class ShardEndToEndTest(unittest.TestCase):
+class ShardEndToEndTest(QuietTestCase):
     def _create_apks(self, root: Path, *, with_diagnostics: bool = True) -> Path:
         apks = root / "apks"
         (apks / "orchestrator").mkdir(parents=True)
@@ -1039,6 +1146,107 @@ class ShardEndToEndTest(unittest.TestCase):
             self.assertEqual(1, rc)
             self.assertLessEqual(len(device.instrument_commands), 6)
 
+    def test_multi_filter_fails_closed_when_one_entry_fails_to_start_with_code_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=False)
+            out_dir = root / "shard-2"
+            device = FakeAdbDevice(
+                shard="2",
+                scripted_runs=[
+                    (self._status_pass("pkg.FirstTest", "ok"), 0),
+                    (
+                        [
+                            "INSTRUMENTATION_STATUS: Error=Unable to find instrumentation target package\n",
+                            "INSTRUMENTATION_STATUS_CODE: -1\n",
+                            "INSTRUMENTATION_CODE: 0\n",
+                        ],
+                        0,
+                    ),
+                ],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="2",
+                shards=8,
+                flavor="Full",
+                filter_str="pkg.FirstTest,pkg.BrokenTest",
+                video_shard=False,
+                video_class=runner.DEFAULT_VIDEO_CLASS,
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+            )
+            self.assertEqual(1, rc)
+
+    def test_shard_0_fails_closed_when_extension_phase_fails_to_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=False)
+            out_dir = root / "shard-0"
+            device = FakeAdbDevice(
+                shard="0",
+                scripted_runs=[
+                    (self._status_pass("pkg.NormalTest", "ok"), 0),
+                    (["INSTRUMENTATION_FAILED: Process crashed\n"], 1),
+                    (self._status_pass("pkg.PhaseTwo", "ok"), 0),
+                ],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="0",
+                shards=8,
+                flavor="Full",
+                filter_str="",
+                video_shard=False,
+                video_class=runner.DEFAULT_VIDEO_CLASS,
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+            )
+            self.assertEqual(1, rc)
+
+    def test_shard_1_fails_closed_when_diagnostics_skipped_for_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apks = self._create_apks(root, with_diagnostics=True)
+            out_dir = root / "shard-1"
+
+            clock_values = iter([0.0, 1.0, 1.0, 2000.0, 2000.0, 2000.0])
+
+            class BudgetExhaustedDevice(FakeAdbDevice):
+                def __init__(self, **kwargs):
+                    super().__init__(**kwargs)
+                    self._monotonic = lambda: next(clock_values, 2000.0)
+
+            device = BudgetExhaustedDevice(
+                shard="1",
+                scripted_runs=[(self._status_pass("pkg.NormalTest", "ok"), 0)],
+            )
+            rc = runner.run_shard(
+                apks_dir=apks,
+                out_dir=out_dir,
+                shard="1",
+                shards=8,
+                flavor="Full",
+                filter_str="",
+                video_shard=False,
+                video_class=runner.DEFAULT_VIDEO_CLASS,
+                baseline_path=None,
+                rerun_limit=15,
+                logcat_file=None,
+                timeout_msec=120000,
+                device=device,
+                total_budget_seconds=100.0,
+            )
+            self.assertEqual(1, rc)
+
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(buffer=True)

@@ -11,15 +11,15 @@ audit_pass="$2"
 start_rank="${3:-1}"
 site_count="${4:-25}"
 target_ranks="${5:-}"
-app_id="dev.sk2andy.materialbrowser.candyaudit"
+app_id="io.github.mikespl187.vola.candyaudit"
 gradle_args=(
     -Pvola.debugApplicationIdSuffix=.candyaudit
     '-Pvola.debugAppLabel=Vola Site Audit'
 )
 
 if [[ "$audit_pass" == "safe-area" ]]; then
-    app_id="dev.sk2andy.materialbrowser.edgeaudit"
-    gradle_args+=(
+    app_id="io.github.mikespl187.vola.edgeaudit"
+    gradle_args=(
         -Pvola.debugApplicationIdSuffix=.edgeaudit
         '-Pvola.debugAppLabel=Vola Edge Audit'
     )
@@ -33,6 +33,13 @@ case "$audit_pass" in
         exit 2
         ;;
 esac
+
+audit_test_class="${VOLA_SITE_AUDIT_TEST_CLASS:-dev.sk2andy.materialbrowser.blocking.TopSiteBlockingAuditInstrumentedTest}"
+audit_test_file="app/src/androidTest/java/${audit_test_class//./\/}.kt"
+if [[ ! -f "$audit_test_file" ]]; then
+    echo "Site audit instrumented test class not found (${audit_test_class}; expected ${audit_test_file}). Restore it or set VOLA_SITE_AUDIT_TEST_CLASS." >&2
+    exit 1
+fi
 
 if [[ "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" != "1" ]]; then
     echo "Refusing to audit on non-emulator device: $serial" >&2
@@ -70,19 +77,24 @@ fi
 set +e
 adb -s "$serial" shell am instrument -w -r \
     "${instrument_args[@]}" \
-    -e class dev.sk2andy.materialbrowser.blocking.TopSiteBlockingAuditInstrumentedTest \
+    -e class "$audit_test_class" \
     "$test_app_id/dev.sk2andy.materialbrowser.VolaTestRunner"
 instrument_status=$?
 set -e
 
 remote_root="/sdcard/Android/data/${app_id}/files/top-site-audit"
+remote_jsonl="$remote_root/sites-$audit_pass-$start_rank-$end_rank.jsonl"
 local_root="build/top-site-audit/$audit_pass"
-mkdir -p "$local_root"
+mkdir -p "$local_root/screenshots"
+if ! adb -s "$serial" shell test -f "$remote_jsonl"; then
+    echo "Missing remote audit batch: $remote_jsonl (am instrument exit=$instrument_status)" >&2
+    exit $(( instrument_status != 0 ? instrument_status : 1 ))
+fi
 adb -s "$serial" pull \
-    "$remote_root/sites-$audit_pass-$start_rank-$end_rank.jsonl" \
+    "$remote_jsonl" \
     "$local_root/"
 if adb -s "$serial" shell test -d "$remote_root/screenshots/$audit_pass"; then
-    adb -s "$serial" pull "$remote_root/screenshots/$audit_pass" "$local_root/screenshots/"
+    adb -s "$serial" pull "$remote_root/screenshots/$audit_pass/." "$local_root/screenshots/"
 fi
 if [[ -n "$target_ranks" ]]; then
     expected_ranks="$target_ranks"

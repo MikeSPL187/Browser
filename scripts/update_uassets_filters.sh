@@ -7,6 +7,8 @@ set -eu
 SOURCE_REVISION="05bc031ad40c2270223f068f052970201ca1bf14"
 SOURCE_ROOT="https://raw.githubusercontent.com/uBlockOrigin/uAssets/$SOURCE_REVISION"
 SOURCE_URL="$SOURCE_ROOT/filters/filters.txt"
+SOURCE_SHA256="c256c0be6e80a846d50609e046c56106c77476023a5a120c63f41346e5d24a79"
+LICENSE_SHA256="589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
 ADVANCED_SOURCE_NAMES="filters.txt filters-general.txt filters-mobile.txt filters-2020.txt filters-2021.txt filters-2022.txt filters-2023.txt filters-2024.txt filters-2025.txt filters-2026.txt ubo-link-shorteners.txt"
 LICENSE_URL="$SOURCE_ROOT/LICENSE"
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -16,12 +18,43 @@ BLOCKING_ASSET_DIR="$PROJECT_DIR/app/src/blocking/assets"
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 
-curl --fail --location --silent --show-error "$SOURCE_URL" > "$TEMP_DIR/source.txt"
-curl --fail --location --silent --show-error "$LICENSE_URL" > "$TEMP_DIR/license.txt"
+verify_sha256() {
+    file_path=$1
+    expected=$2
+    label=$3
+    actual=$(sha256sum "$file_path" | cut -d ' ' -f 1)
+    if [ "$actual" != "$expected" ]; then
+        echo "uAssets SHA-256 mismatch for $label: $actual" >&2
+        exit 1
+    fi
+}
+
+expected_source_sha256() {
+    case "$1" in
+        filters.txt) echo "c256c0be6e80a846d50609e046c56106c77476023a5a120c63f41346e5d24a79" ;;
+        filters-general.txt) echo "9028329a1cbc0ed7a8888c7e693bf91e792f00c4e054fd3f748a8be6649911eb" ;;
+        filters-mobile.txt) echo "2a1064873d494d07e327ee600bd4906d0312b9564eeb1217dd1db91709f726ff" ;;
+        filters-2020.txt) echo "6f4db672c0ca29a1b21b5903e7e3a1efd94d41c1294378d2d9084e00d8e57a02" ;;
+        filters-2021.txt) echo "8a0cf156efd89fc3cd64615cbbf15ec8a7d87366f74b0644504211a9d509cdc8" ;;
+        filters-2022.txt) echo "e3439e802774b8b611f2c1350bdc5138f3822d2c1d9e53104cec8b442e1570f7" ;;
+        filters-2023.txt) echo "9fd6b77096d52ffe91168e031322d4c1df1bfd6c9de2c78d9b77d2b52e0d319d" ;;
+        filters-2024.txt) echo "04b4c7181e6dde465c184d82fd9b43d5fa3fff818c33a2544188b43f1a75dbde" ;;
+        filters-2025.txt) echo "6810bd74018e6024697741321bca6b9668b24ed9afcbd9e8817a7528f14550a9" ;;
+        filters-2026.txt) echo "0cb94438e931f9904799223258300d832cabad0d4d2ecc3a893aa44e666f546e" ;;
+        ubo-link-shorteners.txt) echo "9fa49ec95d7e016180471628ba494e39542a0eebe46e67397402feebb361cdca" ;;
+        *) return 1 ;;
+    esac
+}
+
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$SOURCE_URL" > "$TEMP_DIR/source.txt"
+verify_sha256 "$TEMP_DIR/source.txt" "$SOURCE_SHA256" "filters/filters.txt"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$LICENSE_URL" > "$TEMP_DIR/license.txt"
+verify_sha256 "$TEMP_DIR/license.txt" "$LICENSE_SHA256" "LICENSE"
 
 for source_name in $ADVANCED_SOURCE_NAMES; do
-    curl --fail --location --silent --show-error \
+    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 \
         "$SOURCE_ROOT/filters/$source_name" > "$TEMP_DIR/$source_name"
+    verify_sha256 "$TEMP_DIR/$source_name" "$(expected_source_sha256 "$source_name")" "filters/$source_name"
 done
 
 EXPECTED_INCLUDES="filters-2020.txt
@@ -111,6 +144,7 @@ awk '
             print action "\thost\t" request_host
             next
         }
+        if (part_count > 2) next
         option_count = split(parts[2], options, ",")
         domain_option = ""
         valid = 1
@@ -184,18 +218,18 @@ write_header() {
     printf '%s\n' 'uBlock Origin uAssets attribution and license'
     printf '%s\n' '============================================'
     printf '%s\n' ''
-    printf '%s\n' 'Candy Browser contains modified, compiled network and cosmetic subsets from uAssets.'
+    printf '%s\n' 'Vola contains modified, compiled network and cosmetic subsets from uAssets.'
     printf 'Source: %s\n' "$SOURCE_URL"
     printf 'Source revision: %s\n' "$SOURCE_REVISION"
     printf '%s\n' 'Upstream project: https://github.com/uBlockOrigin/uAssets'
     printf '%s\n' 'License: GNU General Public License version 3'
     printf '%s\n' ''
     printf '%s\n' 'Modification notice:'
-    printf '%s\n' '- Exact host and positive site-to-host rules supported by Candy are compiled into plain lists.'
+    printf '%s\n' '- Exact host and positive site-to-host rules supported by Vola are compiled into plain lists.'
     printf '%s\n' '- Domain-specific and bounded generic CSS rules, #@# exceptions, and $ghide sites are compiled separately.'
     printf '%s\n' '- Bounded host-anchored URL-path/wildcard, popup, and popunder rules are compiled separately.'
-    printf '%s\n' '- Literal :has-text and :remove rules use Candy-owned bounded declarative runtime.'
-    printf '%s\n' '- +js(nowoif) is translated into Candy-owned window.open policy; no upstream JavaScript is shipped.'
+    printf '%s\n' '- Literal :has-text and :remove rules use Vola-owned bounded declarative runtime.'
+    printf '%s\n' '- +js(nowoif) is translated into Vola-owned window.open policy; no upstream JavaScript is shipped.'
     printf '%s\n' '- Regexes, redirects, arbitrary scriptlets, and trusted JavaScript are excluded.'
     printf '%s\n' "- The complete pinned input (uassets_filters_source.txt) and additional advanced inputs (uassets_advanced_filters_source.txt) are preserved in the GPLv3 §6 corresponding source repository at https://github.com/MikeSPL187/Browser (app/src/androidTest/assets/, pinned uAssets revision $SOURCE_REVISION)."
     printf '%s\n' '- scripts/update_uassets_filters.sh is the corresponding transformation source.'

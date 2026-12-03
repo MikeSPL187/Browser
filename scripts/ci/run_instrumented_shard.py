@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ElementTree
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -79,6 +79,15 @@ class RunOutcome:
     runner_error: Optional[str]
     timed_out: bool = False
     timeout_reason: str = ""
+    failed_to_start: bool = False
+
+
+def did_run_complete_cleanly(outcome: RunOutcome) -> bool:
+    return (
+        not outcome.failed_to_start
+        and not outcome.timed_out
+        and outcome.instrumentation_code is not None
+    )
 
 
 def sanitize_xml_text(text: str) -> str:
@@ -462,17 +471,14 @@ def write_junit_xml(cases: list[CaseResult], output_path: Path) -> None:
 
 def extract_failure_logcat(slice_text: str, class_name: str, method: str) -> str:
     lines = slice_text.splitlines()
-    start_pattern = re.compile(
-        rf"TestRunner\s*:\s*started:\s*{re.escape(method)}(?:\({re.escape(class_name)}\))?\b"
-    )
-    end_pattern = re.compile(
-        rf"TestRunner\s*:\s*(?:finished|failed):\s*{re.escape(method)}(?:\({re.escape(class_name)}\))?\b"
-    )
+    suffix = rf"(?:\({re.escape(class_name)}\)(?=$|\s)|(?=$|\s))"
+    start_pattern = re.compile(rf"TestRunner\s*:\s*started:\s*{re.escape(method)}{suffix}")
+    end_pattern = re.compile(rf"TestRunner\s*:\s*(?:finished|failed):\s*{re.escape(method)}{suffix}")
     any_started = re.compile(r"TestRunner\s*:\s*started:\s*")
 
     start_idx: Optional[int] = None
-    for idx, line in enumerate(lines):
-        if start_pattern.search(line):
+    for idx in range(len(lines) - 1, -1, -1):
+        if start_pattern.search(lines[idx]):
             start_idx = idx
             break
 
@@ -539,37 +545,53 @@ class AdbDevice:
             check=check,
         )
 
+    def _boot_and_activity_ready(self) -> bool:
+        boot = self.adb("shell", "getprop", "sys.boot_completed", timeout=15)
+        if boot.returncode != 0 or boot.stdout.strip() != "1":
+            return False
+        service = self.adb("shell", "service", "check", "activity", timeout=15)
+        output = service.stdout.lower()
+        return service.returncode == 0 and "found" in output and "not found" not in output
+
     def ensure_device(self, label: str) -> bool:
+        online = False
         try:
             state = self.adb("get-state", timeout=15)
-            if state.returncode == 0 and state.stdout.strip() == "device":
+            online = state.returncode == 0 and state.stdout.strip() == "device"
+            if online and self._boot_and_activity_ready():
                 return True
         except subprocess.TimeoutExpired:
-            pass
+            online = False
 
-        print(
-            f"::warning::Shard {self.shard}: emulator offline before {label}, reconnecting adb",
-            flush=True,
-        )
-        try:
-            self.adb("reconnect", "offline", timeout=15)
-        except subprocess.TimeoutExpired:
-            pass
-
-        try:
-            self.adb("wait-for-device", timeout=120)
-        except subprocess.TimeoutExpired:
+        if not online:
             print(
-                f"::warning::Shard {self.shard}: emulator still not back for {label}",
+                f"::warning::Shard {self.shard}: emulator offline before {label}, reconnecting adb",
                 flush=True,
             )
-            return False
+            try:
+                self.adb("reconnect", "offline", timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+
+            try:
+                self.adb("wait-for-device", timeout=120)
+            except subprocess.TimeoutExpired:
+                print(
+                    f"::warning::Shard {self.shard}: emulator still not back for {label}",
+                    flush=True,
+                )
+                return False
+        else:
+            print(
+                f"::warning::Shard {self.shard}: emulator system services not ready before {label}, "
+                "waiting for boot and activity service",
+                flush=True,
+            )
 
         deadline = self._monotonic() + 180.0
         while self._monotonic() < deadline:
             try:
-                boot = self.adb("shell", "getprop", "sys.boot_completed", timeout=15)
-                if boot.returncode == 0 and boot.stdout.strip() == "1":
+                if self._boot_and_activity_ready():
                     return True
             except subprocess.TimeoutExpired:
                 pass
@@ -811,7 +833,7 @@ def execute_single_run(
             f"(rc={returncode}, failed={outcome.instrumentation_failed}, error={outcome.runner_error})",
             flush=True,
         )
-        return outcome
+        return replace(outcome, failed_to_start=True)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     write_junit_xml(outcome.cases, output_dir / "TEST-emulator.xml")
@@ -864,7 +886,7 @@ def execute_shard_entry_with_resume(
     merge_cases(merged, outcome.cases)
     xml_path = output_dir / "TEST-emulator.xml"
 
-    needs_resume = outcome.instrumentation_code is None or outcome.timed_out
+    needs_resume = not did_run_complete_cleanly(outcome)
     if not needs_resume:
         return True
 
@@ -1069,13 +1091,18 @@ def run_shard(
                 max_run_seconds=max(1.0, total_deadline - device._monotonic()),
             )
 
-    if not filter_str and str(shard) == "0" and flavor == "Full" and device._monotonic() < total_deadline:
+    if not filter_str and str(shard) == "0" and flavor == "Full":
         phases_dir = out_dir / "extension-phases"
         app_id = app_id_for_flavor(flavor)
         for phase in ("One", "Two"):
             if device._monotonic() >= total_deadline:
+                print(
+                    f"::warning::Shard {shard}: total budget exhausted before extension phase {phase}",
+                    flush=True,
+                )
+                had_incomplete_run = True
                 break
-            execute_single_run(
+            phase_outcome = execute_single_run(
                 device=device,
                 label=f"extension phase {phase}",
                 services_apk=services_apk,
@@ -1089,36 +1116,52 @@ def run_shard(
                 max_run_seconds=max(1.0, total_deadline - device._monotonic()),
             )
             device.force_stop(app_id)
+            if not did_run_complete_cleanly(phase_outcome):
+                had_incomplete_run = True
 
-    if not filter_str and str(shard) == "1" and flavor == "Full" and device._monotonic() < total_deadline:
-        if diag_pair is None:
-            raise FileNotFoundError(
-                f"Diagnostics APKs missing in {apks_dir / 'diagnostics'} for Shard 1 Full run"
+    if not filter_str and str(shard) == "1" and flavor == "Full":
+        if device._monotonic() >= total_deadline:
+            print(
+                f"::warning::Shard {shard}: total budget exhausted before diagnostics extra runs",
+                flush=True,
             )
-        diag_app, diag_test = diag_pair
-        device.ensure_device("diagnostics APK install")
-        device.install_apk(diag_app)
-        device.install_apk(diag_test)
+            had_incomplete_run = True
+        else:
+            if diag_pair is None:
+                raise FileNotFoundError(
+                    f"Diagnostics APKs missing in {apks_dir / 'diagnostics'} for Shard 1 Full run"
+                )
+            diag_app, diag_test = diag_pair
+            device.ensure_device("diagnostics APK install")
+            device.install_apk(diag_app)
+            device.install_apk(diag_test)
 
-        extra_dir = out_dir / "extra-runs"
-        for cls in DIAGNOSTICS_CLASSES:
-            if device._monotonic() >= total_deadline:
-                break
-            execute_single_run(
-                device=device,
-                label=f"the extra run diagnostics-{cls}",
-                services_apk=services_apk,
-                flavor=flavor,
-                clear_package_data=True,
-                timeout_msec=timeout_msec,
-                extra_args=[
-                    ("class", f"dev.sk2andy.materialbrowser.browser.gecko.{cls}InstrumentedTest")
-                ],
-                output_dir=extra_dir / f"diagnostics-{cls}",
-                logcat_file=logcat_file,
-                inactivity_timeout_s=inactivity_timeout_s,
-                max_run_seconds=max(1.0, total_deadline - device._monotonic()),
-            )
+            extra_dir = out_dir / "extra-runs"
+            for cls in DIAGNOSTICS_CLASSES:
+                if device._monotonic() >= total_deadline:
+                    print(
+                        f"::warning::Shard {shard}: total budget exhausted before diagnostics-{cls}",
+                        flush=True,
+                    )
+                    had_incomplete_run = True
+                    break
+                diag_outcome = execute_single_run(
+                    device=device,
+                    label=f"the extra run diagnostics-{cls}",
+                    services_apk=services_apk,
+                    flavor=flavor,
+                    clear_package_data=True,
+                    timeout_msec=timeout_msec,
+                    extra_args=[
+                        ("class", f"dev.sk2andy.materialbrowser.browser.gecko.{cls}InstrumentedTest")
+                    ],
+                    output_dir=extra_dir / f"diagnostics-{cls}",
+                    logcat_file=logcat_file,
+                    inactivity_timeout_s=inactivity_timeout_s,
+                    max_run_seconds=max(1.0, total_deadline - device._monotonic()),
+                )
+                if not did_run_complete_cleanly(diag_outcome):
+                    had_incomplete_run = True
 
     if not list(results_dir.rglob("*.xml")):
         print(f"::error::Shard {shard} produced no test results.", flush=True)

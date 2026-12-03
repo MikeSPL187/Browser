@@ -21,16 +21,24 @@ from pathlib import Path
 import page_probe
 import startup_timeline
 
-PACKAGE = sys.argv[1]
-OUT = Path(sys.argv[2])
-OUT.mkdir(parents=True, exist_ok=True)
+PACKAGE = ""
+OUT = Path(".")
 ADD_WORKSPACE_LABELS = ("Add workspace", "Добавить пространство")
 # The workspace the tour makes for the swipe: no name, so the default one.
 SECOND_WORKSPACE_LABELS = ("Workspace", "Пространство")
-DUMPS = OUT.parent / "ui-dumps"
-DUMPS.mkdir(parents=True, exist_ok=True)
+DUMPS = Path(".")
 LOG = []
 _counter = 0
+
+
+def configure(package: str, out_dir: str | Path) -> None:
+    """Configures output paths at runtime so importing this module has no CLI or filesystem side effects."""
+    global PACKAGE, OUT, DUMPS
+    PACKAGE = package
+    OUT = Path(out_dir)
+    OUT.mkdir(parents=True, exist_ok=True)
+    DUMPS = OUT.parent / "ui-dumps"
+    DUMPS.mkdir(parents=True, exist_ok=True)
 
 
 # Sites without working HTTPS, most dependable first (see https_only_warning in the tour).
@@ -1331,23 +1339,6 @@ def tour(suffix):
     step("settings", menu_and_settings)
 
 
-UI_V5_PREFS = "shared_prefs/vola_ui_v5.xml"
-
-
-def set_ui_v5(enabled):
-    """Sets the ui.v5 flag the way developer options do, so each tour shows the interface it names
-    whatever the build's default is. The debug build lets run-as write the app's preferences; the
-    app is stopped first, or it would write its own copy back."""
-    adb("shell", "am", "force-stop", PACKAGE, check=False)
-    value = "true" if enabled else "false"
-    # No XML declaration: its quotes would end the quoted shell command, and Android reads the
-    # map without one.
-    xml = f'<map><boolean name=\\"ui.v5\\" value=\\"{value}\\" /></map>'
-    adb("shell", f"run-as {PACKAGE} sh -c 'mkdir -p shared_prefs && echo \"{xml}\" > {UI_V5_PREFS}'",
-        check=False, capture=True)
-    log(f"ui.v5 = {value}")
-
-
 V5_MENU = ("More options", "Другие действия")
 V5_TABS = ("Open tab overview", "Открыть обзор вкладок")
 V5_SHIELD = ("Open site information", "Открыть сведения о сайте")
@@ -1483,86 +1474,88 @@ def tour_v5(suffix):
 
 
 def run_v5_tours():
-    """Both themes of v5 in English, on a fresh start of the app with the flag on."""
+    """Both themes of the active v5 UI in English, always restoring light mode on exit."""
     adb("shell", "cmd", "locale", "set-app-locales", PACKAGE, "--locales", "en-US", check=False)
-    for suffix, night in (("light", "no"), ("dark", "yes")):
-        # The emulator drops offline now and then late in the job; wait for it to come back.
-        adb("wait-for-device", check=False, timeout=180)
-        adb("shell", "cmd", "uimode", "night", night, check=False)
-        set_ui_v5(True)
-        launch()
-        time.sleep(12)
-        dismiss_first_run()
-        tour_v5(suffix)
-    adb("shell", "cmd", "uimode", "night", "no", check=False)
-    set_ui_v5(False)
+    try:
+        for suffix, night in (("light", "no"), ("dark", "yes")):
+            # The emulator drops offline now and then late in the job; wait for it to come back.
+            adb("wait-for-device", check=False, timeout=180)
+            adb("shell", "cmd", "uimode", "night", night, check=False)
+            adb("shell", "am", "force-stop", PACKAGE, check=False)
+            launch()
+            time.sleep(12)
+            dismiss_first_run()
+            tour_v5(suffix)
+    finally:
+        adb("shell", "cmd", "uimode", "night", "no", check=False)
 
 
 def accessibility_pass():
     """Key screens with the largest system font (200 %). The workflow already turns animations off
     for the whole tour, so these shots also show the reduced-motion state."""
     adb("shell", "settings", "put", "system", "font_scale", "2.0", check=False)
-    adb("shell", "am", "force-stop", PACKAGE, check=False)
-    launch()
-    time.sleep(12)
+    try:
+        adb("shell", "am", "force-stop", PACKAGE, check=False)
+        launch()
+        time.sleep(12)
 
-    def new_tab_a11y():
-        # The restart may restore any page, so the step opens a new tab itself (from the tab
-        # overview, as the essentials step does) and shoots only once a regular new tab is on
-        # screen at 200 %. A wrong screen or font scale fails the step instead of passing the audit.
-        scale = (adb("shell", "settings", "get", "system", "font_scale",
-                     check=False, capture=True) or b"").decode().strip()
-        if scale not in ("2", "2.0"):
-            raise RuntimeError(f"font_scale is {scale!r}, not 2.0")
-        width, height = screen_size()
-        adb("shell", "input", "swipe", str(width // 2), str(height - 120),
-            str(width // 2), str(int(height * 0.35)), "350")
-        time.sleep(3)
-        if not tap("New tab", "Новая вкладка"):
-            save_ui("new-tab-a11y-overview")
-            adb("shell", "input", "keyevent", "BACK")
-            raise RuntimeError("no New tab button in the tab overview")
-        time.sleep(3)
-        for _ in range(2):
-            if not find("Switch to tab", "Перейти во вкладку", "Search or enter a URL",
-                        "Поиск или адрес сайта", contains=True):
-                break
-            adb("shell", "input", "keyevent", "BACK")
-            time.sleep(2)
-        # The Essentials block is the new tab's own: its empty state, or its header and Edit.
-        on_new_tab = find("Pin your everyday sites", "Закрепите сайты на каждый день",
-                          "Add a site", "Добавить сайт") or (
-            find("ESSENTIALS") and find("Edit", "Изменить"))
-        if not on_new_tab:
-            save_ui("new-tab-a11y")
-            raise RuntimeError("the new tab is not on screen")
-        shot("new-tab-a11y")
-    step("new-tab-a11y", new_tab_a11y)
+        def new_tab_a11y():
+            # The restart may restore any page, so the step opens a new tab itself (from the tab
+            # overview, as the essentials step does) and shoots only once a regular new tab is on
+            # screen at 200 %. A wrong screen or font scale fails the step instead of passing the audit.
+            scale = (adb("shell", "settings", "get", "system", "font_scale",
+                         check=False, capture=True) or b"").decode().strip()
+            if scale not in ("2", "2.0"):
+                raise RuntimeError(f"font_scale is {scale!r}, not 2.0")
+            width, height = screen_size()
+            adb("shell", "input", "swipe", str(width // 2), str(height - 120),
+                str(width // 2), str(int(height * 0.35)), "350")
+            time.sleep(3)
+            if not tap("New tab", "Новая вкладка"):
+                save_ui("new-tab-a11y-overview")
+                adb("shell", "input", "keyevent", "BACK")
+                raise RuntimeError("no New tab button in the tab overview")
+            time.sleep(3)
+            for _ in range(2):
+                if not find("Switch to tab", "Перейти во вкладку", "Search or enter a URL",
+                            "Поиск или адрес сайта", contains=True):
+                    break
+                adb("shell", "input", "keyevent", "BACK")
+                time.sleep(2)
+            # The Essentials block is the new tab's own: its empty state, or its header and Edit.
+            on_new_tab = find("Pin your everyday sites", "Закрепите сайты на каждый день",
+                              "Add a site", "Добавить сайт") or (
+                find("ESSENTIALS") and find("Edit", "Изменить"))
+            if not on_new_tab:
+                save_ui("new-tab-a11y")
+                raise RuntimeError("the new tab is not on screen")
+            shot("new-tab-a11y")
+        step("new-tab-a11y", new_tab_a11y)
 
-    def page_and_menu():
-        open_url("https://en.wikipedia.org/wiki/Zen")
-        time.sleep(15)
-        shot("page-a11y")
-        if tap("More options", "Другие действия"):
-            time.sleep(2)
-            shot("menu-a11y")
-            if tap_scrolling("Settings", "Настройки", name="a11y-menu"):
-                time.sleep(3)
-                shot("settings-a11y")
+        def page_and_menu():
+            open_url("https://en.wikipedia.org/wiki/Zen")
+            time.sleep(15)
+            shot("page-a11y")
+            if tap("More options", "Другие действия"):
+                time.sleep(2)
+                shot("menu-a11y")
+                if tap_scrolling("Settings", "Настройки", name="a11y-menu"):
+                    time.sleep(3)
+                    shot("settings-a11y")
+                    adb("shell", "input", "keyevent", "BACK")
+                    time.sleep(1)
                 adb("shell", "input", "keyevent", "BACK")
                 time.sleep(1)
-            adb("shell", "input", "keyevent", "BACK")
-            time.sleep(1)
-    step("page-a11y", page_and_menu)
+        step("page-a11y", page_and_menu)
 
-    def unknown_host_a11y():
-        # The state page scrolls its text at 200 % and keeps the button on screen.
-        open_url("https://vola-tour.invalid/")
-        time.sleep(8)
-        shot("page-unknown-host-a11y")
-    step("page-unknown-host-a11y", unknown_host_a11y)
-
-    adb("shell", "settings", "put", "system", "font_scale", "1.0", check=False)
+        def unknown_host_a11y():
+            # The state page scrolls its text at 200 % and keeps the button on screen.
+            open_url("https://vola-tour.invalid/")
+            time.sleep(8)
+            shot("page-unknown-host-a11y")
+        step("page-unknown-host-a11y", unknown_host_a11y)
+    finally:
+        adb("shell", "settings", "put", "system", "font_scale", "1.0", check=False)
 
 
 def measure_cold_start(runs=5):
@@ -1625,15 +1618,17 @@ def air_layout(suffix):
     shot(f"page-air-{suffix}")
 
 
-def main():
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) < 2:
+        raise SystemExit("Usage: capture_screenshots.py <package> <output-dir>")
+    configure(args[0], args[1])
     page_probe.serve()
     adb("reverse", f"tcp:{page_probe.PORT}", f"tcp:{page_probe.PORT}", check=False)
     density = (adb("shell", "wm", "density", capture=True, check=False) or b"").decode()
     match = re.search(r"(\d+)\s*$", density.strip())
     (DUMPS / "density.txt").write_text((match.group(1) if match else "420") + "\n")
     adb("shell", "cmd", "uimode", "night", "no", check=False)
-    # The v4 tours below name v4 screens: pin v4 whatever the build's default is (V28).
-    set_ui_v5(False)
     launch()
     time.sleep(15)
     shot("launch")
@@ -1648,11 +1643,13 @@ def main():
     tour("light")
 
     adb("shell", "cmd", "uimode", "night", "yes", check=False)
-    time.sleep(5)
-    step("dark-new-tab", lambda: shot("current-dark"))
-    tour("dark")
+    try:
+        time.sleep(5)
+        step("dark-new-tab", lambda: shot("current-dark"))
+        tour("dark")
+    finally:
+        adb("shell", "cmd", "uimode", "night", "no", check=False)
 
-    adb("shell", "cmd", "uimode", "night", "no", check=False)
     step("accessibility", accessibility_pass)
     step("cold-start", measure_cold_start)
     adb("shell", "cmd", "locale", "set-app-locales", PACKAGE, "--locales", "ru-RU", check=False)
