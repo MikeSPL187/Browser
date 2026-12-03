@@ -9,6 +9,8 @@ package dev.sk2andy.materialbrowser.ui.v5
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,7 +55,9 @@ internal fun V5TabCardActionsSheet(
     ) {
         V5SheetHeader(title = title, subtitle = subtitle, onClose = onDismiss)
         Column(
-            Modifier.padding(top = V5Spacing.space3, bottom = V5Spacing.space4),
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(top = V5Spacing.space3, bottom = V5Spacing.space4),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
         ) {
             V5ListGroup {

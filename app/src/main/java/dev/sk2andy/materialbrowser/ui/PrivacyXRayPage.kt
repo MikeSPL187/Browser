@@ -42,7 +42,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -427,13 +430,27 @@ private fun TrackerRow(
         domain.allowedCount,
         party,
     )
+    val moves = V5Motion.rememberAnimationsEnabled()
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = VolaSiteInfo.rowMinHeight)
                 .clickable(role = Role.Button) { actionsVisible = !actionsVisible }
-                .semantics { contentDescription = description }
+                .semantics {
+                    contentDescription = description
+                    if (actionsVisible) {
+                        collapse {
+                            actionsVisible = false
+                            true
+                        }
+                    } else {
+                        expand {
+                            actionsVisible = true
+                            true
+                        }
+                    }
+                }
                 .padding(
                     horizontal = VolaSiteInfo.rowHorizontalPadding,
                     vertical = VolaSiteInfo.rowVerticalPadding,
@@ -453,7 +470,7 @@ private fun TrackerRow(
                 modifier = Modifier.size(VolaSiteInfo.rowIconSize),
                 tint = color,
             )
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).clearAndSetSemantics {}) {
                 Text(
                     domain.host,
                     style = skin.body,
@@ -471,17 +488,18 @@ private fun TrackerRow(
                 stringResource(R.string.privacy_xray_times, total),
                 style = skin.value,
                 color = skin.secondary,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
         AnimatedVisibility(
             visible = actionsVisible,
             // Without system animations the actions only fade in (plan-v5.md, section 5).
-            enter = if (V5Motion.animationsEnabled) {
+            enter = if (moves) {
                 expandVertically(VolaMotion.standard()) + fadeIn(VolaMotion.effects())
             } else {
                 fadeIn(V5Motion.reducedFade())
             },
-            exit = if (V5Motion.animationsEnabled) {
+            exit = if (moves) {
                 shrinkVertically(VolaMotion.standard()) + fadeOut(VolaMotion.effects())
             } else {
                 fadeOut(V5Motion.reducedFade())

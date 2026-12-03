@@ -313,7 +313,7 @@ private fun StableFullscreenVideoHost(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(4.dp)
-                                .pointerInput(rootSize, playerSize, isRtl) {
+                                .pointerInput(sessionTabId, rootSize, playerSize, isRtl) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
                                         offset = clampedMiniPlayerOffset(
@@ -386,19 +386,24 @@ private fun VideoOverlayButton(
     contentDescription: String,
     icon: @Composable () -> Unit,
 ) {
-    Surface(
-        modifier = modifier.size(40.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.62f),
-        contentColor = ComposeColor.White,
-    ) {
-        IconButton(
-            onClick = onClick,
-            content = icon,
-            modifier = Modifier.semantics {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .size(dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes.touchTarget)
+            .semantics {
                 this.contentDescription = contentDescription
             },
-        )
+    ) {
+        Surface(
+            modifier = Modifier.size(dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing.space10),
+            shape = dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme.shapes.full,
+            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.62f),
+            contentColor = dev.sk2andy.materialbrowser.ui.theme.v5.V5ControlColors.toggleThumb,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                icon()
+            }
+        }
     }
 }
 

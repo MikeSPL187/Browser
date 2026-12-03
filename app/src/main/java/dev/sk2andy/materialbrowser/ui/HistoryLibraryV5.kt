@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -95,6 +96,10 @@ internal fun HistoryLibraryV5(
         undo = null
         snackbarHostState.currentSnackbarData?.dismiss()
         commit(current.deletion)
+    }
+    BackHandler(enabled = !clearing && confirmingRange == null) {
+        commitPending()
+        onClose()
     }
     DisposableEffect(Unit) {
         onDispose {

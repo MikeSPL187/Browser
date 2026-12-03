@@ -62,12 +62,6 @@ internal fun PermissionRadarContentV5(
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
         Text(
-            stringResource(R.string.permission_radar_title),
-            modifier = Modifier.padding(horizontal = V5Spacing.space4).semantics { heading() },
-            style = V5Theme.type.title,
-            color = colors.label,
-        )
-        Text(
             stringResource(
                 if (snapshot.isPrivate) {
                     R.string.permission_radar_private_summary

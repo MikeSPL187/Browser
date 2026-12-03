@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -310,7 +311,7 @@ internal fun BrowserViewport(
     bottomBarTopPx: FloatState,
     contentFramed: Boolean = false,
     handoff: TabHandoff?,
-    handoffAlpha: Float,
+    handoffAlpha: () -> Float,
     liveFrameTabId: String?,
     tabOverviewVisible: Boolean,
     onLiveFrame: (String) -> Unit,
@@ -319,6 +320,7 @@ internal fun BrowserViewport(
     onBlurTargetAttached: (BlurTarget) -> Unit,
     onBlurTargetReleased: (BlurTarget) -> Unit,
     topChromeCoversStatusBar: Boolean = false,
+    dockAtTop: Boolean = false,
     newTabTopInsetOverride: androidx.compose.ui.unit.Dp? = null,
     overviewGestureProgress: FloatState? = null,
 ) {
@@ -479,6 +481,7 @@ internal fun BrowserViewport(
                     hasAdjacentTab = adjacentTab != null,
                     overviewProgress = overviewGestureProgress?.floatValue ?: 0f,
                     viewportHeightPx = size.height,
+                    dockAtTop = dockAtTop,
                 )
                 translationX = gesture.translationX
                 translationY = gesture.translationY
@@ -502,6 +505,19 @@ internal fun BrowserViewport(
             .takeIf { selectedTab.failureKind == BrowserEngineFailureKind.DangerousSite }
         val dangerousSiteVisible = controller.dangerousSites.blocked[selectedTab.id] != null ||
             safeBrowsingUrl != null
+        val topChromeStatusBarDarkIcons = if (
+            topChromeCoversStatusBar &&
+            siteTintEnabled &&
+            !siteTint.neutral &&
+            !contentFramed &&
+            !videoOnlyPresentation &&
+            !tabOverviewVisible &&
+            controller.selectedFirefoxExtensionOptionsTitle == null
+        ) {
+            siteTint.onTint.luminance() < 0.5f
+        } else {
+            null
+        }
         if (selectedTab.url != BLANK_URL) {
             ActiveBrowserEngineView(
                 controller = controller,
@@ -524,6 +540,7 @@ internal fun BrowserViewport(
                 statusBarTint = statusBarResolution.colorArgb,
                 solidStatusBarOverlay = statusBarResolution.solid,
                 statusBarUsesDarkIcons = statusBarResolution.useDarkIcons,
+                topChromeStatusBarDarkIcons = topChromeStatusBarDarkIcons,
                 defaultStatusBarUsesDarkIcons = defaultStatusBarUsesDarkIcons,
                 siteTintEnabled = siteTintEnabled,
                 refreshIndicatorBelowStatusBar = !contentFramed && !topChromeCoversStatusBar,
@@ -715,19 +732,15 @@ internal fun BrowserViewport(
     }
 
     handoff?.let { currentHandoff ->
+        val revealLive = TabHandoffRules.shouldRevealLiveContent(
+            handoff = currentHandoff,
+            tabOverviewVisible = tabOverviewVisible,
+            liveFrameTabId = liveFrameTabId,
+        )
         TabHandoffOverlay(
             handoff = currentHandoff,
             essentials = controller.essentials,
-            alpha = if (TabHandoffRules.shouldRevealLiveContent(
-                    handoff = currentHandoff,
-                    tabOverviewVisible = tabOverviewVisible,
-                    liveFrameTabId = liveFrameTabId,
-                )
-            ) {
-                handoffAlpha
-            } else {
-                1f
-            },
+            alpha = { if (revealLive) handoffAlpha() else 1f },
             rootHeightPx = rootHeightPx,
             bottomBarTopPx = bottomBarTopPx,
         )
@@ -758,6 +771,7 @@ private fun ActiveBrowserEngineView(
     statusBarTint: Int,
     solidStatusBarOverlay: Boolean,
     statusBarUsesDarkIcons: Boolean?,
+    topChromeStatusBarDarkIcons: Boolean? = null,
     defaultStatusBarUsesDarkIcons: Boolean,
     siteTintEnabled: Boolean,
     refreshIndicatorBelowStatusBar: Boolean,
@@ -772,10 +786,10 @@ private fun ActiveBrowserEngineView(
         visible &&
         !contentObscured &&
         (solidStatusBarOverlay || statusBarUsesDarkIcons != null)
-    val targetStatusBarDarkIcons = if (useWebsiteStatusBarAppearance) {
-        statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
-    } else {
-        defaultStatusBarUsesDarkIcons
+    val targetStatusBarDarkIcons = when {
+        topChromeStatusBarDarkIcons != null && visible -> topChromeStatusBarDarkIcons
+        useWebsiteStatusBarAppearance -> statusBarUsesDarkIcons ?: defaultStatusBarUsesDarkIcons
+        else -> defaultStatusBarUsesDarkIcons
     }
     LaunchedEffect(rootView, targetStatusBarDarkIcons) {
         rootView.applyStatusBarIconAppearance(targetStatusBarDarkIcons)
@@ -992,14 +1006,14 @@ private class BrowserEngineViewHostState(val container: FrameLayout) {
 private fun TabHandoffOverlay(
     handoff: TabHandoff,
     essentials: EssentialsController? = null,
-    alpha: Float,
+    alpha: () -> Float,
     rootHeightPx: Float,
     bottomBarTopPx: FloatState,
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { this.alpha = alpha }
+            .graphicsLayer { this.alpha = alpha() }
             .background(V5Theme.colors.background),
     ) {
         FullscreenTabPreviewContent(
@@ -1115,8 +1129,9 @@ internal fun FullscreenTabPreviewContent(
                         .clipToBounds(),
                 ) {
                     if (preview != null && !preview.isRecycled) {
+                        val previewBitmap = remember(preview) { preview.asImageBitmap() }
                         Image(
-                            bitmap = preview.asImageBitmap(),
+                            bitmap = previewBitmap,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
@@ -1263,6 +1278,7 @@ internal fun composeViewportGestureTransform(
     hasAdjacentTab: Boolean,
     overviewProgress: Float,
     viewportHeightPx: Float,
+    dockAtTop: Boolean = false,
 ): ViewportGestureTransform {
     val travelProgress = if (travelDistancePx > 0f) {
         (dragOffsetPx.absoluteValue / travelDistancePx).coerceIn(0f, 1f)
@@ -1277,10 +1293,11 @@ internal fun composeViewportGestureTransform(
     val overview = overviewProgress.coerceIn(0f, 1f)
     val swipeScale = 1f - SWIPE_CARD_SCALE_DROP * cardProgress
     val overviewScale = 1f - (1f - V5Motion.OVERVIEW_CARD_START_SCALE) * overview
+    val liftDirection = if (dockAtTop) 1f else -1f
     return ViewportGestureTransform(
         scale = swipeScale * overviewScale,
         translationX = dragOffsetPx,
-        translationY = -viewportHeightPx * OVERVIEW_GESTURE_LIFT_FRACTION * overview,
+        translationY = liftDirection * viewportHeightPx * OVERVIEW_GESTURE_LIFT_FRACTION * overview,
         cornerFraction = maxOf(cardProgress, overview),
     )
 }

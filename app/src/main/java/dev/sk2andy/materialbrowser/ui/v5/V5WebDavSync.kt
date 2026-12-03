@@ -433,14 +433,29 @@ fun V5WebDavDeviceTabs(
  * nothing was overwritten. Starting over deletes that data, after [V5WebDavStartOverSheet].
  */
 @Composable
-fun V5WebDavPhraseMismatch(host: String, onRetry: () -> Unit, onStartOver: () -> Unit) {
+fun V5WebDavPhraseMismatch(
+    host: String,
+    onRetry: () -> Unit,
+    onStartOver: () -> Unit,
+    busy: Boolean = false,
+) {
     V5StatePage(
         icon = VolaIcons.Key,
         title = stringResource(R.string.v5_webdav_mismatch_title),
         message = stringResource(R.string.v5_webdav_mismatch_message, host),
-        primary = V5StateAction(label = stringResource(R.string.v5_webdav_mismatch_retry), onClick = onRetry),
+        primary = V5StateAction(
+            label = stringResource(R.string.v5_webdav_mismatch_retry),
+            onClick = onRetry,
+            enabled = !busy,
+        ),
         secondary = listOf(
-            V5StateAction(label = stringResource(R.string.v5_webdav_start_over), onClick = onStartOver, destructive = true),
+            V5StateAction(
+                label = stringResource(R.string.v5_webdav_start_over),
+                onClick = onStartOver,
+                enabled = !busy,
+                busy = busy,
+                destructive = true,
+            ),
         ),
         modifier = Modifier.testTag(V5WebDavTestTags.PhraseMismatch),
     )

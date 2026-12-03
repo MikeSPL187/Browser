@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -50,9 +51,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -287,7 +290,7 @@ internal class SessionReaderLibraryDataSource : ReaderLibraryDataSource {
             snapshot = ReaderSnapshot(
                 id = "reader-$snapshotId",
                 document = document,
-                progress = progress.coerceIn(0f, 1f),
+                progress = (progress.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 1f),
                 savedAtMillis = snapshotId,
             ),
             isPrivate = isPrivate,
@@ -694,14 +697,16 @@ private fun ReaderArticle(
     val scrollState = rememberScrollState()
     val speech = remember(document.sourceUrl) { speechFactory(document) }
     var restored by remember(document.sourceUrl) { mutableStateOf(false) }
-    val progress = ReaderLibraryRules.progress(scrollState.value, scrollState.maxValue)
+    val currentLibrary by rememberUpdatedState(library)
+    val currentOnLibraryChanged by rememberUpdatedState(onLibraryChanged)
+    val currentProgress = { ReaderLibraryRules.progress(scrollState.value, scrollState.maxValue) }
     val fontFamily = style.fontFamily(settings.font)
 
     DisposableEffect(speech) { onDispose(speech::close) }
     LaunchedEffect(document.sourceUrl, scrollState.maxValue, libraryLoaded) {
         if (restored || !libraryLoaded || scrollState.maxValue <= 0) return@LaunchedEffect
         val savedProgress = ReaderLibraryRules.resumeProgress(
-            state = library,
+            state = currentLibrary,
             snapshotProgress = snapshotProgress,
             sourceUrl = document.sourceUrl,
         )
@@ -711,21 +716,28 @@ private fun ReaderArticle(
     LaunchedEffect(scrollState.isScrollInProgress, restored) {
         if (restored && !scrollState.isScrollInProgress) {
             delay(350)
-            repository.updateProgress(document.sourceUrl, progress, isPrivate)
+            val persisted = currentProgress()
+            repository.updateProgress(document.sourceUrl, persisted, isPrivate)
+            currentOnLibraryChanged(
+                ReaderLibraryRules.updateProgress(currentLibrary, document.sourceUrl, persisted, isPrivate),
+            )
         }
     }
     DisposableEffect(document.sourceUrl, isPrivate) {
         onDispose {
-            if (isPrivate) return@onDispose
-            val finalProgress = ReaderLibraryRules.progress(scrollState.value, scrollState.maxValue)
+            if (isPrivate || !restored) return@onDispose
+            val finalProgress = currentProgress()
             repository.updateProgress(document.sourceUrl, finalProgress, isPrivate)
+            currentOnLibraryChanged(
+                ReaderLibraryRules.updateProgress(currentLibrary, document.sourceUrl, finalProgress, isPrivate),
+            )
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             LinearProgressIndicator(
-                progress = { progress },
+                progress = currentProgress,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(style.progressHeight)
@@ -749,7 +761,7 @@ private fun ReaderArticle(
             ) {
                 Spacer(Modifier.height(style.articleGap))
                 if (style.articleSiteLine) {
-                    ReaderSiteLine(document, progress, resources, colors)
+                    ReaderSiteLine(document, scrollState, resources, colors)
                     Spacer(Modifier.height(style.articleGap))
                 }
                 Text(
@@ -820,7 +832,7 @@ private fun ReaderArticle(
                 onPause = speech::pause,
                 onStop = speech::stop,
                 onSave = {
-                    repository.saveSnapshot(document, progress, isPrivate, onLibraryChanged)
+                    repository.saveSnapshot(document, currentProgress(), isPrivate, onLibraryChanged)
                 },
                 onShowLibrary = onShowLibrary,
                 onOpenOriginal = onOpenOriginal,
@@ -838,12 +850,19 @@ private fun ReaderArticle(
 @Composable
 private fun ReaderSiteLine(
     document: ReaderDocument,
-    progress: Float,
+    scrollState: ScrollState,
     resources: ReaderStudioResources,
     colors: ReaderPalette,
 ) {
     val total = remember(document) { ReaderLibraryRules.readingMinutes(document.speechText) }
-    val left = ReaderLibraryRules.minutesLeft(total, progress)
+    val left by remember(scrollState, total) {
+        derivedStateOf {
+            ReaderLibraryRules.minutesLeft(
+                total,
+                ReaderLibraryRules.progress(scrollState.value, scrollState.maxValue),
+            )
+        }
+    }
     val time = resources.text(ReaderStudioLabel.ReadingTime, total)
     val timeLeft = if (left in 1 until total) resources.text(ReaderStudioLabel.ReadingTimeLeft, left) else null
     Row(

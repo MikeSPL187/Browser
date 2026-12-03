@@ -95,6 +95,6 @@ internal fun Modifier.addressBarWindowInsetsPadding(
         .coerceIn(constraints.minHeight, constraints.maxHeight)
 
     layout(width, height) {
-        placeable.placeRelative(leftPaddingPx, topPaddingPx)
+        placeable.place(leftPaddingPx, topPaddingPx)
     }
 }

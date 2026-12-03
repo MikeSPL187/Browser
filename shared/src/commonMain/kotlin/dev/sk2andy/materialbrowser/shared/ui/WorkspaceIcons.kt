@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.unit.dp
+import dev.sk2andy.materialbrowser.shared.PlatformLock
 
 /**
  * Vector icons for workspaces. Workspaces keep an emoji as their stable icon key (it is stored
@@ -40,21 +41,27 @@ object WorkspaceIcons {
      */
     fun pathData(emoji: String): String = PATHS[idFor(emoji)] ?: PATHS.getValue(FALLBACK_ID)
 
-    fun vectorForId(id: String): ImageVector = cache.getOrPut(id) {
-        ImageVector.Builder(
-            name = "workspace_$id",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 960f,
-            viewportHeight = 960f,
-        ).group(translationY = 960f) {
-            addPath(
-                pathData = addPathNodes(PATHS[id] ?: PATHS.getValue(FALLBACK_ID)),
-                fill = SolidColor(Color.Black),
-            )
-        }.build()
+    fun vectorForId(id: String): ImageVector {
+        val normalizedId = if (id in PATHS) id else FALLBACK_ID
+        return cacheLock.withLock {
+            cache.getOrPut(normalizedId) {
+                ImageVector.Builder(
+                    name = "workspace_$normalizedId",
+                    defaultWidth = 24.dp,
+                    defaultHeight = 24.dp,
+                    viewportWidth = 960f,
+                    viewportHeight = 960f,
+                ).group(translationY = 960f) {
+                    addPath(
+                        pathData = addPathNodes(PATHS.getValue(normalizedId)),
+                        fill = SolidColor(Color.Black),
+                    )
+                }.build()
+            }
+        }
     }
 
+    private val cacheLock = PlatformLock()
     private val cache = mutableMapOf<String, ImageVector>()
 
     private val PATHS: Map<String, String> = linkedMapOf(

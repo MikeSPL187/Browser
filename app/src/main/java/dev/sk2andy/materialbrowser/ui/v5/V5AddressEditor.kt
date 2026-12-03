@@ -180,13 +180,13 @@ internal fun V5AddressEditor(
     // height while its field stretches out of the bar's capsule to its full width, on the
     // addressMorph spring; without animations it only fades in.
     val appear = remember { Animatable(0f) }
+    val moves = V5Motion.rememberAnimationsEnabled()
     LaunchedEffect(Unit) {
         appear.animateTo(
             targetValue = 1f,
-            animationSpec = if (V5Motion.animationsEnabled) V5Motion.addressMorph.spec<Float>() else V5Motion.reducedFade<Float>(),
+            animationSpec = if (moves) V5Motion.addressMorph.spec<Float>() else V5Motion.reducedFade<Float>(),
         )
     }
-    val moves = V5Motion.animationsEnabled
     val seeThrough = V5EditorRules.seeThrough(state)
     Box(
         modifier

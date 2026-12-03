@@ -79,4 +79,15 @@ class V5WindowSizeClassTest {
         assertTrue(expanded.showsTabletSidebarByDefault)
         assertEquals(V5Spacing.marginTablet, expanded.horizontalMargin)
     }
+
+    @Test
+    fun `phones rotated to landscape stay in phone layout despite wide width`() {
+        val landscapePhone = V5WindowSizeClass.fromDp(widthDp = 915f, heightDp = 412f)
+        assertEquals(V5WidthSizeClass.Expanded, landscapePhone.widthSizeClass)
+        assertEquals(V5HeightSizeClass.Compact, landscapePhone.heightSizeClass)
+        assertFalse(landscapePhone.isTabletLayout)
+        assertFalse(landscapePhone.showsTabletTabStrip)
+        assertFalse(landscapePhone.showsTabletSidebarByDefault)
+        assertEquals(V5Spacing.marginPhone, landscapePhone.horizontalMargin)
+    }
 }

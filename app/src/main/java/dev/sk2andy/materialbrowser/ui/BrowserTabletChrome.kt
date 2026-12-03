@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -56,6 +57,7 @@ import dev.sk2andy.materialbrowser.browser.SiteConnectionRules
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
 import dev.sk2andy.materialbrowser.data.V5BarPosition
 import dev.sk2andy.materialbrowser.reader.ReaderStudioSessionRules
+import dev.sk2andy.materialbrowser.ui.theme.rememberSystemHighContrast
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5SiteTint
@@ -107,6 +109,8 @@ internal class BrowserTabletChromeState(
     var profileSheetVisible by mutableStateOf(false)
     var groupSheetTarget by mutableStateOf<TabGroupSheetTarget?>(null)
     var contentHeightPx by mutableFloatStateOf(0f)
+    var topChromeBottomPx by mutableFloatStateOf(0f)
+    val compactTopBarBottomPx = mutableFloatStateOf(Float.NaN)
 
     fun viewportHeightPx(chromeLayout: BrowserChromeLayoutState, fallbackPx: Float): Float =
         if (chromeLayout.tabletChromeVisible && contentHeightPx > 0f) contentHeightPx else fallbackPx
@@ -269,11 +273,17 @@ private fun rememberTabletTintAndBarState(
                 selectedTab.error != null ||
                 selectedTab.failureKind != null
         }
-    val tint = remember(siteColor, darkShell, selectedTab.isIncognito, controller.v5Accent) {
-        val baseColors = when {
+    val highContrast = rememberSystemHighContrast()
+    val tint = remember(siteColor, darkShell, selectedTab.isIncognito, controller.v5Accent, highContrast) {
+        val base = when {
             selectedTab.isIncognito -> dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors.privateBrowsing()
             darkShell -> dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors.dark(controller.v5Accent)
             else -> dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors.light(controller.v5Accent)
+        }
+        val baseColors = if (highContrast) {
+            with(dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors) { base.highContrast() }
+        } else {
+            base
         }
         V5SiteTints.of(siteColor, baseColors.chrome, baseColors.label)
     }
@@ -324,7 +334,10 @@ private fun BrowserTabletTopBarHost(
                 controller.closeFindInPage()
                 tabletState.groupSheetTarget = TabGroupSheetTarget.Move(tabId)
             },
-            onTopChromeBounds = { controller.setPreviewContentBottomInWindowPx(0) },
+            onTopChromeBounds = { bounds ->
+                tabletState.topChromeBottomPx = bounds.bottom
+                controller.setPreviewContentBottomInWindowPx(0)
+            },
             menuButton = {
                 DownloadsMenuButton(
                     downloads = downloadRing,
@@ -547,6 +560,7 @@ internal fun BoxScope.BrowserTabletOverlayHost(
         val distractions = controller.hiddenDistractions
         val picking = distractions.pickingTabId == selectedTab.id
         BackHandler(enabled = picking) { distractions.stopPicking() }
+        val measuredTopClearance = with(LocalDensity.current) { tabletState.topChromeBottomPx.toDp() }
         V5DistractionsPanel(
             visible = picking,
             site = dev.sk2andy.materialbrowser.ui.v5.v5BarDomain(selectedTab.url) ?: selectedTab.url,
@@ -559,7 +573,13 @@ internal fun BoxScope.BrowserTabletOverlayHost(
             onDone = distractions::stopPicking,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = topBarClearance),
+                .then(
+                    if (tabletState.topChromeBottomPx > 0f) {
+                        Modifier.padding(top = measuredTopClearance)
+                    } else {
+                        Modifier.statusBarsPadding().padding(top = topBarClearance)
+                    },
+                ),
         )
         V5DistractionChoice(
             visible = picking && distractions.pickingStep == DistractionPickingStep.Selected,

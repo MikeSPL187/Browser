@@ -81,4 +81,27 @@ class SyncProtocolCodecTest {
             SyncProtocolCodec.decodeDeltaPull(response("${ciphertext}A"))
         }
     }
+
+    @Test
+    fun `v2 delta pull accepts optional compactedBeforeSequence and rejects invalid values`() {
+        val withCompacted = """{
+            "changes":[],
+            "nextCursor":"epoch-1.4",
+            "hasMore":false,
+            "compactedBeforeSequence":"2"
+        }""".trimIndent()
+        val page = SyncProtocolCodec.decodeDeltaPull(withCompacted)
+        assertEquals(2L, page.compactedBeforeSequence)
+        assertEquals("epoch-1.4", page.nextCursor)
+
+        val withoutCompacted = """{"changes":[],"nextCursor":"epoch-1.4","hasMore":false}"""
+        assertEquals(null, SyncProtocolCodec.decodeDeltaPull(withoutCompacted).compactedBeforeSequence)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncProtocolCodec.decodeDeltaPull("""{"changes":[],"nextCursor":"epoch-1.4","hasMore":false,"compactedBeforeSequence":"01"}""")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncProtocolCodec.decodeDeltaPull("""{"changes":[],"nextCursor":"epoch-1.4","hasMore":false,"unexpected":"field"}""")
+        }
+    }
 }

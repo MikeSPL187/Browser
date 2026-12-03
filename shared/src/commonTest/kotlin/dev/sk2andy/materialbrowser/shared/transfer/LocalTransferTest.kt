@@ -59,7 +59,7 @@ class LocalTransferTest {
     @Test
     fun localHostsArePrivateIpv4Only() {
         listOf("10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.0.1").forEach { assertTrue(LocalTransferPairingRules.isLocalHost(it), it) }
-        listOf("172.15.0.1", "172.32.0.1", "192.169.0.1", "169.254.1.1", "127.0.0.1", "8.8.8.8", "010.0.0.1", "10.0.0", "10.0.0.256", "fe80::1", "")
+        listOf("172.15.0.1", "172.32.0.1", "192.169.0.1", "169.254.1.1", "127.0.0.1", "8.8.8.8", "010.0.0.1", "10.0.0", "10.0.0.256", "fe80::1", "", "١٩٢.١٦٨.١.١")
             .forEach { assertFalse(LocalTransferPairingRules.isLocalHost(it), it) }
     }
 
@@ -84,7 +84,15 @@ class LocalTransferTest {
         assertNull(LocalTransferPayloadCodec.decode("not json"))
         assertFalse(LocalTransferPayloadCodec.isTransferable("https://"))
         assertFalse(LocalTransferPayloadCodec.isTransferable("https://exa mple.com"))
+        assertFalse(LocalTransferPayloadCodec.isTransferable("http://:80/"))
+        assertFalse(LocalTransferPayloadCodec.isTransferable("https://trusted.com@evil.com/"))
+        assertFalse(LocalTransferPayloadCodec.isTransferable("https://evil.com\\@trusted.com/"))
         assertTrue(LocalTransferPayloadCodec.isTransferable("HTTP://Example.com"))
+
+        val withBidi = LocalTransferPayloadCodec.decode(
+            good.replace("Pixel 8", "Pixel\\u202E8\\u0007"),
+        )
+        assertEquals("Pixel8", withBidi?.deviceName)
     }
 
     @Test

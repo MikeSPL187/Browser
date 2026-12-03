@@ -80,7 +80,8 @@ internal fun FilterRuleSheetV5(
     val personalGroup = stringResource(R.string.filter_group_personal)
     val colors = V5Theme.colors
     val title = stringResource(if (rule == null) R.string.filter_add_rule else R.string.filter_edit_rule)
-    val save = {
+    val save: () -> Unit = save@{
+        if (!visible) return@save
         invalid = !onSave(
             editedFilterRule(
                 initialRule = rule,
@@ -215,7 +216,7 @@ internal fun FilterRuleSheetV5(
                 V5ListRow(
                     title = stringResource(if (rule == null) R.string.action_add else R.string.action_done),
                     titleColor = colors.accent,
-                    enabled = FilterRuleSheetV5Rules.canSave(kind, requestHost, firstPartyHost, selector),
+                    enabled = visible && FilterRuleSheetV5Rules.canSave(kind, requestHost, firstPartyHost, selector),
                     onClick = save,
                 )
             }

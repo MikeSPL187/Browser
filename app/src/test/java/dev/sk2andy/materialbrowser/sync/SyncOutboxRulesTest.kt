@@ -41,6 +41,18 @@ class SyncOutboxRulesTest {
         )
     }
 
+    @Test
+    fun `later reorder stays after intervening close or open`() {
+        val firstReorder = SyncPendingMutation.Reorder("reorder-1", "target", listOf("tab-1", "tab-2"))
+        val close = SyncPendingMutation.Close("close-1", "target", "tab-1")
+        val secondReorder = SyncPendingMutation.Reorder("reorder-2", "target", listOf("tab-2"))
+
+        assertEquals(
+            listOf(close, secondReorder),
+            SyncOutboxRules.enqueue(listOf(firstReorder, close), secondReorder),
+        )
+    }
+
     private fun navigate(id: String, tabId: String, url: String) = SyncPendingMutation.Navigate(
         mutationId = id,
         targetDeviceId = "target",

@@ -74,7 +74,13 @@ internal fun PermissionRadarSheet(
                     onOriginSelected = onOriginSelected,
                     onDecisionChanged = onDecisionChanged,
                     onResetSite = onResetSite,
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = dev.sk2andy.materialbrowser.ui.theme.VolaSiteInfo.sidePadding,
+                            end = dev.sk2andy.materialbrowser.ui.theme.VolaSiteInfo.sidePadding,
+                            bottom = dev.sk2andy.materialbrowser.ui.theme.VolaSiteInfo.bottomPadding,
+                        ),
                 )
             }
         }

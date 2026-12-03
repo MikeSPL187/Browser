@@ -15,6 +15,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import dev.sk2andy.materialbrowser.ui.theme.rememberSystemHighContrast
 
 /*
@@ -96,16 +97,17 @@ fun VolaV5Theme(
 /** Material roles from v5 roles: primary is the accent fill, surfaces follow the neutral steps. */
 internal fun V5ColorScheme.toMaterial(): ColorScheme {
     val base = if (isDark) darkColorScheme() else lightColorScheme()
+    val darkErrorInk = Color(0xFF111114)
     return base.copy(
         primary = accentFill,
         onPrimary = onAccentFill,
         primaryContainer = accentSoft,
         onPrimaryContainer = label,
-        secondary = accent,
+        secondary = accentFill,
         onSecondary = onAccentFill,
         secondaryContainer = accentSoft,
         onSecondaryContainer = label,
-        tertiary = accent,
+        tertiary = accentFill,
         onTertiary = onAccentFill,
         background = background,
         onBackground = label,
@@ -118,7 +120,9 @@ internal fun V5ColorScheme.toMaterial(): ColorScheme {
         inverseOnSurface = background,
         inversePrimary = accent,
         error = danger,
-        onError = onAccentFill,
+        onError = if (isDark) darkErrorInk else onAccentFill,
+        errorContainer = dangerSoft,
+        onErrorContainer = label,
         outline = labelTertiary,
         outlineVariant = separator,
         scrim = scrim,

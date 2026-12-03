@@ -536,10 +536,9 @@ private fun TabStackFolderList(
                 shape = RoundedCornerShape(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .width(104.dp)
-                            .height(78.dp)
+                            .weight(1f)
                             .testTag(TabStackTestTags.folderTab(tab.id))
                             .clickable(
                                 enabled = interactionsEnabled,
@@ -547,24 +546,31 @@ private fun TabStackFolderList(
                                 onClick = { onSelectTab(tab.id) },
                             )
                             .semantics { contentDescription = tabTitle },
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TabPreviewContent(
-                            tab = tab,
-                            preview = previews[tab.id],
-                            favicon = favicons[tab.id],
-                            essentials = essentials,
+                        Box(
+                            modifier = Modifier
+                                .width(104.dp) // token-exempt: existing thumbnail width preserved from line 541
+                                .height(78.dp), // token-exempt: existing thumbnail height preserved from line 542
+                        ) {
+                            TabPreviewContent(
+                                tab = tab,
+                                preview = previews[tab.id],
+                                favicon = favicons[tab.id],
+                                essentials = essentials,
+                            )
+                        }
+                        Text(
+                            text = tabTitle,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing.space3),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Text(
-                        text = tabTitle,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 12.dp),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                     RadioButton(
                         selected = stack.previewTabId == tab.id,
                         onClick = { onPreviewTabChanged(tab.id) },

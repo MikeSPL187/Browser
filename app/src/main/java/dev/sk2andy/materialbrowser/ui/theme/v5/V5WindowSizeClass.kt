@@ -44,13 +44,14 @@ data class V5WindowSizeClass(
         get() = widthSizeClass == V5WidthSizeClass.Compact
 
     val isTabletLayout: Boolean
-        get() = widthSizeClass != V5WidthSizeClass.Compact
+        get() = widthSizeClass != V5WidthSizeClass.Compact &&
+            heightSizeClass != V5HeightSizeClass.Compact
 
     val showsTabletTabStrip: Boolean
         get() = isTabletLayout
 
     val showsTabletSidebarByDefault: Boolean
-        get() = widthSizeClass == V5WidthSizeClass.Expanded
+        get() = isTabletLayout && widthSizeClass == V5WidthSizeClass.Expanded
 
     val horizontalMargin: Dp
         get() = if (isTabletLayout) V5Spacing.marginTablet else V5Spacing.marginPhone

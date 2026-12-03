@@ -67,6 +67,7 @@ internal class FullscreenVideoGestureState(
     private val setVolume: (Float) -> Float,
     private val dismissFullscreen: () -> Unit,
     private val haptics: FullscreenVideoGestureHaptics,
+    private val delayMillis: suspend (Long) -> Unit = { delay(it) },
 ) {
     var dismissOffsetPx by mutableFloatStateOf(0f)
         private set
@@ -221,7 +222,9 @@ internal class FullscreenVideoGestureState(
                 animationSpec = tween(durationMillis = DISMISS_ANIMATION_MILLIS),
             ) { value, _ -> dismissOffsetPx = value }
             dismissFullscreen()
-            reset()
+            // Wait briefly for async exitFullscreen -> setEnabled(false) to tear down before fallback reset.
+            delayMillis(DISMISS_ANIMATION_MILLIS.toLong())
+            if (enabled) reset()
         }
     }
 
@@ -242,7 +245,7 @@ internal class FullscreenVideoGestureState(
     private fun scheduleIndicatorHide() {
         indicatorJob?.cancel()
         indicatorJob = scope.launch {
-            delay(INDICATOR_HIDE_DELAY_MILLIS)
+            delayMillis(INDICATOR_HIDE_DELAY_MILLIS)
             indicator = null
         }
     }
@@ -265,7 +268,7 @@ internal class FullscreenVideoGestureState(
         }
         rubberbandHapticStopJob?.cancel()
         rubberbandHapticStopJob = scope.launch {
-            delay(RUBBERBAND_HAPTIC_IDLE_MILLIS)
+            delayMillis(RUBBERBAND_HAPTIC_IDLE_MILLIS)
             if (rubberbandHapticActive) haptics.stopRubberband()
             rubberbandHapticActive = false
             rubberbandHapticStopJob = null

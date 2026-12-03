@@ -16,9 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5ControlColors
+import kotlin.math.roundToInt
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
@@ -67,16 +70,17 @@ private fun V5ToggleTrack(checked: Boolean, enabled: Boolean, tint: V5ToggleTint
         V5ToggleTint.Accent -> colors.accentFill
         V5ToggleTint.Success -> colors.success
     }
-    val moves = V5Motion.animationsEnabled
+    val moves = V5Motion.rememberAnimationsEnabled()
     val track by animateColorAsState(
         targetValue = if (checked) on else colors.surfaceHighest,
         animationSpec = if (moves) V5Motion.effects.spec() else V5Motion.reducedFade(),
         label = "v5 toggle track",
     )
-    val travel = V5Sizes.toggleWidth - V5Sizes.toggleThumb - V5Sizes.toggleThumbInset * 2
-    val thumbTravel by animateFloatAsState(
+    val density = LocalDensity.current
+    val travelPx = with(density) { (V5Sizes.toggleWidth - V5Sizes.toggleThumb - V5Sizes.toggleThumbInset * 2).toPx() }
+    val animatedThumbTravel = animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = if (moves) V5Motion.press.spec() else V5Motion.reducedFade(),
+        animationSpec = V5Motion.press.spec(),
         label = "v5 toggle thumb",
     )
     Box(
@@ -90,7 +94,10 @@ private fun V5ToggleTrack(checked: Boolean, enabled: Boolean, tint: V5ToggleTint
     ) {
         Box(
             Modifier
-                .offset(x = travel * thumbTravel)
+                .offset {
+                    val progress = if (moves) animatedThumbTravel.value else if (checked) 1f else 0f
+                    IntOffset((travelPx * progress).roundToInt(), 0)
+                }
                 .size(V5Sizes.toggleThumb)
                 .shadow(
                     elevation = V5Sizes.toggleThumbInset,

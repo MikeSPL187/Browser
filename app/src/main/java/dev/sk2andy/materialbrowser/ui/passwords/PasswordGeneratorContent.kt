@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.ui.passwords
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +15,8 @@ import dev.sk2andy.materialbrowser.shared.credentials.PasswordGeneratorOptions
 import dev.sk2andy.materialbrowser.shared.credentials.PasswordGeneratorRules
 import dev.sk2andy.materialbrowser.shared.credentials.PasswordStrength
 import java.security.SecureRandom
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal object PasswordGeneratorTestTags {
     const val Value = "password_generator_value"
@@ -31,18 +34,29 @@ internal object PasswordGeneratorTestTags {
  */
 @Stable
 internal class PasswordGeneratorState(
-    private val wordlist: List<String>?,
+    wordlist: List<String>?,
     private val random: SecureRandom = SecureRandom(),
 ) {
+    private var activeWordlist by mutableStateOf(wordlist)
+
     var options by mutableStateOf(lastOptions.takeIf { wordlist != null || it.mode == PasswordGeneratorMode.Password } ?: PasswordGeneratorOptions())
         private set
     var value by mutableStateOf(generate(options))
         private set
 
-    val phraseAvailable: Boolean get() = wordlist != null
+    val phraseAvailable: Boolean get() = activeWordlist != null
 
     val strength: PasswordStrength
-        get() = PasswordGeneratorRules.strength(PasswordGeneratorRules.entropyBits(options, wordlist?.size ?: 0))
+        get() = PasswordGeneratorRules.strength(PasswordGeneratorRules.entropyBits(options, activeWordlist?.size ?: 0))
+
+    fun setWordlist(words: List<String>?) {
+        if (words == null || activeWordlist != null) return
+        activeWordlist = words
+        if (lastOptions.mode == PasswordGeneratorMode.Phrase && options.mode == PasswordGeneratorMode.Password) {
+            options = lastOptions
+            regenerate()
+        }
+    }
 
     fun update(options: PasswordGeneratorOptions) {
         val normalized = options.normalized()
@@ -58,8 +72,9 @@ internal class PasswordGeneratorState(
 
     private fun generate(options: PasswordGeneratorOptions): String {
         val nextInt: (Int) -> Int = random::nextInt
-        return if (options.mode == PasswordGeneratorMode.Phrase && wordlist != null) {
-            PasswordGeneratorRules.phrase(wordlist, options.words, nextInt)
+        val words = activeWordlist
+        return if (options.mode == PasswordGeneratorMode.Phrase && words != null) {
+            PasswordGeneratorRules.phrase(words, options.words, nextInt)
         } else {
             PasswordGeneratorRules.password(options, nextInt)
         }
@@ -70,10 +85,23 @@ internal class PasswordGeneratorState(
     }
 }
 
+@Volatile
+private var cachedGeneratorWordlist: List<String>? = null
+
 @Composable
 internal fun rememberPasswordGeneratorState(): PasswordGeneratorState {
-    val context = LocalContext.current
-    return remember { PasswordGeneratorState(generatorWordlist(context)) }
+    val appContext = LocalContext.current.applicationContext
+    val state = remember { PasswordGeneratorState(cachedGeneratorWordlist) }
+    LaunchedEffect(appContext) {
+        if (cachedGeneratorWordlist == null) {
+            val loaded = withContext(Dispatchers.IO) { generatorWordlist(appContext) }
+            if (loaded != null) {
+                cachedGeneratorWordlist = loaded
+                state.setWordlist(loaded)
+            }
+        }
+    }
+    return state
 }
 
 private fun generatorWordlist(context: Context): List<String>? = AndroidCredentialVault.wordlist(context)?.words

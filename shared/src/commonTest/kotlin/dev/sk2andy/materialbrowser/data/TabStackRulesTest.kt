@@ -313,6 +313,36 @@ class TabStackRulesTest {
         assertEquals(true, result.isCollapsed)
     }
 
+    @Test
+    fun `create returns null without ungrouping on cross-profile id collision or oversized id`() {
+        val workStack = stack(id = "shared-id", profileId = "work", tabIds = listOf("work"))
+        val regularStack = stack(id = "regular", profileId = "candy", tabIds = listOf("one", "two"))
+
+        assertNull(
+            TabStackRules.create(
+                stacks = listOf(workStack, regularStack),
+                tabs = tabs,
+                tabIds = listOf("one"),
+                stackId = "shared-id",
+                name = "Duplicate",
+                color = TabStackColor.Grape,
+            ),
+        )
+        assertNull(
+            TabStackRules.create(
+                stacks = listOf(regularStack),
+                tabs = tabs,
+                tabIds = listOf("one"),
+                stackId = "x".repeat(129),
+                name = "Oversized",
+                color = TabStackColor.Grape,
+            ),
+        )
+        val emojiBoundary = "a".repeat(TabStackRules.MAX_NAME_LENGTH - 1) + "\uD83D\uDE00"
+        val normalized = TabStackRules.normalizedName(emojiBoundary)
+        assertEquals("a".repeat(TabStackRules.MAX_NAME_LENGTH - 1), normalized)
+    }
+
     private fun stack(
         id: String = "stack",
         profileId: String = "candy",

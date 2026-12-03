@@ -104,14 +104,18 @@ internal fun ReadLaterLibraryV5(
     )
     val deletedMessage = stringResource(R.string.v5_read_later_deleted)
     val undoLabel = stringResource(R.string.action_undo)
-    LaunchedEffect(pendingId) {
+    val loaded = snapshots != null
+    LaunchedEffect(pendingId, loaded) {
         val id = pendingId ?: return@LaunchedEffect
+        if (!loaded) return@LaunchedEffect
         val result = withTimeoutOrNull(undoWindowMillis) {
             snackbarHostState.showSnackbar(deletedMessage, undoLabel, duration = SnackbarDuration.Indefinite)
         }
         snackbarHostState.currentSnackbarData?.dismiss()
-        if (result != SnackbarResult.ActionPerformed) commit(id)
-        pendingId = null
+        if (pendingId == id) {
+            pendingId = null
+            if (result != SnackbarResult.ActionPerformed) commit(id)
+        }
     }
     V5Library(
             state = state,

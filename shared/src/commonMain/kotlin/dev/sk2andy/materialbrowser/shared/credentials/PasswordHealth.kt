@@ -121,14 +121,82 @@ object PasswordHealthRules {
      */
     private fun isLoopback(host: String): Boolean {
         if (host == "localhost" || host.endsWith(".localhost")) return true
-        if (host.startsWith('[')) {
-            val address = host.removePrefix("[").removeSuffix("]")
-            if (address.startsWith("::ffff:")) return isIpv4Loopback(address.removePrefix("::ffff:"))
-            val groups = address.split(':').filter(String::isNotEmpty)
-            return address.contains("::") && groups == listOf("1") ||
-                groups.size == 8 && groups.dropLast(1).all { it.toIntOrNull(16) == 0 } && groups.last().toIntOrNull(16) == 1
+        if (host.startsWith('[') && host.endsWith(']')) {
+            val address = host.substring(1, host.lastIndex)
+            return isIpv6Loopback(address)
         }
         return isIpv4Loopback(host)
+    }
+
+    private fun isIpv6Loopback(address: String): Boolean {
+        val hextets = parseIpv6Hextets(address) ?: return false
+        if (hextets.take(7).all { it == 0 } && hextets[7] == 1) return true
+        // IPv4-mapped IPv6 ::ffff:a.b.c.d (hextets 0..4 == 0, hextet 5 == 0xffff)
+        if (hextets.take(5).all { it == 0 } && hextets[5] == 0xffff) {
+            val firstOctet = (hextets[6] ushr 8) and 0xff
+            return firstOctet == 127 || (hextets[6] == 0 && hextets[7] == 0)
+        }
+        return false
+    }
+
+    private fun parseIpv6Hextets(address: String): IntArray? {
+        if (address.isEmpty()) return null
+        val doubleColonIndex = address.indexOf("::")
+        if (doubleColonIndex >= 0 && address.indexOf("::", doubleColonIndex + 2) >= 0) return null
+
+        val hasIpv4Tail = '.' in address
+        val ipv4TailHextets: List<Int>
+        val ipv6Body: String
+        if (hasIpv4Tail) {
+            val lastColon = address.lastIndexOf(':')
+            if (lastColon < 0) return null
+            val ipv4Part = address.substring(lastColon + 1)
+            val octets = ipv4Part.split('.')
+            if (octets.size != 4) return null
+            val parsedOctets = octets.map { part ->
+                if (part.isEmpty() || !part.all { it in '0'..'9' }) return null
+                part.toIntOrNull()?.takeIf { it in 0..255 } ?: return null
+            }
+            ipv4TailHextets = listOf(
+                (parsedOctets[0] shl 8) or parsedOctets[1],
+                (parsedOctets[2] shl 8) or parsedOctets[3],
+            )
+            ipv6Body = if (lastColon > 0 && address[lastColon - 1] == ':') {
+                address.substring(0, lastColon + 1)
+            } else {
+                address.substring(0, lastColon)
+            }
+        } else {
+            ipv4TailHextets = emptyList()
+            ipv6Body = address
+        }
+
+        val targetGroups = 8 - ipv4TailHextets.size
+        fun parseGroups(segment: String): List<Int>? {
+            if (segment.isEmpty()) return emptyList()
+            val parts = segment.split(':')
+            return parts.map { part ->
+                if (part.isEmpty() || part.length > 4) return null
+                part.toIntOrNull(16)?.takeIf { it in 0..0xffff } ?: return null
+            }
+        }
+
+        val bodyHextets = if (doubleColonIndex >= 0) {
+            val leftStr = ipv6Body.substring(0, doubleColonIndex)
+            val rightStr = ipv6Body.substring(doubleColonIndex + 2)
+            val left = parseGroups(leftStr) ?: return null
+            val right = parseGroups(rightStr) ?: return null
+            val missing = targetGroups - left.size - right.size
+            if (missing < 1) return null
+            left + List(missing) { 0 } + right
+        } else {
+            val groups = parseGroups(ipv6Body) ?: return null
+            if (groups.size != targetGroups) return null
+            groups
+        }
+
+        val full = bodyHextets + ipv4TailHextets
+        return if (full.size == 8) full.toIntArray() else null
     }
 
     private fun isIpv4Loopback(host: String): Boolean {

@@ -1,21 +1,28 @@
 package dev.sk2andy.materialbrowser.sync
 
+import kotlinx.serialization.json.JsonObject
+
 data class SyncDeviceIconCatalog(val icons: List<SyncDeviceIconDefinition>) {
     init { require(icons.isNotEmpty()); require(icons.map(SyncDeviceIconDefinition::id).distinct().size == icons.size) }
     fun contains(id: String): Boolean = icons.any { it.id == id }
     companion object {
+        private const val MAX_CATALOG_CHARS = 65_536
+
         @Throws(Exception::class)
         fun decode(raw: String): SyncDeviceIconCatalog {
-            val normalized = raw.trim()
-            require(normalized.startsWith('{') && normalized.endsWith('}'))
-            val version = Regex("\\\"schemaVersion\\\"\\s*:\\s*(\\d+)").find(normalized)?.groupValues?.get(1)?.toIntOrNull()
-            require(version == 1)
-            val icons = ICON.findAll(normalized).map { match ->
-                SyncDeviceIconDefinition(match.groupValues[1], match.groupValues[2], match.groupValues[3]).also { icon ->
-                    require(icon.id.matches(CATALOG_ID)); require(icon.emoji.length in 1..16); require(icon.label.length in 1..80)
-                }
-            }.toList()
-            require(icons.size in 1..128)
+            require(raw.length <= MAX_CATALOG_CHARS)
+            val root = parseStrictJsonObject(raw)
+            root.requireExactKeys("schemaVersion", "icons")
+            require(root.strictInt("schemaVersion") == 1)
+            val entries = root.requireArray("icons").also { require(it.size in 1..128) }
+            val icons = entries.map { entry ->
+                val obj = entry as? JsonObject ?: throw IllegalArgumentException("Invalid icon")
+                obj.requireExactKeys("id", "emoji", "label")
+                val id = obj.strictString("id", 1, 32).also { require(it.matches(CATALOG_ID)) }
+                val emoji = obj.strictString("emoji", 1, 16)
+                val label = obj.strictString("label", 1, 80)
+                SyncDeviceIconDefinition(id, emoji, label)
+            }
             return SyncDeviceIconCatalog(icons)
         }
     }
@@ -31,4 +38,3 @@ object SyncDeviceIconRules {
 }
 
 private val CATALOG_ID = Regex("[a-z][a-z0-9-]{0,31}")
-private val ICON = Regex("\\{\\s*\\\"id\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"\\s*,\\s*\\\"emoji\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"\\s*,\\s*\\\"label\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"\\s*\\}")

@@ -559,6 +559,110 @@ class WebDavRemoteSyncTest {
         assertEquals(listOf<RemoteSyncFailure?>(null), settled)
     }
 
+    @Test
+    fun disconnectMidFlightDuringConnectStartOverAndSyncPutNeverResurrectsAccount() {
+        val phone = Phone("Pixel 8")
+        var connectResult: RemoteSyncConnectResult? = null
+        var disconnected: Boolean? = null
+        var triggered = false
+        server.beforeRequest = { request ->
+            if (!triggered && request.method == "PUT") {
+                triggered = true
+                phone.port.disconnect(deleteServerData = false) { disconnected = it }
+            }
+        }
+        phone.port.connect(ADDRESS, LOGIN, PASSWORD, PHRASE) { connectResult = it }
+        runner.drain()
+        server.beforeRequest = {}
+
+        assertEquals(true, disconnected)
+        assertEquals(RemoteSyncConnectResult.Failed(RemoteSyncFailure.Unreachable), connectResult)
+        assertEquals(RemoteSyncState(), phone.port.state)
+        assertNull(phone.store.account)
+        assertNull(phone.store.memory)
+
+        // Now connect cleanly, then disconnect mid-flight during startOver()
+        val phone2 = Phone("Pixel 9")
+        phone2.connect()
+        var startOverResult: RemoteSyncConnectResult? = null
+        var startOverDisconnected: Boolean? = null
+        triggered = false
+        server.beforeRequest = { request ->
+            if (!triggered && request.method == "PUT") {
+                triggered = true
+                phone2.port.disconnect(deleteServerData = false) { startOverDisconnected = it }
+            }
+        }
+        phone2.port.startOver("brand new secure phrase") { startOverResult = it }
+        runner.drain()
+        server.beforeRequest = {}
+
+        assertEquals(true, startOverDisconnected)
+        assertEquals(RemoteSyncConnectResult.Failed(RemoteSyncFailure.Unreachable), startOverResult)
+        assertEquals(RemoteSyncState(), phone2.port.state)
+        assertNull(phone2.store.account)
+        assertNull(phone2.store.memory)
+
+        // Connect cleanly with the rotated passphrase, then disconnect mid-flight during syncNow() PUT
+        val phone3 = Phone("Pixel 10")
+        assertEquals(RemoteSyncConnectResult.Connected, phone3.connect("brand new secure phrase"))
+        phone3.library.bookmarks += LocalTransferBookmark("https://example.org/new", "New")
+        var syncDisconnected: Boolean? = null
+        triggered = false
+        server.beforeRequest = { request ->
+            if (!triggered && request.method == "PUT") {
+                triggered = true
+                phone3.port.disconnect(deleteServerData = false) { syncDisconnected = it }
+            }
+        }
+        phone3.port.syncNow()
+        runner.drain()
+        server.beforeRequest = {}
+
+        assertEquals(true, syncDisconnected)
+        assertEquals(RemoteSyncState(), phone3.port.state)
+        assertNull(phone3.store.account)
+        assertNull(phone3.store.memory)
+    }
+
+    @Test
+    fun connectRollsBackAccountAndReportsLocalStorageErrorWhenStoreSaveFails() {
+        fun testSaveFailure(saveAccountOk: Boolean, saveMemoryOk: Boolean) {
+            var cleared = false
+            var savedAccount: WebDavStoredAccount? = null
+            val failingStore = object : WebDavSyncStore {
+                override fun loadAccount(): WebDavStoredAccount? = null
+                override fun saveAccount(stored: WebDavStoredAccount): Boolean {
+                    if (saveAccountOk) savedAccount = stored
+                    return saveAccountOk
+                }
+                override fun loadMemory(): WebDavSyncMemory? = null
+                override fun saveMemory(memory: WebDavSyncMemory): Boolean = saveMemoryOk
+                override fun clear() {
+                    cleared = true
+                    savedAccount = null
+                }
+            }
+            val port = WebDavRemoteSync(WebDavSyncEngine(server, crypto), failingStore, runner, { "n".repeat(22) }, { now })
+            port.attach(Library("Pixel 8"))
+            runner.drain()
+
+            var result: RemoteSyncConnectResult? = null
+            port.connect(ADDRESS, LOGIN, PASSWORD, PHRASE) { result = it }
+            runner.drain()
+
+            assertEquals(RemoteSyncConnectResult.Failed(RemoteSyncFailure.LocalStorageError), result)
+            assertFalse(port.state.connected)
+            assertNull(savedAccount)
+            if (saveAccountOk && !saveMemoryOk) {
+                assertTrue(cleared, "store.clear() must roll back saved account when saveMemory fails")
+            }
+        }
+
+        testSaveFailure(saveAccountOk = false, saveMemoryOk = true)
+        testSaveFailure(saveAccountOk = true, saveMemoryOk = false)
+    }
+
     private companion object {
         const val ADDRESS = "https://cloud.example.com"
         const val LOGIN = "anna"

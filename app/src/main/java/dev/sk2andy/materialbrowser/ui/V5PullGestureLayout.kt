@@ -42,7 +42,8 @@ internal class V5PullGestureLayout(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var downX = 0f
     private var downY = 0f
-    private var startRawY = 0f
+    private var startY = 0f
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var direction = BrowserPullGestureDirection.Undecided
     private var pulling = false
 
@@ -53,10 +54,12 @@ internal class V5PullGestureLayout(
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!pullEnabled) {
             direction = BrowserPullGestureDirection.PassThrough
+            activePointerId = MotionEvent.INVALID_POINTER_ID
             return false
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = event.getPointerId(0)
                 downX = event.x
                 downY = event.y
                 pulling = false
@@ -67,10 +70,12 @@ internal class V5PullGestureLayout(
                 }
             }
             MotionEvent.ACTION_MOVE -> {
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (pointerIndex < 0) return false
                 direction = BrowserPullGestureRules.resolve(
                     current = direction,
-                    deltaX = event.x - downX,
-                    deltaY = event.y - downY,
+                    deltaX = event.getX(pointerIndex) - downX,
+                    deltaY = event.getY(pointerIndex) - downY,
                     touchSlop = touchSlop,
                 )
                 if (direction == BrowserPullGestureDirection.Pull && !pulling) {
@@ -78,12 +83,13 @@ internal class V5PullGestureLayout(
                         direction = BrowserPullGestureDirection.PassThrough
                     } else {
                         pulling = true
-                        startRawY = event.rawY
+                        startY = event.getY(pointerIndex)
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> direction = BrowserPullGestureDirection.PassThrough
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> activePointerId = MotionEvent.INVALID_POINTER_ID
         }
         return pulling
     }
@@ -91,14 +97,38 @@ internal class V5PullGestureLayout(
     @SuppressLint("ClickableViewAccessibility") // The pull has an accessible twin: «Reload» in the menu.
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!pulling) return false
+        if (!pullEnabled) {
+            pulling = false
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            listener?.onCancel()
+            return false
+        }
         when (event.actionMasked) {
-            MotionEvent.ACTION_MOVE -> listener?.onPull((event.rawY - startRawY).coerceAtLeast(0f))
+            MotionEvent.ACTION_MOVE -> {
+                val pointerIndex = event.findPointerIndex(activePointerId)
+                if (pointerIndex >= 0) {
+                    listener?.onPull((event.getY(pointerIndex) - startY).coerceAtLeast(0f))
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedIndex = event.actionIndex
+                if (event.getPointerId(liftedIndex) == activePointerId) {
+                    val nextIndex = if (liftedIndex == 0) 1 else 0
+                    if (nextIndex < event.pointerCount) {
+                        val currentPull = (event.getY(liftedIndex) - startY).coerceAtLeast(0f)
+                        activePointerId = event.getPointerId(nextIndex)
+                        startY = event.getY(nextIndex) - currentPull
+                    }
+                }
+            }
             MotionEvent.ACTION_UP -> {
                 pulling = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 listener?.onRelease()
             }
             MotionEvent.ACTION_CANCEL -> {
                 pulling = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 listener?.onCancel()
             }
         }

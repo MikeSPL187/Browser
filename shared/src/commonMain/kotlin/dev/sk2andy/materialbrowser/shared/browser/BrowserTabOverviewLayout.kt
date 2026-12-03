@@ -61,10 +61,15 @@ object BrowserTabOverviewLayoutRules {
         targetHeight: Float,
         cropTopFraction: Float,
     ): BrowserTabPreviewCropLayout {
-        val targetScale = (targetWidth / rootWidth).coerceAtLeast(MINIMUM_SCALE)
-        val sourceHeight = targetHeight / targetScale
+        val safeRootWidth = rootWidth.takeIf { it.isFinite() && it > 0f } ?: return BrowserTabPreviewCropLayout(0f, 0f)
+        val safeRootHeight = rootHeight.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val safeTargetWidth = targetWidth.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val safeTargetHeight = targetHeight.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val safeCropTop = cropTopFraction.takeIf(Float::isFinite) ?: 0f
+        val targetScale = (safeTargetWidth / safeRootWidth).coerceAtLeast(MINIMUM_SCALE)
+        val sourceHeight = safeTargetHeight / targetScale
         return BrowserTabPreviewCropLayout(
-            sourceTop = (rootHeight - sourceHeight) * cropTopFraction,
+            sourceTop = (safeRootHeight - sourceHeight) * safeCropTop,
             sourceHeight = sourceHeight,
         )
     }
@@ -75,10 +80,14 @@ object BrowserTabOverviewLayoutRules {
         target: BrowserTabPreviewCropLayout,
         progress: Float,
     ): BrowserTabPreviewCropLayout {
-        val fraction = progress.coerceIn(0f, 1f)
+        val safeStartTop = startTop.takeIf(Float::isFinite) ?: 0f
+        val safeStartHeight = startHeight.takeIf(Float::isFinite) ?: 0f
+        val safeTargetTop = target.sourceTop.takeIf(Float::isFinite) ?: safeStartTop
+        val safeTargetHeight = target.sourceHeight.takeIf(Float::isFinite) ?: safeStartHeight
+        val fraction = (progress.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 1f)
         return BrowserTabPreviewCropLayout(
-            sourceTop = startTop + (target.sourceTop - startTop) * fraction,
-            sourceHeight = startHeight + (target.sourceHeight - startHeight) * fraction,
+            sourceTop = safeStartTop + (safeTargetTop - safeStartTop) * fraction,
+            sourceHeight = safeStartHeight + (safeTargetHeight - safeStartHeight) * fraction,
         )
     }
 

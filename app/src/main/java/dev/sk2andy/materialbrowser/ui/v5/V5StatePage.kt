@@ -185,9 +185,9 @@ internal fun V5StatePrimaryAction(action: V5StateAction, modifier: Modifier = Mo
         modifier
             .fillMaxWidth()
             .heightIn(min = V5Sizes.touchTarget)
+            .alpha(if (action.enabled || action.busy) 1f else DISABLED_ALPHA)
             .clip(V5Theme.shapes.full)
             .background(colors.accentFill)
-            .alpha(if (action.enabled || action.busy) 1f else DISABLED_ALPHA)
             .clickable(enabled = action.enabled && !action.busy, role = Role.Button, onClick = action.onClick)
             .then(if (action.testTag != null) Modifier.testTag(action.testTag) else Modifier)
             .padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3),

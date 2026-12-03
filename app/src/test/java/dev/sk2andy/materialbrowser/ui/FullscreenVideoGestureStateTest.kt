@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.ui
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,15 +13,24 @@ import org.junit.Test
 
 class FullscreenVideoGestureStateTest {
     private lateinit var scope: CoroutineScope
+    private val pendingDelays = ArrayDeque<Pair<Long, CompletableDeferred<Unit>>>()
 
     @Before
     fun setUp() {
+        pendingDelays.clear()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     }
 
     @After
     fun tearDown() {
+        pendingDelays.clear()
         scope.cancel()
+    }
+
+    private fun fireNextDelay(): Long {
+        val (millis, deferred) = pendingDelays.removeFirst()
+        deferred.complete(Unit)
+        return millis
     }
 
     @Test
@@ -45,10 +55,33 @@ class FullscreenVideoGestureStateTest {
 
         assertEquals(1, confirms)
         assertEquals(2, rubberbandStarts)
-        assertTrue(rubberbandStops >= 1)
+        assertEquals(1, rubberbandStops)
 
         state.setEnabled(false)
-        assertTrue(rubberbandStops >= 2)
+        assertEquals(2, rubberbandStops)
+    }
+
+    @Test
+    fun `rubberband haptic stops deterministically after idle timeout`() {
+        var rubberbandStarts = 0
+        var rubberbandStops = 0
+        val state = gestureState(
+            haptics = FullscreenVideoGestureHaptics(
+                startRubberband = { rubberbandStarts++ },
+                stopRubberband = { rubberbandStops++ },
+                confirm = {},
+                levelTick = {},
+            ),
+        )
+
+        state.setEnabled(true)
+        state.begin(pointerX = 500f, width = 1_000f, height = 1_000f)
+        state.drag(100f)
+
+        assertEquals(1, rubberbandStarts)
+        assertEquals(0, rubberbandStops)
+        assertEquals(90L, fireNextDelay())
+        assertEquals(1, rubberbandStops)
     }
 
     @Test
@@ -110,5 +143,10 @@ class FullscreenVideoGestureStateTest {
         setVolume = { it },
         dismissFullscreen = {},
         haptics = haptics,
+        delayMillis = { millis ->
+            val gate = CompletableDeferred<Unit>()
+            pendingDelays.addLast(millis to gate)
+            gate.await()
+        },
     )
 }

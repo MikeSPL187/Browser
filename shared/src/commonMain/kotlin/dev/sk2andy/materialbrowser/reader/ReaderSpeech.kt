@@ -85,7 +85,7 @@ object ReaderSpeechRules {
             }
             is ReaderSpeechEvent.RangeStarted ->
                 if (state.status == ReaderSpeechStatus.Speaking) {
-                    state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength))
+                    state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength.coerceAtLeast(0)))
                 } else {
                     state
                 }
@@ -95,7 +95,7 @@ object ReaderSpeechRules {
                     state.status == ReaderSpeechStatus.Speaking ||
                     state.status == ReaderSpeechStatus.Paused
                 ) {
-                    state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength))
+                    state.copy(characterOffset = event.characterOffset.coerceIn(0, textLength.coerceAtLeast(0)))
                 } else {
                     state
                 }
@@ -106,7 +106,15 @@ object ReaderSpeechRules {
             }
             ReaderSpeechEvent.Stop,
             ReaderSpeechEvent.Completed,
-            -> ReaderSpeechState(ReaderSpeechStatus.Ready)
+            -> if (
+                state.status == ReaderSpeechStatus.Ready ||
+                state.status == ReaderSpeechStatus.Speaking ||
+                state.status == ReaderSpeechStatus.Paused
+            ) {
+                ReaderSpeechState(ReaderSpeechStatus.Ready)
+            } else {
+                state
+            }
             ReaderSpeechEvent.Close -> ReaderSpeechState(ReaderSpeechStatus.Closed)
         }
     }

@@ -19,10 +19,12 @@ object TabStackRules {
     private const val MAX_ID_LENGTH = 128
     private val whitespace = Regex("\\s+")
 
-    fun normalizedName(value: String): String = value
-        .trim()
-        .replace(whitespace, " ")
-        .take(MAX_NAME_LENGTH)
+    fun normalizedName(value: String): String {
+        val collapsed = value.trim().replace(whitespace, " ")
+        if (collapsed.length <= MAX_NAME_LENGTH) return collapsed
+        val end = if (collapsed[MAX_NAME_LENGTH - 1].isHighSurrogate()) MAX_NAME_LENGTH - 1 else MAX_NAME_LENGTH
+        return collapsed.substring(0, end).trimEnd()
+    }
 
     fun sanitized(
         stacks: List<TabStack>,
@@ -105,7 +107,13 @@ object TabStackRules {
         val withoutTargets = distinctTabIds.fold(stacks) { current, tabId ->
             removeTab(current, tabId)
         }
-        if (withoutTargets.count { it.profileId == target.profileId } >= MAX_STACKS || stackId.isBlank()) {
+        if (
+            stackId.isBlank() ||
+            stackId.length > MAX_ID_LENGTH ||
+            stacks.any { it.id == stackId } ||
+            withoutTargets.size >= MAX_STORED_STACKS ||
+            withoutTargets.count { it.profileId == target.profileId } >= MAX_STACKS
+        ) {
             return null
         }
         return sanitized(

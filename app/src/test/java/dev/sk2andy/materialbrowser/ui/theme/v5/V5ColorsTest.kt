@@ -117,6 +117,20 @@ class V5ColorsTest {
         assertEquals(dark.label, material.onSurface)
     }
 
+    @Test
+    fun `material semantic pairs meet text contrast in light dark and private schemes`() {
+        val schemes = V5Accent.entries.flatMap { listOf(V5Colors.light(it), V5Colors.dark(it)) } + privateScheme
+        for (scheme in schemes) {
+            val m = scheme.toMaterial()
+            assertAtLeast(TEXT, m.onPrimary, m.primary, "onPrimary")
+            assertAtLeast(TEXT, m.onSecondary, m.secondary, "onSecondary")
+            assertAtLeast(TEXT, m.onTertiary, m.tertiary, "onTertiary")
+            assertAtLeast(TEXT, m.onError, m.error, "onError")
+            assertAtLeast(TEXT, m.onErrorContainer, m.errorContainer, "onErrorContainer")
+            assertEquals(scheme.dangerSoft, m.errorContainer)
+        }
+    }
+
     private fun V5ColorScheme.textSurfaces() = listOf(background, surface, surfaceElevated, chrome)
 
     private fun assertAtLeast(minimum: Float, foreground: Color, background: Color, what: String) {

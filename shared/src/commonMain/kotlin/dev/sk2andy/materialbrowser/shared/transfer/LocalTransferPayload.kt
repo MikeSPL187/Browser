@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.shared.transfer
 
+import dev.sk2andy.materialbrowser.shared.browser.BrowserUrlRules
 import dev.sk2andy.materialbrowser.sync.parseStrictJsonObject
 import dev.sk2andy.materialbrowser.sync.requireArray
 import dev.sk2andy.materialbrowser.sync.strictInt
@@ -80,30 +81,37 @@ object LocalTransferPayloadCodec {
         val root = parseStrictJsonObject(json)
         require(root.keys == setOf("v", "device", "tabs", "bookmarks"))
         require(root.strictInt("v") == VERSION)
-        val device = root.strictString("device", minimum = 0, maximum = MAX_DEVICE_NAME_CHARS)
+        val device = sanitizeDisplayText(root.strictString("device", minimum = 0, maximum = MAX_DEVICE_NAME_CHARS))
         val tabs = root.requireArray("tabs").also { require(it.size <= MAX_TABS) }.map { element ->
             val tab = element.asObject(setOf("u", "t"))
-            LocalTransferTab(tab.url(), tab.strictString("t", minimum = 0, maximum = MAX_TITLE_CHARS))
+            LocalTransferTab(
+                url = tab.url(),
+                title = sanitizeDisplayText(tab.strictString("t", minimum = 0, maximum = MAX_TITLE_CHARS)),
+            )
         }
         val bookmarks = root.requireArray("bookmarks").also { require(it.size <= MAX_BOOKMARKS) }.map { element ->
             val bookmark = element.asObject(setOf("u", "t", "f"))
             LocalTransferBookmark(
                 url = bookmark.url(),
-                title = bookmark.strictString("t", minimum = 0, maximum = MAX_TITLE_CHARS),
-                folder = bookmark.strictString("f", minimum = 0, maximum = MAX_FOLDER_CHARS),
+                title = sanitizeDisplayText(bookmark.strictString("t", minimum = 0, maximum = MAX_TITLE_CHARS)),
+                folder = sanitizeDisplayText(bookmark.strictString("f", minimum = 0, maximum = MAX_FOLDER_CHARS)),
             )
         }
         LocalTransferPayload(device, tabs, bookmarks)
     }.getOrNull()
 
     /** Whether [url] may travel: an `http` or `https` address with a host, within the size limit. */
-    fun isTransferable(url: String): Boolean {
-        if (url.length > MAX_URL_CHARS || url.any { it.isWhitespace() || it.isISOControl() }) return false
-        val scheme = url.substringBefore("://", missingDelimiterValue = "").lowercase()
-        if (scheme != "http" && scheme != "https") return false
-        val authority = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
-        return authority.substringAfterLast('@').isNotEmpty()
-    }
+    fun isTransferable(url: String): Boolean =
+        url.length <= MAX_URL_CHARS && BrowserUrlRules.normalizeHttpUrl(url) != null
+
+    private fun sanitizeDisplayText(value: String): String =
+        value.filterNot {
+            it.isISOControl() ||
+                it.code in 0x202A..0x202E ||
+                it.code in 0x2066..0x2069 ||
+                it.code == 0x200F ||
+                it.code == 0x200E
+        }
 
     private fun JsonElement.asObject(keys: Set<String>): JsonObject =
         (this as? JsonObject)?.takeIf { it.keys == keys } ?: throw IllegalArgumentException("Invalid entry")

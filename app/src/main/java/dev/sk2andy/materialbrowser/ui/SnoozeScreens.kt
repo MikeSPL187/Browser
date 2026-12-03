@@ -243,12 +243,15 @@ internal fun SnoozedTabsScreen(
     ) ?: LibraryRules.UNDO_WINDOW_MILLIS
     LaunchedEffect(pendingDeleteId) {
         val id = pendingDeleteId ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
         val result = withTimeoutOrNull(undoWindowMillis) {
             snackbarHostState.showSnackbar(deletedMessage, undoLabel, duration = SnackbarDuration.Indefinite)
         }
         snackbarHostState.currentSnackbarData?.dismiss()
-        pendingDeleteId = null
-        if (result != SnackbarResult.ActionPerformed) commitDelete(id)
+        if (pendingDeleteId == id) {
+            pendingDeleteId = null
+            if (result != SnackbarResult.ActionPerformed) commitDelete(id)
+        }
     }
     val shownTabs = snoozedTabs.filterNot { it.tab.id == pendingDeleteId }
     val profilesById = remember(profiles) { profiles.associateBy(BrowserProfile::id) }
@@ -340,10 +343,13 @@ internal fun SnoozedTabsScreen(
     }
 
     val editing = editingTab
+    val initialRescheduleMillis = remember(editing?.tab?.id, editing?.isArchived) {
+        editing?.wakeAtMillis?.takeUnless { editing.isArchived }
+            ?: System.currentTimeMillis()
+    }
     SnoozeDateTimeDialogs(
         visible = editing != null,
-        initialMillis = editing?.wakeAtMillis?.takeUnless { editing.isArchived }
-            ?: System.currentTimeMillis(),
+        initialMillis = initialRescheduleMillis,
         onDismiss = { editingTab = null },
         onConfirm = { wakeAtMillis ->
             editingTab = null

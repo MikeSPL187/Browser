@@ -3,9 +3,12 @@ package dev.sk2andy.materialbrowser.ui
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
 import dev.sk2andy.materialbrowser.browser.BrowserController
@@ -84,10 +87,16 @@ internal fun rememberNewTabFreshStart(
     )
     val locked = controller.lockedProfileIds
     val otherIds = profiles.map { it.id }.filter { it != profileId && it !in locked }
-    // Read once per set of profiles: the other profiles' bookmarks do not change while this one is open.
-    val source = remember(profileId, otherIds) {
-        otherIds.firstNotNullOfOrNull { id ->
-            controller.store.loadFavoriteLibrary(id).favorites.takeIf { it.isNotEmpty() }?.let { id to it }
+    // Read once per set of profiles off the main thread so STORE_LOCK never blocks composition.
+    val source by produceState<Pair<String, List<FavoriteEntry>>?>(
+        initialValue = null,
+        key1 = profileId,
+        key2 = otherIds,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            otherIds.firstNotNullOfOrNull { id ->
+                controller.store.loadFavoriteLibrary(id).favorites.takeIf { it.isNotEmpty() }?.let { id to it }
+            }
         }
     }
     val sourceProfile = source?.let { (id, _) -> profiles.firstOrNull { it.id == id } }

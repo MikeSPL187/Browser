@@ -464,12 +464,12 @@ private fun Pinned(
                                     site = site,
                                     editing = editing,
                                     onClick = {
-                                        if (!editing) onOpen(id) else if (removingId == null) removingId = id
+                                        if (!editing) onOpen(id) else if (dragId == null && removingId == null) removingId = id
                                     },
-                                    // While editing a long press lifts the tile (parent Column); taking it here
-                                    // keeps its release from counting as a tap that would unpin.
+                                    // While editing, omit onLongClick so parent detectDragGesturesAfterLongPress
+                                    // receives pointer moves; dragId != null suppresses tap-to-unpin on lift.
                                     onLongClick = if (editing) {
-                                        {}
+                                        null
                                     } else {
                                         {
                                             view.performV5Haptic(V5Haptic.LongPress)
@@ -535,7 +535,7 @@ private fun PinnedTile(
     site: V5PinnedSite,
     editing: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     modifier: Modifier,
 ) {
     val colors = V5Theme.colors
@@ -601,7 +601,7 @@ private fun PinnedTile(
             }
         }
         // The «−» badges come in with the edit mode on a short spring; without animations they fade.
-        val moves = V5Motion.animationsEnabled
+        val moves = V5Motion.rememberAnimationsEnabled()
         AnimatedVisibility(
             visible = editing,
             enter = if (moves) scaleIn(V5Motion.glance.spec()) + fadeIn(V5Motion.effects.spec()) else fadeIn(V5Motion.reducedFade()),

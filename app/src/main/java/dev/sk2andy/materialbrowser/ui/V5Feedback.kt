@@ -3,6 +3,8 @@ package dev.sk2andy.materialbrowser.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.material3.SnackbarDuration
@@ -30,19 +32,38 @@ internal object V5Feedback {
     internal var pending by mutableStateOf<Message?>(null)
         private set
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var host: WeakReference<Activity>? = null
+    private var windowSheetDepth = 0
     private var nextId = 0L
 
     fun show(context: Context, text: String) {
+        val appContext = context.applicationContext ?: context
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showOnMain(context, appContext, text) }
+            return
+        }
+        showOnMain(context, appContext, text)
+    }
+
+    private fun showOnMain(context: Context, fallbackContext: Context, text: String) {
         val activity = context.findActivity()
-        if (activity != null && activity === host?.get()) {
+        if (activity != null && activity === host?.get() && windowSheetDepth == 0) {
             pending = Message(++nextId, text)
         } else {
-            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            Toast.makeText(fallbackContext, text, Toast.LENGTH_SHORT).show()
         }
     }
 
     fun show(context: Context, @StringRes text: Int) = show(context, context.getString(text))
+
+    internal fun onWindowSheetOpened() {
+        windowSheetDepth++
+    }
+
+    internal fun onWindowSheetClosed() {
+        windowSheetDepth = (windowSheetDepth - 1).coerceAtLeast(0)
+    }
 
     internal fun attach(activity: Activity?) {
         host = activity?.let(::WeakReference)

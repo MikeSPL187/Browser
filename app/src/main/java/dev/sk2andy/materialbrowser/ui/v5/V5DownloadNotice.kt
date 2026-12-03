@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -73,6 +75,10 @@ internal fun V5DownloadNoticeRow(
     onRetry: () -> Unit = {},
     onOpenPage: (String) -> Unit = {},
 ) {
+    val bar = LocalV5BarColors.current
+    val tinted = !bar.isNeutral
+    val actionInk = if (tinted) bar.onTint.takeOrElse { V5Theme.colors.accent } else V5Theme.colors.accent
+    val errorInk = if (tinted) bar.onTint.takeOrElse { V5Theme.colors.danger } else V5Theme.colors.danger
     val failed = notice is V5DownloadNotice.Failed
     val canRetry = notice is V5DownloadNotice.Failed && notice.canRetry
     val pageUrl = (notice as? V5DownloadNotice.Failed)?.pageUrl?.takeUnless { canRetry }
@@ -87,7 +93,7 @@ internal fun V5DownloadNoticeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (failed) {
-            Icon(VolaIcons.Error, contentDescription = null, tint = V5Theme.colors.danger)
+            Icon(VolaIcons.Error, contentDescription = null, tint = errorInk)
         } else {
             Icon(VolaIcons.CheckCircle, contentDescription = null)
         }
@@ -112,6 +118,7 @@ internal fun V5DownloadNoticeRow(
                 failed -> onDownloads
                 else -> onOpen
             },
+            colors = ButtonDefaults.textButtonColors(contentColor = actionInk),
             modifier = Modifier.testTag(V5DownloadNoticeTestTags.Action),
         ) {
             Text(
@@ -141,7 +148,7 @@ internal fun V5DownloadNoticeAccessory(
 ) {
     val last = remember { LastNotice() }
     if (notice != null) last.notice = notice
-    val animated = V5Motion.animationsEnabled
+    val animated = V5Motion.rememberAnimationsEnabled()
     AnimatedVisibility(
         visible = notice != null,
         enter = if (animated) {

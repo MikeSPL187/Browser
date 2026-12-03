@@ -15,6 +15,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +84,16 @@ internal fun FilterImportSheetV5(
     var loading by remember(opening) { mutableStateOf(false) }
     var applyFailed by remember(opening) { mutableStateOf(false) }
     var parseJob by remember(opening) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            parseJob?.cancel()
+            parseJob = null
+            loading = false
+        }
+    }
+    DisposableEffect(opening) {
+        onDispose { parseJob?.cancel() }
+    }
     val scope = rememberCoroutineScope()
     val scopedPreview = remember(preview, targetProfileId) {
         preview?.let { CandyImportScope.apply(it, targetProfileId) }
@@ -175,8 +187,11 @@ internal fun FilterImportSheetV5(
                 V5ListRow(
                     title = stringResource(R.string.filter_apply_preview),
                     titleColor = colors.accent,
-                    enabled = FilterImportSheetsV5Rules.canApply(scopedPreview, skippedConfirmed),
-                    onClick = { applyFailed = scopedPreview?.let(onApply) == false },
+                    enabled = visible && FilterImportSheetsV5Rules.canApply(scopedPreview, skippedConfirmed),
+                    onClick = {
+                        if (!visible) return@V5ListRow
+                        applyFailed = scopedPreview?.let(onApply) == false
+                    },
                     modifier = Modifier.testTag(FilterStudioTestTags.ImportConfirm),
                 )
             }
@@ -204,13 +219,27 @@ internal fun FilterSubscriptionSheetV5(
     var skippedConfirmed by remember(opening) { mutableStateOf(false) }
     var applyFailed by remember(opening) { mutableStateOf(false) }
     var fetchJob by remember(opening) { mutableStateOf<Job?>(null) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            fetchJob?.cancel()
+            fetchJob = null
+            loading = false
+        }
+    }
+    DisposableEffect(opening) {
+        onDispose { fetchJob?.cancel() }
+    }
     val scope = rememberCoroutineScope()
     val preview = (result as? CandySubscriptionResult.Preview)?.preview
     val scopedPreview = remember(preview, targetProfileId) {
         preview?.let { CandyImportScope.apply(it, targetProfileId) }
     }
-    val previous = existingRules.filter { CandySubscriptionRules.isSameSourceScope(it, source, targetProfileId) }
-    val diff = scopedPreview?.let { CandySubscriptionRules.diff(previous, it.rules) }
+    val diff = remember(existingRules, source, targetProfileId, scopedPreview) {
+        scopedPreview?.let { current ->
+            val previous = existingRules.filter { CandySubscriptionRules.isSameSourceScope(it, source, targetProfileId) }
+            CandySubscriptionRules.diff(previous, current.rules)
+        }
+    }
     val colors = V5Theme.colors
     val title = stringResource(R.string.filter_subscription)
     val resetFor: (String) -> Unit = { value ->
@@ -328,8 +357,11 @@ internal fun FilterSubscriptionSheetV5(
                 V5ListRow(
                     title = stringResource(R.string.filter_confirm_update),
                     titleColor = colors.accent,
-                    enabled = FilterImportSheetsV5Rules.canApply(scopedPreview, skippedConfirmed),
-                    onClick = { applyFailed = scopedPreview?.let { onApply(source, it) } == false },
+                    enabled = visible && FilterImportSheetsV5Rules.canApply(scopedPreview, skippedConfirmed),
+                    onClick = {
+                        if (!visible) return@V5ListRow
+                        applyFailed = scopedPreview?.let { onApply(source, it) } == false
+                    },
                     modifier = Modifier.testTag(FilterStudioTestTags.SubscriptionConfirm),
                 )
             }

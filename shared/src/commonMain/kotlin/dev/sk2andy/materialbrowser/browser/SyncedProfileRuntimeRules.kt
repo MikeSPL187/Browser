@@ -74,7 +74,8 @@ object SyncedProfileRuntimeRules {
             .filterNot { it.candyId in protectedCandyIds }
             .take((maxTabs - retainedLocalTabs.size).coerceAtLeast(0))
         val remoteTabs = visibleRemoteTabs
-            .map { remote ->
+            .mapNotNull { remote ->
+                val safeUrl = BrowserUrlRules.normalizeHttpUrl(remote.url)?.value ?: return@mapNotNull null
                 val existing = existingByCandyId[remote.candyId]
                 if (existing == null) {
                     BrowserTab(
@@ -83,8 +84,8 @@ object SyncedProfileRuntimeRules {
                         profileId = runtimeProfileId,
                         isPinned = remote.pinned,
                         title = remote.title,
-                        url = remote.url,
-                        isLoading = remote.url != BLANK_URL,
+                        url = safeUrl,
+                        isLoading = safeUrl != BLANK_URL,
                         syncCandyId = remote.candyId,
                     )
                 } else {
@@ -93,7 +94,7 @@ object SyncedProfileRuntimeRules {
                         isIncognito = false,
                         isPinned = remote.pinned,
                         title = remote.title,
-                        url = remote.url,
+                        url = safeUrl,
                         syncCandyId = remote.candyId,
                     )
                 }
@@ -155,7 +156,8 @@ object SyncedProfileRuntimeRules {
         val visibleRemoteTabs = orderedRemoteTabs
             .filterNot { it.candyId in protectedCandyIds }
             .take((maxTabs - retainedLocalTabs.size).coerceAtLeast(0))
-        val remoteTabs = visibleRemoteTabs.map { remote ->
+        val remoteTabs = visibleRemoteTabs.mapNotNull { remote ->
+            val safeUrl = BrowserUrlRules.normalizeHttpUrl(remote.url)?.value ?: return@mapNotNull null
             val existing = existingByCandyId[remote.candyId]
             if (existing == null) {
                 BrowserTab(
@@ -164,8 +166,8 @@ object SyncedProfileRuntimeRules {
                     profileId = localProfileId,
                     isPinned = remote.pinned,
                     title = remote.title,
-                    url = remote.url,
-                    isLoading = remote.url != BLANK_URL,
+                    url = safeUrl,
+                    isLoading = safeUrl != BLANK_URL,
                     syncCandyId = remote.candyId,
                 )
             } else {
@@ -174,7 +176,7 @@ object SyncedProfileRuntimeRules {
                     isIncognito = false,
                     isPinned = remote.pinned,
                     title = remote.title,
-                    url = remote.url,
+                    url = safeUrl,
                 )
             }
         }

@@ -59,8 +59,10 @@ internal class FullscreenVideoSystemControls(
         val maximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         if (maximum <= 0) return 0f
         val level = (fraction.coerceIn(0f, 1f) * maximum).roundToInt().coerceIn(0, maximum)
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
-        return level.toFloat() / maximum
+        val applied = runCatching {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
+        }.isSuccess
+        return if (applied) level.toFloat() / maximum else currentMediaVolumeFraction()
     }
 
     fun close() {

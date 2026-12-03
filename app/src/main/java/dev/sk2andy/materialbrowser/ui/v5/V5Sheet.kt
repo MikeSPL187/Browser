@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -123,6 +124,7 @@ fun V5Sheet(
             dragPx = 0f
         }
     }
+    val currentSettle by rememberUpdatedState(settle)
     // A list inside the sheet scrolls first; pulled down from its top it moves the sheet, and pushed
     // up while the sheet is lowered it raises the sheet before it scrolls.
     val nestedScroll = remember {
@@ -142,7 +144,7 @@ fun V5Sheet(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (dragPx == 0f) return Velocity.Zero
-                settle(available.y)
+                currentSettle(available.y)
                 return available
             }
         }
@@ -167,7 +169,8 @@ fun V5Sheet(
             throw cancelled
         }
     }
-    if (!visible && presence.value == 0f) return
+    val presenceVisible by remember { derivedStateOf { presence.value > 0f } }
+    if (!visible && !presenceVisible) return
     val dragState = rememberDraggableState { delta -> dragPx = V5SheetRules.drag(dragPx, delta) }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val maxSheetHeight = maxHeight * V5Motion.SHEET_MAX_HEIGHT_FRACTION
@@ -200,7 +203,7 @@ fun V5Sheet(
                 .onSizeChanged { heightPx = it.height.toFloat() }
                 .graphicsLayer {
                     val hidden = if (moves) (1f - presence.value) * heightPx else 0f
-                    val back = backProgress * V5Motion.SHEET_BACK_TRAVEL_DP * density
+                    val back = if (moves) backProgress * V5Motion.SHEET_BACK_TRAVEL_DP * density else 0f
                     translationY = hidden + dragPx + back
                     // Until its height is known the sheet would show at rest for a frame.
                     alpha = if (heightPx == 0f && !inspection) 0f else if (moves) 1f else presence.value
