@@ -2461,6 +2461,8 @@
     <string name="v5_tablet_tab_strip_cd">Open tabs strip</string>
     <string name="v5_tablet_tab_pinned_cd">Pinned tab: %1$s</string>
     <string name="v5_tablet_tab_group_cd">%1$s, group %2$s</string>
+    <string name="v5_tablet_group_collapsed">Collapsed</string>
+    <string name="v5_tablet_group_expanded">Expanded</string>
 
     <!-- Wave 4 PR-W4.4 -->
     <string name="v5_favorites_row_options">Options</string>

@@ -53,6 +53,7 @@ import dev.sk2andy.materialbrowser.data.BrowserColorPalette
 import dev.sk2andy.materialbrowser.data.BrowserDensity
 import dev.sk2andy.materialbrowser.data.BrowserDownloadSettings
 import dev.sk2andy.materialbrowser.data.BrowserShapeStyle
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.data.BrowserSurfaceStyle
 import dev.sk2andy.materialbrowser.data.DownloadManagerMode
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
@@ -243,6 +244,7 @@ internal fun SettingsChoice(
         containerColor = browserChromeColor(MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = modifier,
         enabled = enabled,
+        animationsEnabled = V5Motion.rememberAnimationsEnabled(),
     )
 }
 

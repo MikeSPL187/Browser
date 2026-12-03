@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
@@ -31,6 +34,7 @@ import dev.sk2andy.materialbrowser.reader.ReaderLibraryStore
 import dev.sk2andy.materialbrowser.reader.ReaderLibraryRepository
 import dev.sk2andy.materialbrowser.ui.theme.MaterialBrowserTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -177,6 +181,39 @@ class ReaderStudioScreenInstrumentedTest {
             .performScrollTo()
             .performClick()
             .assertIsSelected()
+    }
+
+    @Test
+    fun settingsPanelClearsBackgroundSemanticsAndExposesPaneTitle() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        composeRule.setContent {
+            MaterialBrowserTheme {
+                ReaderStudioScreen(
+                    result = ReaderExtractionResult.Success(document()),
+                    sourceUrl = "https://example.com/article",
+                    isPrivate = false,
+                    repository = repository,
+                    onRetry = {},
+                    onDismiss = {},
+                    onOpenOriginal = {},
+                    onOpenLink = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(ReaderStudioTestTags.Article).assertExists()
+        composeRule.onNodeWithTag(ReaderStudioTestTags.SettingsButton).performClick()
+
+        composeRule.onNodeWithTag(ReaderStudioTestTags.SettingsPanel)
+            .assertIsDisplayed()
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.PaneTitle,
+                    context.getString(R.string.reader_reading_settings),
+                ),
+            )
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.IsTraversalGroup, true))
+        assertEquals(0, composeRule.onAllNodesWithText("Reader test article").fetchSemanticsNodes().size)
     }
 
     private fun document() = ReaderDocument(

@@ -82,6 +82,29 @@ class MemoryBudgetTest(unittest.TestCase):
         _, errors, _ = memory_budget.compare({"browser_mb": 200, "per_tab_mb": 30}, {}, approved=True)
         self.assertEqual(len(errors), 2)
 
+    def test_missing_base_result_fails_closed(self):
+        lines, errors, warnings = memory_budget.compare({}, {"browser_mb": 550.0, "per_tab_mb": 12.0},
+                                                        approved=True, enforce=True)
+        self.assertEqual(warnings, [])
+        self.assertEqual(errors, [
+            "no browser with one page, MB result for the base build",
+            "no each further tab, MB result for the base build",
+        ])
+        self.assertIn("| browser with one page, MB | ≤ 250 | — | 550.0 | — |", lines)
+
+    def test_compare_command_fails_when_base_files_do_not_exist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            head = Path(directory) / "head.json"
+            head.write_text(json.dumps({"browser_mb": 201.0, "per_tab_mb": 30.5}))
+            output = StringIO()
+            with redirect_stdout(output):
+                status = memory_budget.main([
+                    "compare", "--base", str(Path(directory) / "missing.json"),
+                    "--head", str(head), "--enforce",
+                ])
+            self.assertEqual(status, 1)
+            self.assertIn("no browser with one page, MB result for the base build", output.getvalue())
+
     def test_the_first_ci_run_does_not_fail(self):
         # Base 737 / 938 MB with negative growth per tab: noise the gate must not fail on yet.
         base = {"browser_mb": 838.0, "per_tab_mb": -12.7}

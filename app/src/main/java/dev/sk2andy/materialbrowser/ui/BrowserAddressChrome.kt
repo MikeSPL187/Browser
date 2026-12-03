@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,14 +108,17 @@ internal fun BoxScope.BrowserAddressChrome(
     topBarBottomPx: MutableFloatState? = null,
     chromeLayout: BrowserChromeLayoutState? = null,
     tabletState: BrowserTabletChromeState? = null,
+    modalCovered: Boolean = addressEditorVisible || tabOverviewVisible || tabOverviewOpening || settingsVisible,
     addressEditorModifier: Modifier = Modifier,
 ) {
     val dockAtTop = chromeLayout?.compactBarAtTop == true
     val tabletChromeVisible = chromeLayout?.tabletChromeVisible == true && tabletState != null
     LaunchedEffect(dockAtTop, tabletChromeVisible) { if (dockAtTop || tabletChromeVisible) bottomBarTopPx.floatValue = Float.NaN }
-    LaunchedEffect(tabletState, addressEditorVisible, tabOverviewVisible, tabOverviewOpening, settingsVisible) {
-        if (addressEditorVisible || tabOverviewVisible || tabOverviewOpening || settingsVisible) {
-            tabletState?.dismissOverlays()
+    LaunchedEffect(tabletState, modalCovered, chromeLayout?.dockSidebarBesideContent) {
+        if (modalCovered) {
+            tabletState?.dismissOverlays(
+                dockSidebarBesideContent = chromeLayout?.dockSidebarBesideContent == true,
+            )
         }
     }
     val context = LocalContext.current
@@ -160,6 +164,7 @@ internal fun BoxScope.BrowserAddressChrome(
     )
     val pageKeyboardHide = remember { Animatable(0f) }
     val animationsEnabled = V5Motion.rememberAnimationsEnabled()
+    val currentAnimationsEnabled by rememberUpdatedState(animationsEnabled)
     LaunchedEffect(hiddenByPageKeyboard, animationsEnabled) {
         val target = if (hiddenByPageKeyboard) 1f else 0f
         if (animationsEnabled) {
@@ -239,7 +244,7 @@ internal fun BoxScope.BrowserAddressChrome(
             )
         val settle = Animatable(browserDragOffset.floatValue)
         try {
-            if (V5Motion.animationsEnabled) {
+            if (currentAnimationsEnabled) {
                 settle.animateTo(
                     targetValue = if (shouldSwitch) direction * tabSwitchTravelPx else 0f,
                     initialVelocity = velocity,
@@ -374,6 +379,8 @@ internal fun BoxScope.BrowserAddressChrome(
             permissionActivityVisible = permissionActivityVisible,
             commandFeedback = commandFeedback,
             dockAtTop = dockAtTop,
+            topBarBottomPx = resolvedTopBarBottomPx,
+            modalCovered = modalCovered,
             onAddress = openAddressEditor,
             onTabs = onTabs,
             onBarPositioned = onBarPositioned,
@@ -403,18 +410,21 @@ internal fun BoxScope.BrowserAddressChrome(
             tabletState = tabletState,
             showsTabStrip = chromeLayout?.windowSizeClass?.showsTabletTabStrip == true,
             actions = menuActions,
+            modalCovered = modalCovered,
         )
     }
     // V9a: typing an address happens in the v5 editor; over a new tab with pinned sites it lets
     // them show through while empty (V28, B6a). A command's answer is a line in the editor above
     // the field, as above the bar.
     if (addressEditorVisible) {
-        val tabFaviconsByUrl = remember(controller.tabs.toList(), controller.favicons.toMap()) {
-            buildMap {
-                controller.tabs.forEach { tab ->
-                    val bitmap = controller.favicons[tab.id]
-                    if (bitmap != null && !bitmap.isRecycled && tab.url != BLANK_URL) {
-                        put(tab.url, bitmap)
+        val tabFaviconsByUrl by remember(controller) {
+            derivedStateOf {
+                buildMap {
+                    controller.tabs.forEach { tab ->
+                        val bitmap = controller.favicons[tab.id]
+                        if (bitmap != null && !bitmap.isRecycled && tab.url != BLANK_URL) {
+                            put(tab.url, bitmap)
+                        }
                     }
                 }
             }

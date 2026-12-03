@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.shared.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
@@ -62,11 +64,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.SemanticsModifierNode
+import androidx.compose.ui.node.invalidateSemantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -103,6 +111,7 @@ import dev.sk2andy.materialbrowser.reader.ReaderSpeechStatus
 import dev.sk2andy.materialbrowser.reader.ReaderTextAlignment
 import dev.sk2andy.materialbrowser.reader.ReaderTheme
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
+import dev.sk2andy.materialbrowser.shared.ui.theme.SharedUiTokens
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -381,6 +390,7 @@ fun ReaderStudioScreen(
         color = colors.background,
         contentColor = colors.content,
     ) {
+        val settingsOverlayVisible = settingsVisible && activeDocument != null && !libraryVisible
         Column(modifier = Modifier.safeDrawingPadding()) {
             ReaderStudioHeader(
                 resources = resources,
@@ -393,6 +403,7 @@ fun ReaderStudioScreen(
                 onSettings = { settingsVisible = !settingsVisible },
                 onShowArticle = { libraryVisible = false },
                 onDismiss = onDismiss,
+                modifier = Modifier.clearSemanticsWhen(settingsOverlayVisible),
             )
             if (libraryVisible && !isPrivate) {
                 ReaderLibraryContent(
@@ -400,6 +411,7 @@ fun ReaderStudioScreen(
                     snapshots = library.snapshots,
                     progressByUrl = library.progressByUrl,
                     colors = colors,
+                    maxWidth = style.maxArticleWidth,
                     onOpen = { snapshot ->
                         activeSnapshot = snapshot
                         activeDocument = snapshot.document
@@ -421,6 +433,7 @@ fun ReaderStudioScreen(
                             resources,
                             result.reason,
                             colors,
+                            style.maxSheetWidth,
                             onRetry,
                             onOpenOriginal = { onOpenOriginal(sourceUrl) },
                             onShowLibrary = showLibrary,
@@ -491,9 +504,10 @@ private fun ReaderStudioHeader(
     onSettings: () -> Unit,
     onShowArticle: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(style.headerPadding),
         horizontalArrangement = Arrangement.spacedBy(style.headerGap),
@@ -610,6 +624,7 @@ private fun ReaderError(
     resources: ReaderStudioResources,
     failure: ReaderExtractionFailure,
     colors: ReaderPalette,
+    maxWidth: Dp,
     onRetry: () -> Unit,
     onOpenOriginal: () -> Unit,
     onShowLibrary: (() -> Unit)?,
@@ -621,7 +636,11 @@ private fun ReaderError(
             .testTag(ReaderStudioTestTags.Error),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(shape = RoundedCornerShape(32.dp), color = colors.card) {
+        Surface(
+            modifier = Modifier.widthIn(max = maxWidth),
+            shape = SharedUiTokens.errorCardShape,
+            color = colors.card,
+        ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -735,7 +754,11 @@ private fun ReaderArticle(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clearSemanticsWhen(settingsVisible),
+        ) {
             LinearProgressIndicator(
                 progress = currentProgress,
                 modifier = Modifier
@@ -746,19 +769,25 @@ private fun ReaderArticle(
                 trackColor = colors.card,
                 drawStopIndicator = {},
             )
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(
-                        horizontal = if (settings.wideMargins) {
-                            style.wideArticlePadding
-                        } else {
-                            style.articlePadding
-                        },
-                    )
-                    .testTag(ReaderStudioTestTags.Article),
+                    .verticalScroll(scrollState),
+                contentAlignment = Alignment.TopCenter,
             ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = style.maxArticleWidth)
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (settings.wideMargins) {
+                                style.wideArticlePadding
+                            } else {
+                                style.articlePadding
+                            },
+                        )
+                        .testTag(ReaderStudioTestTags.Article),
+                ) {
                 Spacer(Modifier.height(style.articleGap))
                 if (style.articleSiteLine) {
                     ReaderSiteLine(document, scrollState, resources, colors)
@@ -800,6 +829,7 @@ private fun ReaderArticle(
                         .navigationBarsPadding()
                         .height(style.articleGap),
                 )
+                }
             }
         }
         if (settingsVisible) {
@@ -812,8 +842,16 @@ private fun ReaderArticle(
         AnimatedVisibility(
             visible = settingsVisible,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
+            enter = if (style.animationsEnabled) {
+                slideInVertically { it } + fadeIn()
+            } else {
+                fadeIn(tween(durationMillis = style.reducedFadeMillis))
+            },
+            exit = if (style.animationsEnabled) {
+                slideOutVertically { it } + fadeOut()
+            } else {
+                fadeOut(tween(durationMillis = style.reducedFadeMillis))
+            },
         ) {
             ReaderSettingsPanel(
                 resources = resources,
@@ -1062,18 +1100,23 @@ private fun ReaderSettingsPanel(
             }
         }
     }
+    val panelPaneTitle = resources.text(ReaderStudioLabel.ReadingSettings)
+    val panelModifier = Modifier
+        .widthIn(max = style.maxSheetWidth)
+        .fillMaxWidth()
+        .semantics {
+            paneTitle = panelPaneTitle
+            isTraversalGroup = true
+        }
     if (controls != null) {
         controls.Panel(
-            Modifier
-                .fillMaxWidth()
-                .testTag(ReaderStudioTestTags.SettingsPanel),
+            panelModifier.testTag(ReaderStudioTestTags.SettingsPanel),
             content,
         )
         return
     }
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = panelModifier
             .padding(style.panelMargin)
             .testTag(ReaderStudioTestTags.SettingsPanel),
         shape = style.panelShape,
@@ -1614,13 +1657,20 @@ private fun ReaderLibraryContent(
     snapshots: List<ReaderSnapshot>,
     progressByUrl: Map<String, Float>,
     colors: ReaderPalette,
+    maxWidth: Dp,
     onOpen: (ReaderSnapshot) -> Unit,
     onDelete: (ReaderSnapshot) -> Unit,
 ) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = maxWidth)
+            .fillMaxWidth()
             .padding(18.dp),
     ) {
         Text(
@@ -1671,4 +1721,28 @@ private fun ReaderLibraryContent(
         }
         Spacer(Modifier.navigationBarsPadding())
     }
+    }
+}
+
+private fun Modifier.clearSemanticsWhen(hidden: Boolean): Modifier =
+    this then ClearSemanticsWhenElement(hidden)
+
+private data class ClearSemanticsWhenElement(
+    val hidden: Boolean,
+) : ModifierNodeElement<ClearSemanticsWhenNode>() {
+    override fun create() = ClearSemanticsWhenNode(hidden)
+
+    override fun update(node: ClearSemanticsWhenNode) {
+        if (node.hidden != hidden) {
+            node.hidden = hidden
+            node.invalidateSemantics()
+        }
+    }
+}
+
+private class ClearSemanticsWhenNode(var hidden: Boolean) : Modifier.Node(), SemanticsModifierNode {
+    override val shouldClearDescendantSemantics: Boolean
+        get() = hidden
+
+    override fun SemanticsPropertyReceiver.applySemantics() = Unit
 }

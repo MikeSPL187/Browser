@@ -26,6 +26,7 @@ import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioResources
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioStyle
 import dev.sk2andy.materialbrowser.ui.theme.LiterataFontFamily
 import dev.sk2andy.materialbrowser.ui.theme.VolaReader
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioScreen as SharedReaderStudioScreen
 import dev.sk2andy.materialbrowser.shared.ui.ReaderStudioTestTags as SharedReaderStudioTestTags
@@ -150,7 +151,8 @@ internal fun rememberReaderStudioStyle(): ReaderStudioStyle {
     val darkAccent = if (browserDark) scheme.primary else scheme.inversePrimary
     val onDarkAccent = if (browserDark) scheme.onPrimary else scheme.onPrimaryContainer
     val sansFontFamily = V5Theme.type.body.fontFamily ?: FontFamily.SansSerif
-    return remember(scheme, sansFontFamily) {
+    val animationsEnabled = V5Motion.rememberAnimationsEnabled()
+    return remember(scheme, sansFontFamily, animationsEnabled) {
         ReaderStudioStyle(
             light = ReaderPalette(
                 background = VolaReader.lightBackground,
@@ -208,6 +210,10 @@ internal fun rememberReaderStudioStyle(): ReaderStudioStyle {
             handleHeight = VolaReader.handleHeight,
             articleSiteLine = true,
             controls = V5ReaderStudioControls,
+            animationsEnabled = animationsEnabled,
+            reducedFadeMillis = V5Motion.REDUCED_FADE_MILLIS,
+            maxArticleWidth = VolaReader.maxArticleWidth,
+            maxSheetWidth = VolaReader.maxSheetWidth,
         )
     }
 }

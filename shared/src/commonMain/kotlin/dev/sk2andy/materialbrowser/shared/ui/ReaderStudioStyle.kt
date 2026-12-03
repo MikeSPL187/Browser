@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import dev.sk2andy.materialbrowser.reader.ReaderFont
 import dev.sk2andy.materialbrowser.reader.ReaderTheme
+import dev.sk2andy.materialbrowser.shared.ui.theme.SharedUiTokens
 
 /** The colors of one reading theme. */
 @Immutable
@@ -68,6 +69,14 @@ data class ReaderStudioStyle(
     val articleSiteLine: Boolean = false,
     /** The panel's slider, choice and switch in the app's design system; null keeps Material's. */
     val controls: ReaderStudioControls? = null,
+    /** When false, transitions fade without vertical sliding (reduced motion). */
+    val animationsEnabled: Boolean = true,
+    /** Fade duration used when [animationsEnabled] is false. */
+    val reducedFadeMillis: Int = SharedUiTokens.REDUCED_FADE_MILLIS,
+    /** Readable article measure cap on tablets and wide windows. */
+    val maxArticleWidth: Dp = SharedUiTokens.maxArticleWidth,
+    /** Width cap for the settings sheet and modal cards on wide windows. */
+    val maxSheetWidth: Dp = SharedUiTokens.maxSheetWidth,
 ) {
     fun fontFamily(font: ReaderFont): FontFamily = when (font) {
         ReaderFont.Sans -> sansFontFamily

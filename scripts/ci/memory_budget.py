@@ -247,15 +247,17 @@ def compare(base: dict[str, float], head: dict[str, float], approved: bool,
     )
     for label, key, target, gated in budgets:
         before, after = base.get(key), head.get(key)
-        if after is None:
-            errors.append(f"no {label} result for this pull request")
-            lines.append(f"| {label} | ≤ {target:.0f} | {fmt(before)} | — | — |")
+        if before is None or after is None:
+            if before is None:
+                errors.append(f"no {label} result for the base build")
+            if after is None:
+                errors.append(f"no {label} result for this pull request")
+            lines.append(f"| {label} | ≤ {target:.0f} | {fmt(before)} | {fmt(after)} | — |")
             continue
-        worse = (gated and before is not None and after > before * BROWSER_MAX_RATIO
-                 and after - before > BROWSER_MIN_DELTA_MB)
-        change = "—" if before is None else f"{after - before:+.1f}"
+        worse = gated and after > before * BROWSER_MAX_RATIO and after - before > BROWSER_MIN_DELTA_MB
+        change = f"{after - before:+.1f}"
         mark = " ⚠️" if worse else ""
-        lines.append(f"| {label} | ≤ {target:.0f} | {fmt(before)} | {after:.1f} | {change}{mark} |")
+        lines.append(f"| {label} | ≤ {target:.0f} | {before:.1f} | {after:.1f} | {change}{mark} |")
         if worse and not approved:
             (errors if enforce else warnings).append(f"{label} went from {before:.1f} to {after:.1f}")
     lines.append("")

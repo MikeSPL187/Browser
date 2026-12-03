@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,10 +28,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -39,6 +41,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +76,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +99,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type.tabular
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5WidthSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
+import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
 import kotlinx.coroutines.launch
 
 object V5TabletTestTags {
@@ -419,67 +424,102 @@ private fun TabletAddressCapsule(
     modifier: Modifier = Modifier,
 ) {
     val openLabel = stringResource(R.string.address_empty_hint)
-    Row(
+    val moves = V5Motion.rememberAnimationsEnabled()
+    val accessoryEnter = if (moves) {
+        expandHorizontally(V5Motion.effects.spec()) + fadeIn(V5Motion.effects.spec())
+    } else {
+        fadeIn(V5Motion.reducedFade())
+    }
+    val accessoryExit = if (moves) {
+        shrinkHorizontally(V5Motion.effects.spec()) + fadeOut(V5Motion.effects.spec())
+    } else {
+        fadeOut(V5Motion.reducedFade())
+    }
+    BoxWithConstraints(
         modifier
             .heightIn(min = V5Sizes.barCapsule)
             .clip(V5Theme.shapes.full)
             .drawBehind { drawRect(barColors.field) }
             .testTag(AddressBarTestTags.PrimaryField)
             .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onAddress),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
-            if (state.siteAvailable) {
-                V5BarShield(
-                    tabId = state.tabId,
-                    connectionKind = state.connectionKind,
-                    blockedCount = state.blockedCount,
-                    activityVisible = state.permissionActivity,
-                    ink = barColors.onTintSecondary,
-                    onClick = onShield,
-                    privateTab = state.isPrivate,
-                )
-            }
-        }
-        Text(
-            text = state.domain ?: openLabel,
-            style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
-            color = if (state.domain != null) barColors.onTint else barColors.onTintSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f),
+        val roomy = LocalDensity.current.fontScale < TABLET_CAPSULE_ICONS_MAX_FONT_SCALE
+        val capsuleLayout = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = maxWidth.value,
+            readerAvailable = state.readerAvailable,
+            hidesItems = state.hidesItems,
+            roomy = roomy,
         )
-        if (state.domain != null) {
-            if (state.hidesItems) {
-                IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
-                    Icon(
-                        imageVector = VolaIcons.VisibilityOff,
-                        contentDescription = stringResource(R.string.v5_bar_hidden),
-                        tint = barColors.onTint,
+        val actionIconSize = v5IconSize(V5Sizes.icon)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+                if (state.siteAvailable) {
+                    V5BarShield(
+                        tabId = state.tabId,
+                        connectionKind = state.connectionKind,
+                        blockedCount = state.blockedCount,
+                        activityVisible = state.permissionActivity,
+                        ink = barColors.onTintSecondary,
+                        onClick = onShield,
+                        privateTab = state.isPrivate,
                     )
                 }
             }
-            if (state.readerAvailable) {
-                IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
-                    Icon(
-                        imageVector = VolaIcons.FormatAlignLeft,
-                        contentDescription = stringResource(R.string.v5_menu_read),
-                        tint = barColors.onTint,
-                    )
+            if (state.domain != null) {
+                AnimatedVisibility(visible = capsuleLayout.mirrorRead, enter = accessoryEnter, exit = accessoryExit) {
+                    Spacer(Modifier.width(V5Sizes.barCapsule))
+                }
+                AnimatedVisibility(visible = capsuleLayout.mirrorHidden, enter = accessoryEnter, exit = accessoryExit) {
+                    Spacer(Modifier.width(V5Sizes.barCapsule))
                 }
             }
-            IconButton(onClick = onReloadOrStop) {
-                Icon(
-                    imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
-                    contentDescription = stringResource(
-                        if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
-                    ),
-                    tint = barColors.onTint,
-                )
+            Text(
+                text = state.domain ?: openLabel,
+                style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
+                color = if (state.domain != null) barColors.onTint else barColors.onTintSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.domain != null) {
+                AnimatedVisibility(visible = capsuleLayout.showHidden, enter = accessoryEnter, exit = accessoryExit) {
+                    IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+                        Icon(
+                            imageVector = VolaIcons.VisibilityOff,
+                            contentDescription = stringResource(R.string.v5_bar_hidden),
+                            tint = barColors.onTint,
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = capsuleLayout.showRead, enter = accessoryEnter, exit = accessoryExit) {
+                    IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
+                        Icon(
+                            imageVector = VolaIcons.FormatAlignLeft,
+                            contentDescription = stringResource(R.string.v5_menu_read),
+                            tint = barColors.onTint,
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
+                }
+                IconButton(onClick = onReloadOrStop) {
+                    Icon(
+                        imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
+                        contentDescription = stringResource(
+                            if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
+                        ),
+                        tint = barColors.onTint,
+                        modifier = Modifier.size(actionIconSize),
+                    )
+                }
+            } else {
+                Spacer(Modifier.width(V5Sizes.barCapsule))
             }
-        } else {
-            Spacer(Modifier.width(V5Sizes.barCapsule))
         }
     }
 }
@@ -531,11 +571,12 @@ private fun TabletTabStrip(
 ) {
     val colors = V5Theme.colors
     val view = LocalView.current
+    val moves = V5Motion.rememberAnimationsEnabled()
     val listState = rememberLazyListState()
     val selectedIndex = tabs.indexOfFirst { it.selected }
-    LaunchedEffect(selectedIndex) {
+    LaunchedEffect(selectedIndex, moves) {
         if (selectedIndex >= 0) {
-            if (V5Motion.animationsEnabled) {
+            if (moves) {
                 listState.animateScrollToItem(selectedIndex)
             } else {
                 listState.scrollToItem(selectedIndex)
@@ -626,7 +667,9 @@ private fun TabletTabStrip(
                         color = pillTextColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = V5Sizes.extensionPopupMin),
+                        modifier = Modifier
+                            .widthIn(max = V5Sizes.extensionPopupMin)
+                            .clearAndSetSemantics {},
                     )
                     Box(
                         Modifier
@@ -686,10 +729,11 @@ private fun TabletLoadingLine(visible: Boolean, progress: Float) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val width = remember { Animatable(0f) }
     val shown = remember { Animatable(0f) }
+    val moves = V5Motion.rememberAnimationsEnabled()
     val target = progress.coerceIn(0f, 1f)
-    LaunchedEffect(visible, target) {
-        val fastSpec = if (V5Motion.animationsEnabled) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
-        val spec = if (V5Motion.animationsEnabled) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
+    LaunchedEffect(visible, target, moves) {
+        val fastSpec = if (moves) V5Motion.effectsFast.spec<Float>() else V5Motion.reducedFade<Float>()
+        val spec = if (moves) V5Motion.effects.spec<Float>() else V5Motion.reducedFade<Float>()
         if (visible) {
             if (target < width.value) width.snapTo(target)
             launch { shown.animateTo(1f, fastSpec) }
@@ -775,7 +819,7 @@ internal fun V5TabletSidebar(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(V5SafeSides))
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space3),
                 verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
@@ -931,13 +975,29 @@ private fun SidebarProfileRow(
     onClick: () -> Unit,
 ) {
     val colors = V5Theme.colors
+    val lockedLabel = stringResource(R.string.v5_profile_locked)
+    val tabCountLabel = profile.tabCount?.let { count ->
+        pluralStringResource(R.plurals.workspace_sheet_tabs, count, count)
+    }
+    val rowState = when {
+        profile.locked -> lockedLabel
+        tabCountLabel != null -> tabCountLabel
+        else -> null
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = V5Sizes.rowSingleLine)
             .background(if (profile.active) colors.accentSoft else colors.surface)
             .testTag(V5TabletTestTags.sidebarProfile(profile.id))
-            .clickable(role = Role.Button, onClick = onClick)
+            .selectable(
+                selected = profile.active,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics {
+                if (rowState != null) stateDescription = rowState
+            }
             .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -978,6 +1038,7 @@ private fun SidebarProfileRow(
                 text = profile.tabCount.toString(),
                 style = V5Theme.type.footnote.tabular(),
                 color = colors.labelSecondary,
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
     }
@@ -993,6 +1054,14 @@ private fun SidebarGroupHeader(
 ) {
     val colors = V5Theme.colors
     val view = LocalView.current
+    val description = pluralStringResource(R.plurals.v5_overview_group_description, count, group.name, count)
+    val stateLabel = stringResource(
+        if (group.collapsed) R.string.v5_tablet_group_collapsed else R.string.v5_tablet_group_expanded,
+    )
+    val toggleLabel = stringResource(
+        if (group.collapsed) R.string.v5_overview_group_expand else R.string.v5_overview_group_collapse,
+    )
+    val editLabel = stringResource(R.string.v5_group_edit_title)
     Row(
         Modifier
             .fillMaxWidth()
@@ -1000,12 +1069,18 @@ private fun SidebarGroupHeader(
             .testTag(V5TabletTestTags.sidebarGroup(group.id))
             .combinedClickable(
                 role = Role.Button,
+                onClickLabel = toggleLabel,
                 onClick = onToggle,
+                onLongClickLabel = editLabel,
                 onLongClick = {
                     view.performV5Haptic(V5Haptic.LongPress)
                     onLongPress()
                 },
             )
+            .semantics {
+                contentDescription = description
+                stateDescription = stateLabel
+            }
             .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -1022,12 +1097,15 @@ private fun SidebarGroupHeader(
             color = colors.label,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics {},
         )
         Text(
             text = count.toString(),
             style = V5Theme.type.footnote.tabular(),
             color = colors.labelSecondary,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Icon(
             imageVector = if (group.collapsed) VolaIcons.KeyboardArrowRight else VolaIcons.KeyboardArrowDown,
@@ -1049,6 +1127,8 @@ private fun SidebarTabRow(
 ) {
     val colors = V5Theme.colors
     val view = LocalView.current
+    val pinnedLabel = stringResource(R.string.v5_newtab_pinned)
+    val longClickLabel = stringResource(R.string.v5_group_move_title)
     Row(
         Modifier
             .fillMaxWidth()
@@ -1058,12 +1138,16 @@ private fun SidebarTabRow(
             .combinedClickable(
                 role = Role.Tab,
                 onClick = onSelect,
+                onLongClickLabel = longClickLabel,
                 onLongClick = {
                     view.performV5Haptic(V5Haptic.LongPress)
                     onLongPress()
                 },
             )
-            .semantics { selected = tab.selected }
+            .semantics {
+                selected = tab.selected
+                if (tab.isPinned) stateDescription = pinnedLabel
+            }
             .padding(
                 start = if (indented) V5Spacing.space6 else V5Spacing.space3,
                 end = V5Spacing.space1,
@@ -1139,3 +1223,4 @@ private fun SidebarActionRow(
 }
 
 private const val GROUP_BORDER_ALPHA = 0.55f
+private const val TABLET_CAPSULE_ICONS_MAX_FONT_SCALE = 2f

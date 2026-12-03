@@ -203,7 +203,7 @@ internal fun V5AddressEditor(
                 .wrapContentWidth(Alignment.CenterHorizontally)
                 .widthIn(max = V5Sizes.wideColumnMax)
                 .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).union(V5SafeSides))
                 .graphicsLayer {
                     if (moves) {
                         val travel = (1f - appear.value) * V5Sizes.bar.toPx()

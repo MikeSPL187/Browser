@@ -2577,6 +2577,8 @@
     <string name="v5_tablet_tab_strip_cd">Полоса открытых вкладок</string>
     <string name="v5_tablet_tab_pinned_cd">Закреплённая вкладка: %1$s</string>
     <string name="v5_tablet_tab_group_cd">%1$s, группа «%2$s»</string>
+    <string name="v5_tablet_group_collapsed">Свёрнута</string>
+    <string name="v5_tablet_group_expanded">Развёрнута</string>
 
     <!-- Wave 4 PR-W4.4 -->
     <string name="v5_favorites_row_options">Действия</string>

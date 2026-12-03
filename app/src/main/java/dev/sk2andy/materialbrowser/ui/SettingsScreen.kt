@@ -38,6 +38,7 @@ import dev.sk2andy.materialbrowser.data.DeveloperSettings
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
 import dev.sk2andy.materialbrowser.data.HistoryRecordingMode
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsRouter
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Motion
 import dev.sk2andy.materialbrowser.ui.v5.ProvideV5SettingsSkin
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 
@@ -174,10 +175,13 @@ internal fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     // Under ui.v5 the inner pages draw their shared components as v5 lists (V15d).
+    val animationsEnabled = V5Motion.rememberAnimationsEnabled()
     ProvideV5SettingsSkin() {
     SettingsRouter(
         destination = destination,
         modifier = modifier,
+        animationsEnabled = animationsEnabled,
+        reducedFadeMillis = V5Motion.REDUCED_FADE_MILLIS,
     ) { currentDestination ->
         SettingsCutoutPadding {
             when (currentDestination) {
