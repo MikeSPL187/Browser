@@ -18,11 +18,15 @@
 
     <!-- The launch screen when the app's own theme is fixed (Android 13+ remembers it per app). -->
     <style name="Theme.Vola.LaunchLight" parent="Theme.MaterialBrowser">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowSplashScreenBackground">#FFFFFFFF</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_art</item>
     </style>
 
     <style name="Theme.Vola.LaunchDark" parent="Theme.MaterialBrowser">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowSplashScreenBackground">#FF000000</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_art</item>
     </style>

@@ -177,19 +177,22 @@ class AndroidLocalTransferPortTest {
             if (state is LocalTransferOfferState.Waiting) waitingReady.countDown()
             else sent.countDown()
         }
-        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
-        val waiting = states.first() as LocalTransferOfferState.Waiting
-        assertTrue(waiting.code.startsWith("vola-pair:v1?h=192.168.1.20&"))
+        try {
+            assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+            val waiting = states.first() as LocalTransferOfferState.Waiting
+            assertTrue(waiting.code.startsWith("vola-pair:v1?h=192.168.1.20&"))
 
-        val received = CountDownLatch(1)
-        var result: LocalTransferReceiveResult? = null
-        port.receive(waiting.code) { result = it; received.countDown() }
+            val received = CountDownLatch(1)
+            var result: LocalTransferReceiveResult? = null
+            port.receive(waiting.code) { result = it; received.countDown() }
 
-        assertTrue(received.await(10, TimeUnit.SECONDS))
-        assertEquals(LocalTransferReceiveResult.Received(payload), result)
-        assertTrue(sent.await(10, TimeUnit.SECONDS))
-        assertEquals(LocalTransferOfferState.Sent, states.last())
-        handle.cancel()
+            assertTrue(received.await(10, TimeUnit.SECONDS))
+            assertEquals(LocalTransferReceiveResult.Received(payload), result)
+            assertTrue(sent.await(10, TimeUnit.SECONDS))
+            assertEquals(LocalTransferOfferState.Sent, states.last())
+        } finally {
+            handle.cancel()
+        }
     }
 
     @Test
@@ -201,35 +204,41 @@ class AndroidLocalTransferPortTest {
             states += it
             if (it is LocalTransferOfferState.Waiting) waitingReady.countDown()
         }
-        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
-        val waiting = states.first() as LocalTransferOfferState.Waiting
-        val pairing = LocalTransferPairingRules.parse(waiting.code, NOW)!!
-        // Another device on the Wi-Fi opens a connection first and sends one byte every 100 ms: every
-        // read is well inside the socket timeout, but the request never ends.
         val stop = AtomicBoolean(false)
-        val dripper = thread(isDaemon = true) {
-            runCatching {
-                Socket(InetAddress.getLoopbackAddress(), pairing.port).use { socket ->
-                    val out = socket.getOutputStream()
-                    while (!stop.get()) {
-                        out.write('G'.code)
-                        out.flush()
-                        Thread.sleep(100)
+        var dripper: Thread? = null
+        try {
+            assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+            val waiting = states.first() as LocalTransferOfferState.Waiting
+            val pairing = LocalTransferPairingRules.parse(waiting.code, NOW)!!
+            // Another device on the Wi-Fi opens a connection first and sends one byte every 100 ms: every
+            // read is well inside the socket timeout, but the request never ends.
+            val dripperConnected = CountDownLatch(1)
+            dripper = thread(isDaemon = true) {
+                runCatching {
+                    Socket(InetAddress.getLoopbackAddress(), pairing.port).use { socket ->
+                        val out = socket.getOutputStream()
+                        while (!stop.get()) {
+                            out.write('G'.code)
+                            out.flush()
+                            dripperConnected.countDown()
+                            Thread.sleep(100)
+                        }
                     }
                 }
             }
+            assertTrue("slow client did not connect", dripperConnected.await(2, TimeUnit.SECONDS))
+
+            val received = CountDownLatch(1)
+            var result: LocalTransferReceiveResult? = null
+            port.receive(waiting.code) { result = it; received.countDown() }
+
+            assertTrue("the receiver is served once the slow client's budget is spent", received.await(4, TimeUnit.SECONDS))
+            assertEquals(LocalTransferReceiveResult.Received(payload), result)
+        } finally {
+            stop.set(true)
+            dripper?.join(2_000)
+            handle.cancel()
         }
-        Thread.sleep(200)
-
-        val received = CountDownLatch(1)
-        var result: LocalTransferReceiveResult? = null
-        port.receive(waiting.code) { result = it; received.countDown() }
-
-        assertTrue("the receiver is served once the slow client's budget is spent", received.await(4, TimeUnit.SECONDS))
-        assertEquals(LocalTransferReceiveResult.Received(payload), result)
-        stop.set(true)
-        dripper.join(2_000)
-        handle.cancel()
     }
 
     @Test
@@ -243,8 +252,11 @@ class AndroidLocalTransferPortTest {
                 waitingReady.countDown()
             }
         }
-        assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
-        handle.cancel()
+        try {
+            assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+        } finally {
+            handle.cancel()
+        }
 
         val received = CountDownLatch(1)
         var result: LocalTransferReceiveResult? = null

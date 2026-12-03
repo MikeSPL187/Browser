@@ -57,11 +57,13 @@ internal class GeckoPageTranslation(
         val options = SessionTranslation.TranslationOptions.Builder()
             .downloadModel(allowModelDownload)
             .build()
-        val report = if (!isPrivate) onResult else { result: PageTranslationResult ->
-            GeckoTranslationPrivacy.forgetTargetLanguages()
-            onResult(result)
-        }
-        deliver(report) { translation.translate(pair.from, pair.to, options) }
+        GeckoTranslationResults.deliver(
+            mainHandler,
+            { result ->
+                if (isPrivate) GeckoTranslationPrivacy.forgetTargetLanguages()
+                if (!closed) onResult(result)
+            },
+        ) { translation.translate(pair.from, pair.to, options) }
     }
 
     @UiThread
@@ -92,6 +94,7 @@ internal class GeckoPageTranslation(
         if (closed) return
         closed = true
         session.translationsSessionDelegate = null
+        if (isPrivate) GeckoTranslationPrivacy.forgetTargetLanguages()
     }
 
     private fun sessionTranslation(): SessionTranslation? =

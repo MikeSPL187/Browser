@@ -116,6 +116,24 @@ class SystemWebViewAdapterContractTest {
         assertTrue(adapterSource.contains("forgetRetriesOnClose = false"))
     }
 
+    @Test
+    fun `evicted WebView teardown guards destroyed access and replays scrollbar and insets`() {
+        val teardownBody = adapterSource.substringAfter("private fun teardownWebView(")
+            .substringBefore("private fun cancelPendingEvictionRecovery(")
+        assertTrue(teardownBody.contains("if (target === webView && webViewDestroyed) return"))
+        assertTrue(teardownBody.contains("if (target === webView) webViewDestroyed = true"))
+        assertTrue(teardownBody.contains("runCatching { toppingRuntime.remove(target) }"))
+        assertTrue(teardownBody.contains("runCatching { target.removeTopInsetBridge() }"))
+
+        val initBody = adapterSource.substringAfter("private fun initializeWebView()")
+            .substringBefore("override fun execute(")
+        assertTrue(initBody.contains("webView.isVerticalScrollBarEnabled = nativeVerticalScrollBarEnabled"))
+
+        val containerBody = adapterSource.substringAfter("private class SystemWebViewContainer(")
+            .substringBefore("private fun WindowInsetsCompat.withSafeAreaOverride(")
+        assertTrue(containerBody.contains("currentHost()?.updateInsets(layout, windowInsets)"))
+    }
+
     private fun source(relativePath: String): String {
         val file = repositoryRoot.resolve(relativePath)
         assertTrue("Missing source file: $relativePath", file.isFile)

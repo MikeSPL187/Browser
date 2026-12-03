@@ -63,4 +63,12 @@ class LookalikeSiteRulesTest {
             LookalikeSiteRules.skeleton("bank-exarnple.ru"),
         )
     }
+
+    @Test
+    fun `userinfo before at-sign cannot bypass lookalike detection`() {
+        assertEquals("paypal.com", imitated("https://apple.com@paypa1.com/login"))
+        assertEquals("paypal.com", imitated("https://a@b@paypa1.com/login"))
+        assertEquals("apple.com", imitated("https://google.com:443@аpple.com/"))
+        assertNull(imitated("https://paypa1.com@en.wikipedia.org/"))
+    }
 }

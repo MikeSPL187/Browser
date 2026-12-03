@@ -47,6 +47,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -69,6 +70,17 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
     private var originalHistoryRecordingMode: HistoryRecordingMode? = null
     private var originalExternalAppLinkHandling: ExternalAppLinkHandling? = null
     private var originalAutoDeAmpEnabled: Boolean? = null
+    private var originalDeveloperSettings: DeveloperSettings? = null
+    private var originalInlineMediaPlayerMode: InlineMediaPlayerMode? = null
+
+    @Before
+    fun capturePersistedSettings() {
+        composeRule.runOnIdle {
+            val store = BrowserSessionStore.getInstance(composeRule.activity)
+            originalDeveloperSettings = store.loadDeveloperSettings()
+            originalInlineMediaPlayerMode = store.loadInlineMediaPlayerMode()
+        }
+    }
 
     @Test
     fun userOpenedWebPopupAllowsGeckoNewSession() {
@@ -642,6 +654,8 @@ class BrowserControllerGeckoViewBindingInstrumentedTest {
                 }
                 originalExternalAppLinkHandling?.let(store::saveExternalAppLinkHandling)
                 originalAutoDeAmpEnabled?.let(store::saveAutoDeAmpEnabled)
+                originalDeveloperSettings?.let(store::saveDeveloperSettings)
+                originalInlineMediaPlayerMode?.let(store::saveInlineMediaPlayerMode)
             }
         }
     }

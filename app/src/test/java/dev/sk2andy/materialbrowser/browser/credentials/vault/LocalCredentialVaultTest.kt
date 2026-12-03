@@ -6,6 +6,8 @@ import dev.sk2andy.materialbrowser.shared.credentials.VaultSaveResult
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -160,28 +162,45 @@ class LocalCredentialVaultTest {
         // The Keystore unwrap hangs, as StrongBox does for seconds on some phones.
         val unwrapping = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val openingError = AtomicReference<Throwable?>()
         val slow = object : VaultKeyWrapper by device {
             override fun unwrap(payload: ByteArray): VaultKeyOutcome<ByteArray> {
                 unwrapping.countDown()
-                release.await()
+                release.await(5, TimeUnit.SECONDS)
                 return device.unwrap(payload)
             }
         }
-        val opening = thread { vault.unlock(slow) }
-        assertTrue(unwrapping.await(5, TimeUnit.SECONDS))
-
-        // The main thread's questions answer at once while the unwrap holds on.
-        val asked = thread {
-            vault.isUnlocked
-            vault.allLogins()
-            vault.loginHints()
+        val opening = thread {
+            try {
+                vault.unlock(slow)
+            } catch (error: Throwable) {
+                openingError.set(error)
+            }
         }
-        asked.join(2_000)
-        assertFalse("a read waited for the unlock", asked.isAlive)
-        assertFalse(vault.isUnlocked)
+        try {
+            assertTrue(unwrapping.await(5, TimeUnit.SECONDS))
 
-        release.countDown()
-        opening.join(5_000)
+            // The main thread's questions answer at once while the unwrap holds on.
+            val askedError = AtomicReference<Throwable?>()
+            val asked = thread {
+                try {
+                    vault.isUnlocked
+                    vault.allLogins()
+                    vault.loginHints()
+                } catch (error: Throwable) {
+                    askedError.set(error)
+                }
+            }
+            asked.join(2_000)
+            assertFalse("a read waited for the unlock", asked.isAlive)
+            assertNull("unexpected read thread failure: ${askedError.get()}", askedError.get())
+            assertFalse(vault.isUnlocked)
+        } finally {
+            release.countDown()
+            opening.join(5_000)
+        }
+        assertFalse("unlock thread did not terminate", opening.isAlive)
+        assertNull("unexpected unlock thread failure: ${openingError.get()}", openingError.get())
         assertTrue(vault.isUnlocked)
         assertEquals(listOf("hunter2"), vault.allLogins().map(VaultLogin::password))
         // The index is written later, on its own executor, never inside the unlock.
@@ -223,10 +242,38 @@ class LocalCredentialVaultTest {
         val vault = LocalCredentialVault(storage, random)
         vault.create(listOf(device))
         storage.checkOverlap = true
-        val writer = thread { repeat(200) { index -> vault.save(draft("pw-$index"), index.toLong()) } }
-        val reader = thread { repeat(200) { vault.unlock(device) } }
+        val writerError = AtomicReference<Throwable?>()
+        val readerError = AtomicReference<Throwable?>()
+        val writesCompleted = AtomicInteger(0)
+        val readsCompleted = AtomicInteger(0)
+        val writer = thread {
+            try {
+                repeat(200) { index ->
+                    vault.save(draft("pw-$index"), index.toLong())
+                    writesCompleted.incrementAndGet()
+                }
+            } catch (error: Throwable) {
+                writerError.set(error)
+            }
+        }
+        val reader = thread {
+            try {
+                repeat(200) {
+                    assertEquals(VaultOpenResult.Opened, vault.unlock(device))
+                    readsCompleted.incrementAndGet()
+                }
+            } catch (error: Throwable) {
+                readerError.set(error)
+            }
+        }
         writer.join(10_000)
         reader.join(10_000)
+        assertFalse("writer thread deadlocked or timed out", writer.isAlive)
+        assertFalse("reader thread deadlocked or timed out", reader.isAlive)
+        assertNull("writer failed: ${writerError.get()}", writerError.get())
+        assertNull("reader failed: ${readerError.get()}", readerError.get())
+        assertEquals(200, writesCompleted.get())
+        assertEquals(200, readsCompleted.get())
         assertFalse("a read overlapped a write", storage.overlapped)
     }
 
@@ -283,20 +330,32 @@ class LocalCredentialVaultTest {
     private fun LocalCredentialVault.slowUnlock(device: VaultKeyWrapper, meanwhile: () -> Unit): VaultOpenResult {
         val unwrapping = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val openingError = AtomicReference<Throwable?>()
         val slow = object : VaultKeyWrapper by device {
             override fun unwrap(payload: ByteArray): VaultKeyOutcome<ByteArray> {
                 unwrapping.countDown()
-                release.await()
+                release.await(5, TimeUnit.SECONDS)
                 return device.unwrap(payload)
             }
         }
-        var result: VaultOpenResult? = null
-        val opening = thread { result = unlock(slow) }
-        assertTrue(unwrapping.await(5, TimeUnit.SECONDS))
-        meanwhile()
-        release.countDown()
-        opening.join(5_000)
-        return result!!
+        val result = AtomicReference<VaultOpenResult?>()
+        val opening = thread {
+            try {
+                result.set(unlock(slow))
+            } catch (error: Throwable) {
+                openingError.set(error)
+            }
+        }
+        try {
+            assertTrue(unwrapping.await(5, TimeUnit.SECONDS))
+            meanwhile()
+        } finally {
+            release.countDown()
+            opening.join(5_000)
+        }
+        assertFalse("slowUnlock thread did not terminate", opening.isAlive)
+        assertNull("slowUnlock failed: ${openingError.get()}", openingError.get())
+        return requireNotNull(result.get())
     }
 
     private fun recovery() = RecoveryPhraseKeyWrapper(phrase, random, iterations = 1_000)

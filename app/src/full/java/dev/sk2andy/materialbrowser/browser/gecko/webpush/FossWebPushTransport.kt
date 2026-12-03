@@ -345,18 +345,16 @@ internal class FossWebPushTransport(
                 socket.send(FossWebPushProtocol.acknowledge(message.channelId, message.version))
                 return
             }
-            val bytes = message.data?.let { raw ->
-                runCatching { Base64.getUrlDecoder().decode(raw) }
-                    .getOrNull()
-                    ?.takeIf { it.size <= MAX_PAYLOAD_BYTES }
-                    ?: return
-            }
-            val delivered = try {
-                onMessage(FossPushMessage(subscription.copyOf(), bytes, message.headers))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                false
+            val payload = decodePayload(message.data)
+            val delivered = when (payload) {
+                is DecodedPayload.Invalid -> true
+                is DecodedPayload.Valid -> try {
+                    onMessage(FossPushMessage(subscription.copyOf(), payload.bytes, message.headers))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
             }
             if (delivered) {
                 if (version.length in 1..MAX_VERSION_LENGTH) {
@@ -403,6 +401,16 @@ internal class FossWebPushTransport(
         keys = keys.copyOf(),
     )
 
+    internal sealed interface DecodedPayload {
+        data class Valid(val bytes: ByteArray?) : DecodedPayload {
+            override fun equals(other: Any?): Boolean =
+                this === other || (other is Valid && bytes.contentEquals(other.bytes))
+
+            override fun hashCode(): Int = bytes?.contentHashCode() ?: 0
+        }
+        data object Invalid : DecodedPayload
+    }
+
     companion object {
         private const val AUTOPUSH_URL = "wss://push.services.mozilla.com/"
         private const val OPEN_TIMEOUT_MILLIS = 10_000L
@@ -410,13 +418,23 @@ internal class FossWebPushTransport(
         private const val REGISTER_TIMEOUT_MILLIS = 20_000L
         private const val IDLE_DRAIN_MILLIS = 2_000L
         private const val MAX_DRAIN_MILLIS = 12_000L
-        private const val MAX_PAYLOAD_BYTES = 72 * 1_024
+        internal const val MAX_PAYLOAD_BYTES = 72 * 1_024
+        private const val MAX_ENCODED_PAYLOAD_CHARS = ((MAX_PAYLOAD_BYTES + 2) / 3) * 4 + 4
         private const val MAX_PENDING_UNREGISTER = 512
         private const val MAX_SUBSCRIPTIONS = 256
         private const val MAX_RECENT_VERSIONS = 10
         private const val MAX_VERSION_LENGTH = 256
         private const val PUBLIC_KEY_BYTES = 65
         private const val AUTH_SECRET_BYTES = 16
+
+        internal fun decodePayload(raw: String?): DecodedPayload {
+            if (raw == null) return DecodedPayload.Valid(null)
+            if (raw.length > MAX_ENCODED_PAYLOAD_CHARS) return DecodedPayload.Invalid
+            val decoded = runCatching { Base64.getUrlDecoder().decode(raw) }.getOrNull()
+                ?: return DecodedPayload.Invalid
+            if (decoded.size > MAX_PAYLOAD_BYTES) return DecodedPayload.Invalid
+            return DecodedPayload.Valid(decoded)
+        }
 
         fun schedulePeriodicReconnect(context: Context, enabled: Boolean) {
             FossWebPushReconnectWorker.schedule(context, enabled)

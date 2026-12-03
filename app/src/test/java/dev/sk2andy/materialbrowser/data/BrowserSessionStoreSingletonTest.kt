@@ -12,6 +12,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,57 +29,67 @@ class BrowserSessionStoreSingletonTest {
     @Test
     fun `debounced scheduleSessionPersist coalesces rapid writes into a single commit`() {
         val prefs = TrackingSharedPreferences()
-        val ioExecutor = Executors.newSingleThreadExecutor { Thread(it, "test-store-io") }
-        try {
-            val store = BrowserSessionStore(
-                preferences = prefs,
-                ioDispatcher = ioExecutor.asCoroutineDispatcher(),
-                debounceDelayMillis = 80L,
-            )
-            val tabs1 = listOf(BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"))
-            val tabs2 = listOf(
-                BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"),
-                BrowserTab(id = "t2", lastAccessedAt = 20L, url = "https://two.example/"),
-            )
-            val tabs3 = listOf(
-                BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"),
-                BrowserTab(id = "t2", lastAccessedAt = 20L, url = "https://two.example/"),
-                BrowserTab(id = "t3", lastAccessedAt = 30L, url = "https://three.example/"),
-            )
-            val stacks3 = listOf(
-                TabStack(
-                    id = "s1",
-                    profileId = DEFAULT_PROFILE_ID,
-                    name = "Research",
-                    color = TabStackColor.Grape,
-                    tabIds = listOf("t2", "t3"),
-                ),
-            )
-            val profiles3 = listOf(
-                DEFAULT_BROWSER_PROFILE,
-                BrowserProfile(id = "work", emoji = "W", name = "Work"),
-            )
+        val dispatcher = ManualClockDispatcher()
+        val store = BrowserSessionStore(
+            preferences = prefs,
+            ioDispatcher = dispatcher,
+            debounceDelayMillis = 80L,
+        )
+        val tabs1 = listOf(BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"))
+        val tabs2 = listOf(
+            BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"),
+            BrowserTab(id = "t2", lastAccessedAt = 20L, url = "https://two.example/"),
+        )
+        val tabs3 = listOf(
+            BrowserTab(id = "t1", lastAccessedAt = 10L, url = "https://one.example/"),
+            BrowserTab(id = "t2", lastAccessedAt = 20L, url = "https://two.example/"),
+            BrowserTab(id = "t3", lastAccessedAt = 30L, url = "https://three.example/"),
+        )
+        val stacks3 = listOf(
+            TabStack(
+                id = "s1",
+                profileId = DEFAULT_PROFILE_ID,
+                name = "Research",
+                color = TabStackColor.Grape,
+                tabIds = listOf("t2", "t3"),
+            ),
+        )
+        val profiles3 = listOf(
+            DEFAULT_BROWSER_PROFILE,
+            BrowserProfile(id = "work", emoji = "W", name = "Work"),
+        )
 
-            store.scheduleSessionPersist(tabs1, "t1", emptyList(), listOf(DEFAULT_BROWSER_PROFILE), DEFAULT_PROFILE_ID)
-            store.scheduleSessionPersist(tabs2, "t2", emptyList(), listOf(DEFAULT_BROWSER_PROFILE), DEFAULT_PROFILE_ID)
-            store.scheduleSessionPersist(tabs3, "t3", stacks3, profiles3, "work")
+        store.scheduleSessionPersist(tabs1, "t1", emptyList(), listOf(DEFAULT_BROWSER_PROFILE), DEFAULT_PROFILE_ID)
+        dispatcher.runCurrent()
+        dispatcher.advanceTimeBy(40L)
+        assertEquals(0, prefs.commitCount.get())
 
-            assertTrue("Expected coalesced debounce commit", prefs.awaitCommits(expectedCount = 1, timeoutMillis = 3_000L))
-            Thread.sleep(150L)
-            assertEquals(1, prefs.commitCount.get())
+        store.scheduleSessionPersist(tabs2, "t2", emptyList(), listOf(DEFAULT_BROWSER_PROFILE), DEFAULT_PROFILE_ID)
+        dispatcher.runCurrent()
+        dispatcher.advanceTimeBy(40L)
+        assertEquals(0, prefs.commitCount.get())
 
-            // Verify persisted values directly from raw preferences (fresh store with same prefs).
-            val readerStore = BrowserSessionStore(preferences = prefs)
-            val (persistedTabs, persistedSelection) = readerStore.loadTabs(nowMillis = 1L)
-            assertEquals(listOf("t1", "t2", "t3"), persistedTabs.map(BrowserTab::id))
-            assertEquals("t3", persistedSelection)
-            assertEquals(listOf("s1"), readerStore.loadTabStacks(persistedTabs).map(TabStack::id))
-            val (persistedProfiles, persistedActive) = readerStore.loadProfiles()
-            assertEquals(listOf(DEFAULT_PROFILE_ID, "work"), persistedProfiles.map(BrowserProfile::id))
-            assertEquals("work", persistedActive)
-        } finally {
-            ioExecutor.shutdownNow()
-        }
+        store.scheduleSessionPersist(tabs3, "t3", stacks3, profiles3, "work")
+        dispatcher.runCurrent()
+        dispatcher.advanceTimeBy(79L)
+        assertEquals(0, prefs.commitCount.get())
+
+        dispatcher.advanceTimeBy(1L)
+        assertEquals(1, prefs.commitCount.get())
+
+        // Advancing well past the debounce window must not produce any duplicate commit.
+        dispatcher.advanceTimeBy(1_000L)
+        assertEquals(1, prefs.commitCount.get())
+
+        // Verify persisted values directly from raw preferences (fresh store with same prefs).
+        val readerStore = BrowserSessionStore(preferences = prefs)
+        val (persistedTabs, persistedSelection) = readerStore.loadTabs(nowMillis = 1L)
+        assertEquals(listOf("t1", "t2", "t3"), persistedTabs.map(BrowserTab::id))
+        assertEquals("t3", persistedSelection)
+        assertEquals(listOf("s1"), readerStore.loadTabStacks(persistedTabs).map(TabStack::id))
+        val (persistedProfiles, persistedActive) = readerStore.loadProfiles()
+        assertEquals(listOf(DEFAULT_PROFILE_ID, "work"), persistedProfiles.map(BrowserProfile::id))
+        assertEquals("work", persistedActive)
     }
 
     @Test
@@ -323,6 +339,72 @@ class BrowserSessionStoreSingletonTest {
 
         assertTrue("Unexpected concurrency errors: $errors", errors.isEmpty())
         assertEquals(0, prefs.overlappingCommits.get())
+    }
+
+    @OptIn(InternalCoroutinesApi::class)
+    private class ManualClockDispatcher : CoroutineDispatcher(), Delay {
+        private data class DelayedContinuation(
+            val dueMillis: Long,
+            val sequence: Long,
+            val continuation: CancellableContinuation<Unit>,
+        )
+
+        private val lock = Any()
+        private val dispatched = ArrayDeque<Runnable>()
+        private val delayed = mutableListOf<DelayedContinuation>()
+        private var currentTimeMillis = 0L
+        private var nextSequence = 0L
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            synchronized(lock) { dispatched.addLast(block) }
+        }
+
+        override fun scheduleResumeAfterDelay(
+            timeMillis: Long,
+            continuation: CancellableContinuation<Unit>,
+        ) {
+            val entry = synchronized(lock) {
+                DelayedContinuation(
+                    dueMillis = currentTimeMillis + timeMillis.coerceAtLeast(0L),
+                    sequence = nextSequence++,
+                    continuation = continuation,
+                ).also { delayed += it }
+            }
+            continuation.invokeOnCancellation {
+                synchronized(lock) { delayed.remove(entry) }
+            }
+        }
+
+        fun runCurrent() {
+            while (true) {
+                val task = synchronized(lock) { dispatched.removeFirstOrNull() } ?: break
+                task.run()
+            }
+        }
+
+        fun advanceTimeBy(deltaMillis: Long) {
+            require(deltaMillis >= 0L)
+            runCurrent()
+            val targetTime = synchronized(lock) { currentTimeMillis + deltaMillis }
+            while (true) {
+                val next = synchronized(lock) {
+                    val ready = delayed
+                        .filter { it.dueMillis <= targetTime }
+                        .minWithOrNull(compareBy<DelayedContinuation> { it.dueMillis }.thenBy { it.sequence })
+                    if (ready != null) {
+                        delayed.remove(ready)
+                        currentTimeMillis = ready.dueMillis
+                    } else {
+                        currentTimeMillis = targetTime
+                    }
+                    ready
+                } ?: break
+                if (next.continuation.isActive) {
+                    next.continuation.resume(Unit)
+                }
+                runCurrent()
+            }
+        }
     }
 
     private class TrackingSharedPreferences : SharedPreferences {

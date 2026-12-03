@@ -125,7 +125,9 @@
         android:theme="@style/Theme.MaterialBrowser"
         tools:targetApi="s"
         tools:ignore="CredManMissingDal">
-        <profileable android:shell="${performanceDiagnosticsEnabled}" />
+        <profileable
+            android:enabled="${performanceDiagnosticsEnabled}"
+            android:shell="${performanceDiagnosticsEnabled}" />
         <activity
             android:name=".MainActivity"
             android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
@@ -248,6 +250,7 @@
 
         <activity
             android:name=".autofill.VolaAutofillUnlockActivity"
+            android:configChanges="density|keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@style/Theme.Vola.AutofillUnlock" />

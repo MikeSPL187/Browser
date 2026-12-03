@@ -14,7 +14,6 @@ import java.net.Socket
 import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +27,6 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtension
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionManagementContext
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionMutationResult
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionDecision
-import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionSnapshot
 
 @RunWith(AndroidJUnit4::class)
 class GeckoExtensionRuntimeInstrumentedTest {
@@ -37,116 +35,131 @@ class GeckoExtensionRuntimeInstrumentedTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val completed = CountDownLatch(1)
         val result = AtomicReference<GeckoExtensionMutationResult>()
-        val wasAlreadyInstalled = AtomicBoolean()
-        lateinit var runtime: GeckoViewRuntimeHandle
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            runtime = GeckoRuntimeOwner.getOrCreate(context) as GeckoViewRuntimeHandle
-            val repository = GeckoExtensionRepository(runtime.extensions) {
-                GeckoExtensionPermissionDecision(
-                    grantPermissions = true,
-                    allowInPrivateBrowsing = false,
-                )
-            }
-            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-                val installed = runtime.extensions.listInstalled()
-                val existing = installed.firstOrNull { extension ->
-                    !extension.isBuiltIn &&
-                        extension.name.orEmpty().contains("uBlock", ignoreCase = true)
+        val installedId = AtomicReference<String?>()
+        var runtime: GeckoViewRuntimeHandle? = null
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val activeRuntime = GeckoRuntimeOwner.getOrCreate(context) as GeckoViewRuntimeHandle
+                runtime = activeRuntime
+                val repository = GeckoExtensionRepository(activeRuntime.extensions) {
+                    GeckoExtensionPermissionDecision(
+                        grantPermissions = true,
+                        allowInPrivateBrowsing = false,
+                    )
                 }
-                wasAlreadyInstalled.set(existing != null)
-                result.set(
-                    if (existing != null) {
-                        GeckoExtensionMutationResult.Applied(
-                            extensionId = existing.id,
-                            snapshot = GeckoExtensionSnapshot(installed),
-                        )
-                    } else {
-                        repository.installSignedXpi(
-                            rawUri = SIGNED_EXTENSION_URI,
-                            context = GeckoExtensionManagementContext(
-                                profileId = "firefox-extension-install",
-                                isPrivate = false,
-                            ),
-                        )
-                    },
-                )
-                completed.countDown()
+                CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+                    val installed = activeRuntime.extensions.listInstalled()
+                    installed
+                        .filter { extension ->
+                            !extension.isBuiltIn &&
+                                extension.name.orEmpty().contains("uBlock", ignoreCase = true)
+                        }
+                        .forEach { existing ->
+                            activeRuntime.extensions.uninstall(existing.id)
+                        }
+                    val mutation = repository.installSignedXpi(
+                        rawUri = SIGNED_EXTENSION_URI,
+                        context = GeckoExtensionManagementContext(
+                            profileId = "firefox-extension-install",
+                            isPrivate = false,
+                        ),
+                    )
+                    if (mutation is GeckoExtensionMutationResult.Applied) {
+                        installedId.set(mutation.extensionId)
+                    }
+                    result.set(mutation)
+                    completed.countDown()
+                }
+            }
+
+            assertTrue("Mozilla-signed XPI install did not finish", completed.await(45, TimeUnit.SECONDS))
+            val applied = result.get() as GeckoExtensionMutationResult.Applied
+            val extension = checkNotNull(applied.snapshot.extension(applied.extensionId))
+            assertFalse(extension.isBuiltIn)
+            assertTrue(extension.enabled)
+            assertFalse(extension.allowedInPrivateBrowsing)
+            assertTrue(extension.name.orEmpty().contains("uBlock", ignoreCase = true))
+            Log.i(TEST_TAG, "Installed Mozilla-signed extension id=${extension.id}")
+        } finally {
+            val idToUninstall = installedId.get()
+            val activeRuntime = runtime
+            if (idToUninstall != null && activeRuntime != null) {
+                val cleaned = CountDownLatch(1)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+                        runCatching { activeRuntime.extensions.uninstall(idToUninstall) }
+                        cleaned.countDown()
+                    }
+                }
+                cleaned.await(15, TimeUnit.SECONDS)
             }
         }
-
-        assertTrue("Mozilla-signed XPI install did not finish", completed.await(45, TimeUnit.SECONDS))
-        val applied = result.get() as GeckoExtensionMutationResult.Applied
-        val extension = checkNotNull(applied.snapshot.extension(applied.extensionId))
-        assertFalse(extension.isBuiltIn)
-        assertTrue(extension.enabled)
-        assertFalse(extension.allowedInPrivateBrowsing)
-        assertTrue(extension.name.orEmpty().contains("uBlock", ignoreCase = true))
-        Log.i(TEST_TAG, "Mozilla-signed extension already installed=${wasAlreadyInstalled.get()}")
     }
 
     @Test
     fun installedBuiltInFixtureIsListedAndRunsAcrossRealisticNavigation() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val server = FixtureServer()
-        val installed = CountDownLatch(1)
-        lateinit var runtime: GeckoViewRuntimeHandle
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            runtime = GeckoRuntimeOwner.getOrCreate(context) as GeckoViewRuntimeHandle
-            runtime.ensureBuiltInExtensionFixture()
-                .withHandler(Handler(Looper.getMainLooper()))
-                .accept(
-                    { extension ->
-                        if (extension?.id == FIXTURE_ID) installed.countDown()
-                    },
-                    { error -> throw AssertionError("Firefox extension fixture failed", error) },
-                )
-        }
-        assertTrue("Firefox extension fixture was not installed", installed.await(20, TimeUnit.SECONDS))
+        FixtureServer().use { server ->
+            val installed = CountDownLatch(1)
+            lateinit var runtime: GeckoViewRuntimeHandle
+            var regularSession: GeckoBrowserSession? = null
+            var regularView: View? = null
+            try {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    runtime = GeckoRuntimeOwner.getOrCreate(context) as GeckoViewRuntimeHandle
+                    runtime.ensureBuiltInExtensionFixture()
+                        .withHandler(Handler(Looper.getMainLooper()))
+                        .accept(
+                            { extension ->
+                                if (extension?.id == FIXTURE_ID) installed.countDown()
+                            },
+                            { error -> throw AssertionError("Firefox extension fixture failed", error) },
+                        )
+                }
+                assertTrue("Firefox extension fixture was not installed", installed.await(20, TimeUnit.SECONDS))
 
-        val listed = CountDownLatch(1)
-        val registered = AtomicReference<GeckoExtension>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
-                registered.set(
-                    runtime.extensions.listInstalled().single { extension ->
-                        extension.id == FIXTURE_ID
-                    },
-                )
-                listed.countDown()
-            }
-        }
-        assertTrue("Firefox extension fixture was not listed", listed.await(20, TimeUnit.SECONDS))
-        assertTrue(registered.get().enabled)
-        assertTrue(registered.get().isBuiltIn)
+                val listed = CountDownLatch(1)
+                val registered = AtomicReference<GeckoExtension>()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+                        registered.set(
+                            runtime.extensions.listInstalled().single { extension ->
+                                extension.id == FIXTURE_ID
+                            },
+                        )
+                        listed.countDown()
+                    }
+                }
+                assertTrue("Firefox extension fixture was not listed", listed.await(20, TimeUnit.SECONDS))
+                assertTrue(registered.get().enabled)
+                assertTrue(registered.get().isBuiltIn)
 
-        lateinit var regularSession: GeckoBrowserSession
-        lateinit var regularView: View
-        val googleMarked = CountDownLatch(1)
-        val redditMarked = CountDownLatch(1)
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            regularSession = runtime.createSession("firefox-extension-regular", isPrivate = false)
-            regularView = regularSession.createView(context)
-            regularSession.setStateListener { state ->
-                when (state.title) {
-                    "$MARKER_PREFIX$GOOGLE_HOST" -> googleMarked.countDown()
-                    "$MARKER_PREFIX$REDDIT_HOST" -> redditMarked.countDown()
+                val googleMarked = CountDownLatch(1)
+                val redditMarked = CountDownLatch(1)
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    val session = runtime.createSession("firefox-extension-regular", isPrivate = false)
+                    regularSession = session
+                    regularView = session.createView(context)
+                    session.setStateListener { state ->
+                        when (state.title) {
+                            "$MARKER_PREFIX$GOOGLE_HOST" -> googleMarked.countDown()
+                            "$MARKER_PREFIX$REDDIT_HOST" -> redditMarked.countDown()
+                        }
+                    }
+                    assertTrue(session.loadUrl(server.url(GOOGLE_HOST)))
+                }
+
+                assertTrue("Fixture did not run on Google-like page", googleMarked.await(20, TimeUnit.SECONDS))
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    assertTrue(checkNotNull(regularSession).loadUrl(server.url(REDDIT_HOST)))
+                }
+                assertTrue("Fixture did not run after Reddit-like navigation", redditMarked.await(20, TimeUnit.SECONDS))
+            } finally {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    regularView?.let { view -> regularSession?.releaseView(view) }
+                    regularSession?.close()
                 }
             }
-            assertTrue(regularSession.loadUrl(server.url(GOOGLE_HOST)))
-        }
-
-        try {
-            assertTrue("Fixture did not run on Google-like page", googleMarked.await(20, TimeUnit.SECONDS))
-            InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                assertTrue(regularSession.loadUrl(server.url(REDDIT_HOST)))
-            }
-            assertTrue("Fixture did not run after Reddit-like navigation", redditMarked.await(20, TimeUnit.SECONDS))
-        } finally {
-            InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                regularSession.releaseView(regularView)
-                regularSession.close()
-            }
-            server.close()
         }
     }
 

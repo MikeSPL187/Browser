@@ -10,6 +10,7 @@ import dev.sk2andy.materialbrowser.browser.SiteCertificateRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Accent
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5ColorScheme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Colors
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
@@ -114,6 +115,7 @@ internal object GeckoCertErrorPage {
         val onAccentFill: String,
         val warning: String,
         val danger: String,
+        val badge: String = warning,
     ) {
         companion object {
             fun from(scheme: V5ColorScheme) = Palette(
@@ -127,6 +129,7 @@ internal object GeckoCertErrorPage {
                 onAccentFill = css(scheme.onAccentFill),
                 warning = css(scheme.warning),
                 danger = css(scheme.danger),
+                badge = css(V5Tile.Amber.color),
             )
 
             /** `#RRGGBBAA`, so translucent roles such as `fill` keep their alpha. */
@@ -154,9 +157,10 @@ internal object GeckoCertErrorPage {
             "<div class=\"row\"><span>${escape(label)}</span>" +
                 "<b${if (index == 0) " class=\"problem\"" else ""}>${escape(value)}</b></div>"
         }.joinToString(separator = "")
+        val direction = GeckoHttpsOnlyErrorPage.htmlDirection(strings.languageTag)
         return listOf(
             "<!DOCTYPE html>",
-            "<html lang=\"${escape(strings.languageTag)}\">",
+            "<html lang=\"${escape(strings.languageTag)}\" dir=\"$direction\">",
             "<head>",
             "<meta charset=\"utf-8\">",
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
@@ -191,7 +195,7 @@ internal object GeckoCertErrorPage {
     private fun colors(palettes: Pair<Palette, Palette>): String {
         fun Palette.variables() = "--bg: $background; --sf: $surface; --label: $label; " +
             "--label2: $labelSecondary; --sep: $separator; --fill: $fill; --acc: $accentFill; " +
-            "--on-acc: $onAccentFill; --warn: $warning; --danger: $danger;"
+            "--on-acc: $onAccentFill; --warn: $warning; --danger: $danger; --badge: $badge;"
         return ":root { ${palettes.first.variables()} }\n" +
             "@media (prefers-color-scheme: dark) { :root { ${palettes.second.variables()} } }"
     }
@@ -223,7 +227,7 @@ internal object GeckoCertErrorPage {
         .badge {
           width: 72px; height: 72px; border-radius: 24px;
           display: flex; align-items: center; justify-content: center;
-          background: var(--warn); color: #FFFFFF;
+          background: var(--badge); color: #FFFFFF;
         }
         h1 {
           font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: -0.022em;
@@ -236,9 +240,9 @@ internal object GeckoCertErrorPage {
           display: flex; gap: 12px; align-items: center; justify-content: space-between;
           min-height: 48px; padding: 12px 16px; font-size: 15px; line-height: 20px;
         }
-        .row + .row { border-top: 0.5px solid var(--sep); margin-left: 16px; padding-left: 0; }
+        .row + .row { border-top: 0.5px solid var(--sep); margin-inline-start: 16px; padding-inline-start: 0; }
         .row span { color: var(--label2); }
-        .row b { font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+        .row b { font-weight: 500; text-align: end; overflow-wrap: anywhere; }
         .row b.problem { font-weight: 600; color: var(--warn); }
         .actions { display: flex; flex-direction: column; gap: 6px; margin-top: auto; padding-top: 28px; }
         button {

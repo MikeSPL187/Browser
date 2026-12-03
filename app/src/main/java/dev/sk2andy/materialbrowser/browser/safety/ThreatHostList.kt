@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Known phishing, malware and scam hosts (HaGeZi Threat Intelligence Feeds, stage S2), bundled with
@@ -23,8 +24,7 @@ internal class ThreatHostList(
     private val initialWaitMillis: Long = DEFAULT_INITIAL_WAIT_MILLIS,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
-    @Volatile
-    private var activeIndex: SortedHostIndex? = null
+    private val activeIndex = AtomicReference<SortedHostIndex?>(null)
     private val initialWaitDeadlineNanos = AtomicLong(UNSET_DEADLINE)
 
     /** True when [host] or one of its parent domains is on the list. */
@@ -41,14 +41,13 @@ internal class ThreatHostList(
 
     /** Atomically replaces the active host index, e.g. after a verified OTA list update. */
     fun swapIndex(newIndex: SortedHostIndex) {
-        activeIndex = newIndex
+        activeIndex.set(newIndex)
     }
 
     private fun resolveIndex(): SortedHostIndex? {
-        activeIndex?.let { return it }
+        activeIndex.get()?.let { return it }
         completedIndexOrNull()?.let { loaded ->
-            activeIndex = loaded
-            return loaded
+            return publishInitial(loaded)
         }
         if (initialWaitMillis <= 0L) return null
         val now = nanoTime()
@@ -62,22 +61,25 @@ internal class ThreatHostList(
             }
         }
         val remainingNanos = deadline - now
-        if (remainingNanos <= 0L) return activeIndex ?: completedIndexOrNull()
+        if (remainingNanos <= 0L) {
+            return activeIndex.get() ?: completedIndexOrNull()?.let(::publishInitial)
+        }
         return try {
-            index.get(remainingNanos, TimeUnit.NANOSECONDS).also { loaded ->
-                activeIndex = loaded
-            }
+            publishInitial(index.get(remainingNanos, TimeUnit.NANOSECONDS))
         } catch (_: TimeoutException) {
-            activeIndex
+            activeIndex.get()
         } catch (_: CancellationException) {
-            activeIndex
+            activeIndex.get()
         } catch (_: ExecutionException) {
-            activeIndex
+            activeIndex.get()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            activeIndex
+            activeIndex.get()
         }
     }
+
+    private fun publishInitial(loaded: SortedHostIndex): SortedHostIndex =
+        if (activeIndex.compareAndSet(null, loaded)) loaded else activeIndex.get() ?: loaded
 
     private fun completedIndexOrNull(): SortedHostIndex? =
         if (index.isDone && !index.isCompletedExceptionally && !index.isCancelled) {

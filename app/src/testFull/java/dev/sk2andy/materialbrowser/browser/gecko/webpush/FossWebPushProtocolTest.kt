@@ -88,4 +88,30 @@ class FossWebPushProtocolTest {
         ))
         assertFalse(FossWebPushScopeRules.belongsToIsolatedProfile("https://example.com/sw/", "alpha"))
     }
+
+    @Test
+    fun `decodePayload classifies malformed Base64url and oversized payloads as invalid for acknowledgement`() {
+        assertEquals(
+            FossWebPushTransport.DecodedPayload.Valid(null),
+            FossWebPushTransport.decodePayload(null),
+        )
+        val valid = FossWebPushTransport.decodePayload("AQID")
+        assertTrue(valid is FossWebPushTransport.DecodedPayload.Valid)
+        assertTrue(
+            byteArrayOf(1, 2, 3).contentEquals(
+                (valid as FossWebPushTransport.DecodedPayload.Valid).bytes,
+            ),
+        )
+        assertEquals(
+            FossWebPushTransport.DecodedPayload.Invalid,
+            FossWebPushTransport.decodePayload("not!valid!base64***"),
+        )
+        val oversized = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            ByteArray(FossWebPushTransport.MAX_PAYLOAD_BYTES + 1),
+        )
+        assertEquals(
+            FossWebPushTransport.DecodedPayload.Invalid,
+            FossWebPushTransport.decodePayload(oversized),
+        )
+    }
 }

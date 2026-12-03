@@ -67,4 +67,13 @@ class GeckoPerformanceDiagnosticsRulesTest {
         assertEquals("profile_too_large", GeckoPerformanceDiagnosticsRules.profileRejection(67_108_865, true))
         assertNull(GeckoPerformanceDiagnosticsRules.profileRejection(67_108_864, true))
     }
+
+    @Test
+    fun `busy dom-probe preserves active command id so completed domPayload remains visible`() {
+        val accepted = GeckoDomCommandRules.record(GeckoDomCommandState(), requestId = 7L, outcome = "accepted")
+        assertEquals(GeckoDomCommandState(id = 7L, status = "accepted"), accepted)
+
+        val busy = GeckoDomCommandRules.record(accepted, requestId = 8L, outcome = "busy")
+        assertEquals(GeckoDomCommandState(id = 7L, status = "busy"), busy)
+    }
 }

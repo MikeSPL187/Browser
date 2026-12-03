@@ -1,17 +1,32 @@
 package dev.sk2andy.materialbrowser.browser
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
+import android.view.View
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.sk2andy.materialbrowser.BuildConfig
+import dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener
+import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
+import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.GeckoFindResult
+import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaCommand
+import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionState
+import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.InactiveTabLifetime
+import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommand
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -147,22 +162,120 @@ class BrowserControllerImmediateTabRetentionInstrumentedTest {
 
     @Test
     fun immediateLifetimeClearsTabsAfterPictureInPictureTransitionTimesOut() {
+        assumeTrue(!BuildConfig.SYSTEM_WEBVIEW_ONLY)
         lateinit var browserController: BrowserController
         lateinit var originalTabId: String
         activityRule.scenario.onActivity { activity ->
+            val store = BrowserSessionStore.getInstance(activity)
+            assertTrue(store.saveAndroidBrowserEngineKind(AndroidBrowserEngineKind.GeckoView))
             browserController = BrowserController(activity).also { controller = it }
             originalTabId = browserController.selectedTabId
+            browserController.installGeckoEngineSessionForTesting(PipStubSession(originalTabId))
+            browserController.attachSelectedBrowserEngineView(
+                FrameLayout(activity).also { host ->
+                    activity.addContentView(
+                        host,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
+                },
+            )
+            browserController.reportSelectedGeckoMediaStateForTesting(
+                GeckoMediaSessionState(
+                    isActive = true,
+                    isPlaying = true,
+                    isFullscreen = true,
+                    videoTrackCount = 1,
+                    videoWidth = 1_280,
+                    videoHeight = 720,
+                ),
+            )
             browserController.updateInactiveTabLifetime(InactiveTabLifetime.Immediately)
             browserController.onStart()
             browserController.prepareForPictureInPicture()
             browserController.onStop(isInPictureInPictureMode = false)
+            assertTrue(
+                "Tab must survive onStop while PiP transition is pending",
+                browserController.tabs.any { it.id == originalTabId },
+            )
         }
 
-        SystemClock.sleep(2_500L)
+        val deadline = SystemClock.elapsedRealtime() + 8_000L
+        var originalCleared = false
+        while (SystemClock.elapsedRealtime() < deadline) {
+            activityRule.scenario.onActivity {
+                originalCleared = browserController.tabs.none { it.id == originalTabId }
+            }
+            if (originalCleared) break
+            SystemClock.sleep(100L)
+        }
 
         activityRule.scenario.onActivity {
             assertFalse(browserController.tabs.any { it.id == originalTabId })
             assertTrue(browserController.tabs.single().isFreshBlankTab)
         }
+    }
+
+    private class PipStubSession(
+        override val tabId: String,
+    ) : AndroidBrowserEngineSessionPort {
+        override fun createView(context: Context): View = View(context)
+
+        override fun releaseView(view: View) = Unit
+
+        override fun execute(command: BrowserEngineCommand) = Unit
+
+        override fun awaitContentPresented(listener: () -> Unit) = Unit
+
+        override fun capturePreview(
+            targetWidthPx: Int,
+            visibleViewHeightPx: Int,
+            maximumTargetHeightPx: Int,
+            onComplete: (Bitmap?) -> Unit,
+        ): BrowserEnginePreviewCapture? = null
+
+        override fun findInPage(
+            query: String,
+            forward: Boolean,
+            onComplete: (GeckoFindResult?) -> Unit,
+        ) = onComplete(null)
+
+        override fun clearFindInPage() = Unit
+
+        override fun printPage(): Boolean = false
+
+        override fun setDesktopMode(enabled: Boolean) = Unit
+
+        override fun setActive(active: Boolean) = Unit
+
+        override fun setMediaStateListener(listener: GeckoMediaSessionStateListener?) = Unit
+
+        override fun setScrollListener(listener: BrowserEngineScrollListener?) = Unit
+
+        override fun setContentTargetListener(listener: BrowserContentTargetListener?) = Unit
+
+        override fun setNavigationRequestListener(listener: GeckoNavigationRequestListener?) = Unit
+
+        override fun setVideoAutoplayBlocked(blocked: Boolean) = Unit
+
+        override fun setAudioMuted(muted: Boolean) = Unit
+
+        override fun executeMediaCommand(command: GeckoMediaCommand) = Unit
+
+        override fun seekMedia(positionMillis: Long) = Unit
+
+        override fun goToHistoryIndex(index: Int) = Unit
+
+        override fun historyUrlAtOffset(offset: Int): String? = null
+
+        override fun extractPageForReader(onComplete: (String?) -> Unit) = onComplete(null)
+
+        override fun updatePrivacyPolicy(
+            policy: GeckoPrivacyPolicy,
+            reloadOnCookiePermissionChange: Boolean,
+            onReady: () -> Unit,
+        ) = onReady()
     }
 }

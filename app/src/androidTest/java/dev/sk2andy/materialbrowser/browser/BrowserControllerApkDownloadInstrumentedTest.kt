@@ -16,6 +16,7 @@ import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.DownloadRepository
 import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
 import dev.sk2andy.materialbrowser.data.DownloadStatus
+import dev.sk2andy.materialbrowser.dismissNotRespondingDialogForTests
 import dev.sk2andy.materialbrowser.grantNotificationPermissionForTests
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -288,6 +289,7 @@ class BrowserControllerApkDownloadInstrumentedTest {
             if (linkCenterPx == 0f) SystemClock.sleep(POLL_INTERVAL_MILLIS)
         }
         check(linkCenterPx > 0f) { "Preview WebView was never laid out" }
+        dismissNotRespondingDialogForTests()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val downTime = SystemClock.uptimeMillis()
         listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { action ->

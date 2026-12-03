@@ -166,6 +166,10 @@ class CandySubscriptionClientTest {
         val defaultLikeClient = CandySubscriptionClient.newHttpClient()
         assertFalse(defaultLikeClient.followRedirects)
         assertFalse(defaultLikeClient.followSslRedirects)
+        assertEquals(SsrfSafeOkHttp.DEFAULT_CALL_TIMEOUT_MS.toInt(), defaultLikeClient.callTimeoutMillis)
+
+        val customTimeoutClient = SsrfSafeOkHttp.newClient(callTimeoutMs = 5_000L)
+        assertEquals(5_000, customTimeoutClient.callTimeoutMillis)
 
         listOf(301, 302, 307, 308).forEach { redirectCode ->
             val redirectClient = mockClient { request ->

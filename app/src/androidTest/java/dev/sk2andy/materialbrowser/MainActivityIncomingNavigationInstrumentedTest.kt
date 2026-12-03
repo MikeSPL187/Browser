@@ -28,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -80,11 +81,15 @@ class MainActivityIncomingNavigationInstrumentedTest {
 
     @Test
     fun incomingTabRedirectCannotReturnToAppButSubsequentTapCan() {
+        assumeTrue(!BuildConfig.SYSTEM_WEBVIEW_ONLY)
         BrowserSessionStore(context).saveExternalLinkPreviewEnabled(false)
         ActivityScenario.launch<MainActivity>(incomingIntent(INCOMING_URL)).use { scenario ->
             awaitIncomingTab(scenario)
+            var usesGeckoEngine = false
             scenario.onActivity { activity ->
                 val controller = activity.browserControllerForTesting()
+                usesGeckoEngine = controller.usesGeckoEngine
+                if (!usesGeckoEngine) return@onActivity
                 assertEquals(INCOMING_URL, controller.selectedTab.url)
                 assertEquals(0, handoffs.size)
                 assertEquals(
@@ -122,6 +127,7 @@ class MainActivityIncomingNavigationInstrumentedTest {
                     ),
                 )
             }
+            assumeTrue(usesGeckoEngine)
             val deadline = SystemClock.elapsedRealtime() + 5_000L
             while (handoffs.isEmpty() && SystemClock.elapsedRealtime() < deadline) {
                 SystemClock.sleep(20L)

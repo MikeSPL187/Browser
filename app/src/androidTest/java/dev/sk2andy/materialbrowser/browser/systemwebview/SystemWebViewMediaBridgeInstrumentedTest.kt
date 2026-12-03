@@ -12,6 +12,7 @@ import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPor
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommands
+import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineEventType
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -42,7 +43,9 @@ class SystemWebViewMediaBridgeInstrumentedTest {
     @Test
     fun documentMediaEventsReachEngineSessionListener() {
         val reported = AtomicReference<GeckoMediaSessionState>()
+        val pageCommitted = CountDownLatch(1)
         val ready = CountDownLatch(1)
+        val webViewRef = AtomicReference<WebView>()
 
         activityRule.scenario.onActivity { activity ->
             val createdFactory = SystemWebViewBrowserEngineFactory(activity)
@@ -52,7 +55,11 @@ class SystemWebViewMediaBridgeInstrumentedTest {
                 profileId = PROFILE_ID,
                 isPrivate = false,
                 contentKind = BrowserEngineContentKind.RegularTab,
-                eventSink = BrowserEngineEventSink {},
+                eventSink = BrowserEngineEventSink { event ->
+                    if (event.type == BrowserEngineEventType.NavigationCommitted) {
+                        pageCommitted.countDown()
+                    }
+                },
             )
             session = createdSession
             createdSession.setMediaStateListener(
@@ -64,7 +71,7 @@ class SystemWebViewMediaBridgeInstrumentedTest {
                 },
             )
             val host = createdSession.createView(activity)
-            val webView = requireNotNull(host.findWebView())
+            val webView = requireNotNull(host.findWebView()).also(webViewRef::set)
             activity.setContentView(host)
             webView.loadDataWithBaseURL(
                 "https://media.test/",
@@ -73,19 +80,18 @@ class SystemWebViewMediaBridgeInstrumentedTest {
                 "utf-8",
                 null,
             )
-            webView.postDelayed(
-                {
-                    webView.evaluateJavascript(
-                        """
-                            (() => {
-                              const video = document.querySelector('video');
-                              video.dispatchEvent(new Event('loadedmetadata'));
-                            })()
-                        """.trimIndent(),
-                        null,
-                    )
-                },
-                500,
+        }
+
+        assertTrue("Page navigation did not commit", pageCommitted.await(10, TimeUnit.SECONDS))
+        activityRule.scenario.onActivity {
+            requireNotNull(webViewRef.get()).evaluateJavascript(
+                """
+                    (() => {
+                      const video = document.querySelector('video');
+                      video.dispatchEvent(new Event('loadedmetadata'));
+                    })()
+                """.trimIndent(),
+                null,
             )
         }
 

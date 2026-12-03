@@ -66,13 +66,17 @@ internal enum class GeckoDownloadFailure {
 }
 
 internal object GeckoDownloadResponseRules {
+    fun isLocalDownloadUri(uri: String): Boolean =
+        uri.startsWith("blob:", ignoreCase = true) ||
+            uri.startsWith("data:", ignoreCase = true)
+
     fun shouldRejectStatus(
         uri: String,
         statusCode: Int,
         allowHttpErrors: Boolean,
     ): Boolean {
         if (allowHttpErrors || statusCode in 200..299) return false
-        return statusCode != 0 || !uri.startsWith("blob:", ignoreCase = true)
+        return statusCode != 0 || !isLocalDownloadUri(uri)
     }
 
     /** Formats a fallback Content-Disposition safely without header-parameter or CR/LF injection. */

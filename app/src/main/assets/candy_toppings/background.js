@@ -98,14 +98,24 @@ async function authorizeDocument(message, sender) {
   return record;
 }
 
+function postToPort(port, message, requireActiveNative = false) {
+  if (!port || (requireActiveNative && nativePort !== port)) return false;
+  try {
+    port.postMessage(message);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function notifyDocumentDisconnected(authorization, scriptId) {
   if (!nativePort || !authorization) return;
-  nativePort.postMessage({
+  postToPort(nativePort, {
     type: "document-disconnected",
     protocolVersion: PROTOCOL_VERSION,
     scriptId,
     ...authorization,
-  });
+  }, true);
 }
 
 function tryInstallListeners() {
@@ -235,14 +245,14 @@ async function reconcile(port, message) {
     if (updated.length > 0) await browser.userScripts.update(updated);
     if (added.length > 0) await browser.userScripts.register(added);
     markReconciled();
-    port.postMessage({ type: "ready", protocolVersion: PROTOCOL_VERSION, revision: message.revision });
+    postToPort(port, { type: "ready", protocolVersion: PROTOCOL_VERSION, revision: message.revision }, true);
   } catch (error) {
-    port.postMessage({
+    postToPort(port, {
       type: "failed",
       protocolVersion: PROTOCOL_VERSION,
       revision: message.revision,
       reason: String(error).slice(0, 512),
-    });
+    }, true);
   }
 }
 
@@ -276,7 +286,9 @@ function connect() {
   port.onMessage.addListener((message) => {
     reconnectAttempt = 0;
     if (message?.type === "reconcile") {
-      reconciliationQueue = reconciliationQueue.then(() => reconcile(port, message));
+      reconciliationQueue = reconciliationQueue
+        .catch(() => {})
+        .then(() => reconcile(port, message));
     } else if (message?.type === "bridge-response" && Number.isSafeInteger(message.bridgeId)) {
       const pending = pendingBridgeRequests.get(message.bridgeId);
       if (!pending) return;
@@ -291,7 +303,7 @@ function connect() {
       for (const entry of userScriptPorts.values()) {
         if (entry.scriptId !== message.scriptId) continue;
         if (targetScope && entry.authorization.storageScope !== targetScope) continue;
-        entry.port.postMessage({
+        postToPort(entry.port, {
           type: "values-updated",
           scriptId: message.scriptId,
           values: message.values,
@@ -300,8 +312,9 @@ function connect() {
     } else if (message?.type === "menu-invoke" && Number.isSafeInteger(message.geckoTabId) &&
         Number.isSafeInteger(message.frameId) && typeof message.documentId === "string" &&
         typeof message.scriptId === "string" && typeof message.commandId === "string") {
-      userScriptPorts.get(portKey(message.geckoTabId, message.frameId,
-        message.documentId, message.scriptId))?.port.postMessage({
+      const targetEntry = userScriptPorts.get(portKey(message.geckoTabId, message.frameId,
+        message.documentId, message.scriptId));
+      postToPort(targetEntry?.port, {
         type: "menu-invoke",
         scriptId: message.scriptId,
         commandId: message.commandId,

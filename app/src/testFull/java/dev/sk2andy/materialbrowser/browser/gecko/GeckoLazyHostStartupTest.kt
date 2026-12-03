@@ -1,6 +1,11 @@
 package dev.sk2andy.materialbrowser.browser.gecko
 
+import dev.sk2andy.materialbrowser.browser.BrowserViewportRect
+import dev.sk2andy.materialbrowser.browser.TextInputOcclusionProbeMode
+import dev.sk2andy.materialbrowser.browser.TextInputOcclusionProbeResult
 import dev.sk2andy.materialbrowser.browser.engine.CandyPrivacyHostContract
+import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
+import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParseResult
@@ -13,8 +18,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 
 class GeckoLazyHostStartupTest {
@@ -109,6 +116,92 @@ class GeckoLazyHostStartupTest {
 
         privacyEdge.failEnsureBuiltIn(IllegalStateException("failed"))
         assertEquals(false, readyResult)
+    }
+
+    @Test
+    fun `privacy host fail does not recurse on reentrant update or inline video and drains pending callbacks without CME`() {
+        val privacyEdge = FakePrivacyHostEdge()
+        val privacyHost = GeckoViewPrivacyHostRuntime(
+            edge = privacyEdge,
+            initializationBarrier = null,
+        )
+        var failure1Calls = 0
+        var failure2Calls = 0
+        var readerCompleted = false
+        var readerPayload: String? = "unset"
+        var occlusionResult: TextInputOcclusionProbeResult? = null
+        var pipRestoreResult: Boolean? = null
+        var inlineVideoResult: Boolean? = null
+        var reentrantInlineVideoResult: Boolean? = null
+        var reentrantPolicyReadyCalls = 0
+
+        lateinit var binding1: GeckoPrivacyBinding
+        lateinit var binding2: GeckoPrivacyBinding
+
+        binding1 = privacyHost.bindHandle(
+            session = FakePrivacySessionHandle(),
+            policy = GeckoPrivacyPolicy.Disabled,
+            sink = GeckoPrivacyEventSink { },
+            onScrollMetrics = {},
+            onMainFrameResponse = {},
+            onInlineVideoState = {},
+            onInlineVideoOpenRequest = {},
+            onInlineVideoGestureHaptic = {},
+            onBound = {},
+            onFailure = {
+                failure1Calls++
+                // Mirrors Nightly crash loop: onFailure synchronously re-enters runWhenReady via
+                // setInlineVideoPresentation + update, and also closes a sibling binding during fail().
+                binding1.setInlineVideoPresentation(identity = null, expected = false) { accepted ->
+                    reentrantInlineVideoResult = accepted
+                }
+                binding1.update(GeckoPrivacyPolicy.Disabled) {
+                    reentrantPolicyReadyCalls++
+                }
+                binding2.close()
+            },
+        )
+        binding2 = privacyHost.bindHandle(
+            session = FakePrivacySessionHandle(),
+            policy = GeckoPrivacyPolicy.Disabled,
+            sink = GeckoPrivacyEventSink { },
+            onScrollMetrics = {},
+            onMainFrameResponse = {},
+            onInlineVideoState = {},
+            onInlineVideoOpenRequest = {},
+            onInlineVideoGestureHaptic = {},
+            onBound = {},
+            onFailure = { failure2Calls++ },
+        )
+
+        binding1.extractPageForReader { payload ->
+            readerCompleted = true
+            readerPayload = payload
+        }
+        binding1.probeTextInputOcclusion(
+            viewportRect = BrowserViewportRect(0f, 0f, 100f, 200f),
+            mode = TextInputOcclusionProbeMode.FocusedTextInput,
+        ) { result ->
+            occlusionResult = result
+        }
+        binding1.restorePictureInPicturePresentation { restored ->
+            pipRestoreResult = restored
+        }
+        binding1.setInlineVideoPresentation(identity = null, expected = false) { accepted ->
+            inlineVideoResult = accepted
+        }
+
+        privacyEdge.failEnsureBuiltIn(IllegalStateException("Candy Privacy host timed out"))
+
+        assertEquals(1, failure1Calls)
+        assertEquals(1, failure2Calls)
+        assertTrue(readerCompleted)
+        assertNull(readerPayload)
+        assertEquals(TextInputOcclusionProbeResult.NoFocusedTextInput, occlusionResult)
+        assertEquals(false, pipRestoreResult)
+        assertEquals(false, inlineVideoResult)
+        assertEquals(false, reentrantInlineVideoResult)
+        assertEquals(1, reentrantPolicyReadyCalls)
     }
 
     @Test
@@ -277,13 +370,25 @@ class GeckoLazyHostStartupTest {
             scheduledTimeouts.remove(action)
         }
 
-        override fun createDomProbe(): GeckoDomProbeRequest =
-            error("Not used by startup test")
+        override fun nowUptimeMillis(): Long = 0L
 
-        override fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest =
-            error("Not used by startup test")
+        override fun createDomProbe(): GeckoDomProbeRequest? = null
+
+        override fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest? = null
 
         override fun logError(tag: String, message: String, error: Throwable) = Unit
+    }
+
+    private class FakePrivacySessionHandle(
+        override val isPrivate: Boolean = false,
+    ) : GeckoPrivacySessionHandle {
+        override fun loadUri(uri: String) = Unit
+        override fun setMessageDelegate(
+            extension: WebExtension,
+            delegate: WebExtension.MessageDelegate?,
+            nativeApp: String,
+        ) = Unit
+        override fun matches(session: GeckoSession?): Boolean = false
     }
 
     private class InMemoryDefaultExtensionStateStore : GeckoDefaultExtensionStateStore {

@@ -142,14 +142,18 @@ internal class SsrfSafeDns(
 }
 
 internal object SsrfSafeOkHttp {
+    internal const val DEFAULT_CALL_TIMEOUT_MS = 30_000L
+
     fun newClient(
         connectTimeoutMs: Long = CandySubscriptionRules.CONNECT_TIMEOUT_MS.toLong(),
         readTimeoutMs: Long = CandySubscriptionRules.READ_TIMEOUT_MS.toLong(),
+        callTimeoutMs: Long = DEFAULT_CALL_TIMEOUT_MS,
         dns: Dns = SsrfSafeDns(),
     ): OkHttpClient = OkHttpClient.Builder()
         .dns(dns)
         .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
         .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()

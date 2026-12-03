@@ -10,6 +10,8 @@ import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.CancellationSignal
 import android.service.autofill.AutofillService
 import android.service.autofill.Dataset
@@ -26,6 +28,8 @@ import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVa
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * System Android [AutofillService] backed by Vola's local encrypted credential vault
@@ -62,7 +66,20 @@ class VolaAutofillService : AutofillService() {
         }
 
         val parsed = VolaAutofillParser.parse(VolaAutofillStructureAdapter.from(structure))
-        val target = AutofillMatchRules.resolveTarget(parsed, selfPackageName = packageName)
+        val callerSigning = if (
+            parsed.webDomain != null &&
+            !parsed.packageName.equals(packageName, ignoreCase = true)
+        ) {
+            VolaAutofillPackageVerifier.signingInfoFor(this, parsed.packageName)
+        } else {
+            CallerSigningInfo(emptySet(), hasMultipleSigners = false)
+        }
+        val target = AutofillMatchRules.resolveTarget(
+            form = parsed,
+            selfPackageName = packageName,
+            callingSigningDigestsSha256 = callerSigning.digestsSha256,
+            hasMultipleSigners = callerSigning.hasMultipleSigners,
+        )
         val isUnlocked = CredentialVaultSession.isOpen(vault)
 
         when (
@@ -104,6 +121,55 @@ class VolaAutofillService : AutofillService() {
         // Credential saving stays governed by Vola's in-browser vault flow rather than
         // silent third-party capture requests.
         callback.onFailure(null)
+    }
+}
+
+/** Signing certificate SHA-256 digests reported by Android's [PackageManager] for a caller. */
+internal data class CallerSigningInfo(
+    val digestsSha256: Set<String>,
+    val hasMultipleSigners: Boolean,
+)
+
+/**
+ * Extracts APK signing certificate SHA-256 digests from Android's [PackageManager] so
+ * [AutofillMatchRules.resolveTarget] can verify trusted browsers before honoring `webDomain`.
+ */
+internal object VolaAutofillPackageVerifier {
+    fun signingInfoFor(context: Context, packageName: String?): CallerSigningInfo {
+        val pkg = packageName?.trim()?.takeIf(String::isNotEmpty)
+            ?: return CallerSigningInfo(emptySet(), hasMultipleSigners = false)
+        val packageInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    pkg,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+        }.getOrNull() ?: return CallerSigningInfo(emptySet(), hasMultipleSigners = false)
+
+        val signingInfo = packageInfo.signingInfo
+            ?: return CallerSigningInfo(emptySet(), hasMultipleSigners = false)
+        val hasMultipleSigners = signingInfo.hasMultipleSigners()
+        val signatures = if (hasMultipleSigners) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo.signingCertificateHistory
+        }.orEmpty()
+        if (signatures.isEmpty()) return CallerSigningInfo(emptySet(), hasMultipleSigners)
+
+        val digests = signatures.mapNotNullTo(LinkedHashSet()) { signature ->
+            runCatching {
+                val hash = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                hash.joinToString(separator = "") { byte -> "%02x".format(Locale.ROOT, byte) }
+            }.getOrNull()
+        }
+        return CallerSigningInfo(
+            digestsSha256 = digests,
+            hasMultipleSigners = hasMultipleSigners,
+        )
     }
 }
 

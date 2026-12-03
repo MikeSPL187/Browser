@@ -67,6 +67,15 @@ class SymbolicateTest(unittest.TestCase):
         self.assertEqual(blocks[0][0], "symbolication failed: 403")
         self.assertEqual(blocks[0][1], "#00 libxul.so pc 0495dd78")
 
+    def test_unexpected_json_payload_falls_back_to_raw_frames(self):
+        for payload in ({}, {"error": "bad"}, {"results": []}, {"results": [{}]}, []):
+            with self.subTest(payload=payload):
+                blocks = symbolicate.symbolicate(JOURNAL, fetch=lambda body, p=payload: p)
+                self.assertEqual(len(blocks), 1)
+                self.assertTrue(blocks[0][0].startswith("symbolication failed:"))
+                self.assertEqual(blocks[0][1], "#00 libxul.so pc 0495dd78")
+                self.assertEqual(blocks[0][2], "#01 libxul.so pc 0759567d")
+
     def test_text_without_build_ids_has_no_backtrace(self):
         self.assertEqual(symbolicate.symbolicate("java.lang.IllegalStateException\n\tat a.b(c.kt:1)"), [])
 

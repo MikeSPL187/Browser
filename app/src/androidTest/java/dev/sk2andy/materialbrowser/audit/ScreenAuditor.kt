@@ -172,8 +172,13 @@ internal class ScreenAuditor(
                 if (first.isAncestorOf(second) || second.isAncestorOf(first)) continue
                 // A menu or a dialog is a window of its own above the page: that is no conflict.
                 if (first.rootKey() != second.rootKey()) continue
-                // Content scrolling under a floating bar can still be scrolled clear of it.
-                if (first.canScrollFurther() || second.canScrollFurther()) continue
+                // Content scrolling under a floating bar can still be scrolled clear of it, but
+                // two controls inside the same scroll container move together and stay overlapped.
+                val firstScrollId = first.nearestVerticalScrollContainerId()
+                val secondScrollId = second.nearestVerticalScrollContainerId()
+                if (firstScrollId != secondScrollId && (first.canScrollFurther() || second.canScrollFurther())) {
+                    continue
+                }
                 val a = first.boundsOnScreen()
                 val b = second.boundsOnScreen()
                 val overlap = a.intersect(b)
@@ -356,6 +361,18 @@ private fun SemanticsNode.scrollRoom(): ScrollRoom {
         current = current.parent
     }
     return ScrollRoom(back = false, forward = false)
+}
+
+/** The id of the nearest vertical scroll container enclosing the node, if any. */
+private fun SemanticsNode.nearestVerticalScrollContainerId(): Int? {
+    var current = parent
+    while (current != null) {
+        if (current.config.contains(SemanticsProperties.VerticalScrollAxisRange)) {
+            return current.id
+        }
+        current = current.parent
+    }
+    return null
 }
 
 /** Whether a vertical scroll container around the node can still move it. */

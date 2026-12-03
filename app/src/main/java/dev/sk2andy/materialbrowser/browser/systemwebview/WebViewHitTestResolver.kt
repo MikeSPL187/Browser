@@ -9,6 +9,11 @@ internal object WebViewHitTestResolver {
         hitType == WebView.HitTestResult.IMAGE_TYPE ||
         hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
 
+    fun needsFocusNodeHref(hitType: Int, extra: String?): Boolean =
+        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+            ((hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hitType == WebView.HitTestResult.IMAGE_TYPE) && extra.isNullOrBlank())
+
     fun resolve(
         hitType: Int,
         extra: String?,

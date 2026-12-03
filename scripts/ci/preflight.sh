@@ -5,7 +5,9 @@
 # Usage: scripts/ci/preflight.sh [--fast]   --fast (or VOLA_PREFLIGHT=fast) skips Gradle.
 # .githooks/pre-push runs it; `git push --no-verify` skips it when there is a reason to.
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(git -C "$script_dir" rev-parse --show-toplevel)"
+cd "$repo_root" || exit 1
 
 fast=false
 [ "${1:-}" = "--fast" ] || [ "${VOLA_PREFLIGHT:-}" = "fast" ] && fast=true
@@ -27,13 +29,23 @@ step() {
 
 git fetch --quiet origin main 2>/dev/null || echo "(no fetch: tokens compare with the local origin/main)"
 # Lines this branch adds, as CI sees them in the pull request: from where it left main.
-base="$(git merge-base HEAD origin/main)"
+base=""
+for ref in origin/main main HEAD^1; do
+  if git rev-parse --verify --quiet "$ref" >/dev/null 2>&1; then
+    base="$(git merge-base HEAD "$ref" 2>/dev/null || true)"
+    [ -n "$base" ] && break
+  fi
+done
 
 # Quality gates: every gate the script offers, as in build.yml.
 gates="$(python3 scripts/ci/quality_gates.py -h | grep -o '{[^}]*}' | head -n 1 | tr -d '{}' | tr ',' ' ')"
 for gate in $gates; do
   if [ "$gate" = tokens ] || [ "$gate" = literals ]; then
-    step "gate $gate" python3 scripts/ci/quality_gates.py "$gate" --base "$base"
+    if [ -n "$base" ]; then
+      step "gate $gate" python3 scripts/ci/quality_gates.py "$gate" --base "$base"
+    else
+      echo "(skipping gate $gate: no merge-base found against origin/main, main, or HEAD^1)"
+    fi
   else
     step "gate $gate" python3 scripts/ci/quality_gates.py "$gate"
   fi

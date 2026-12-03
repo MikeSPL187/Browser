@@ -119,6 +119,8 @@ class DownloadSafetyGateTest {
     fun `hosts are named without www and only when the address has one`() {
         assertEquals("files.example", DownloadSafetyGate.hostOf("https://www.files.example/a"))
         assertEquals("files.example", DownloadSafetyGate.hostOf("https://www.files.example/a[1].apk"))
+        assertEquals("malware.example", DownloadSafetyGate.hostOf("https://apple.com@malware.example/payload.apk"))
+        assertEquals("files.example", DownloadSafetyGate.hostOf("https://user:pass@www.files.example:8443/app.apk"))
         assertTrue(DownloadSafetyGate.hostOf("https://аррӏе.com/a[1].apk")?.startsWith("xn--") == true)
         assertNull(DownloadSafetyGate.hostOf("blob:https://files.example/1"))
         assertNull(DownloadSafetyGate.hostOf(null))

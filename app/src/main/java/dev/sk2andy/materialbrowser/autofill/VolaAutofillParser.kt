@@ -6,6 +6,7 @@
 
 package dev.sk2andy.materialbrowser.autofill
 
+import com.google.common.net.InternetDomainName
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import java.net.IDN
 import java.util.Locale
@@ -435,10 +436,144 @@ internal object VolaAutofillParser {
 }
 
 /**
+ * Pure, JVM-testable verification rule for which calling Android packages may supply a
+ * `webDomain`/`webScheme` in an Autofill `AssistStructure`.
+ *
+ * Only Vola itself or an explicitly allowlisted browser verified by BOTH package name AND
+ * official release APK signing certificate SHA-256 digest is permitted to request HTTPS web
+ * credentials; all other callers are rejected so a zero-permission native app cannot spoof
+ * `webDomain` to exfiltrate web vault logins.
+ */
+internal object TrustedAutofillBrowsers {
+    private const val SHA256_HEX_LENGTH = 64
+
+    /**
+     * Pinned official release browser packages mapped to their lowercase 64-hex-char SHA-256 APK
+     * signing certificate digests (no colons).
+     */
+    internal val TRUSTED_BROWSER_SIGNING_DIGESTS: Map<String, Set<String>> = mapOf(
+        "com.android.chrome" to setOf(
+            "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+        ),
+        "com.chrome.beta" to setOf(
+            "da633d34b69e63ae2103b49d53ce052fc5f7f3c53aab94fdc2a208bdfd14249c",
+            "3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a",
+        ),
+        "com.chrome.dev" to setOf(
+            "9044ee5fee4bbc5e21dd44665431c4eb1f1f71a32716a0bc927bcbb39233cabf",
+            "3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a",
+        ),
+        "com.chrome.canary" to setOf(
+            "2019dfa1fb23efbf70c5bcd1443c5beab04f3f2ff4366e9ac1e3457639a24cfc",
+        ),
+        "org.mozilla.firefox" to setOf(
+            "a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04",
+        ),
+        "org.mozilla.firefox_beta" to setOf(
+            "a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04",
+        ),
+        "org.mozilla.fenix" to setOf(
+            "5004779088e7f988d5bc5cc5f8798febf4f8cd084a1b2a46efd4c8ee4aeaf211",
+        ),
+        "org.mozilla.focus" to setOf(
+            "6203a473be36d64ee37f87fa500edbc79eab930610ab9b9fa4ca7d5c1f1b4ffc",
+        ),
+        "com.brave.browser" to setOf(
+            "9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac",
+        ),
+        "com.brave.browser_beta" to setOf(
+            "9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac",
+        ),
+        "com.brave.browser_nightly" to setOf(
+            "9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac",
+        ),
+        "com.microsoft.emmx" to setOf(
+            "01e1999710a82c2749b4d50c445dc85d670b6136089d0a766a73827c82a1eac9",
+        ),
+        "com.duckduckgo.mobile.android" to setOf(
+            "bb7bb31c573c46a1da7fc5c528a6acf432108456feec50810c7f33694eb3d2d4",
+        ),
+        "com.sec.android.app.sbrowser" to setOf(
+            "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42",
+        ),
+        "com.sec.android.app.sbrowser.beta" to setOf(
+            "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42",
+        ),
+        "com.vivaldi.browser" to setOf(
+            "e8a78544655ba8c09817f732768f5689b1662ec4b2bc5a0bc0ec138d33ca3d1e",
+        ),
+        "com.opera.browser" to setOf(
+            "5d6afbf87f652af04647ada0df634cf22370900b164b09d50bd23aa2cb5285b8",
+        ),
+        "com.opera.mini.native" to setOf(
+            "57acbc525f1b2ebd19196cd6f014397cc910fd18841e0ae850febc3e1e593ff2",
+        ),
+        "app.vanadium.browser" to setOf(
+            "c6adb8b83c6d4c17d292afde56fd488a51d316ff8f2c11c5410223bff8a7dbb3",
+        ),
+        "com.yandex.browser" to setOf(
+            "aca405ded8b25cb2e8c6da69425d2b4307d087c1276fc06ad5942731ccc51dba",
+        ),
+    )
+
+    fun normalizeDigest(raw: String): String? {
+        val cleaned = buildString(SHA256_HEX_LENGTH) {
+            for (ch in raw) {
+                when {
+                    ch == ':' || ch.isWhitespace() -> Unit
+                    ch in '0'..'9' -> append(ch)
+                    ch in 'a'..'f' -> append(ch)
+                    ch in 'A'..'F' -> append(ch.lowercaseChar())
+                    else -> return null
+                }
+            }
+        }
+        return cleaned.takeIf { it.length == SHA256_HEX_LENGTH }
+    }
+
+    /**
+     * Returns `true` only when [callingPackageName] is either [selfPackageName] (Vola's own
+     * package) or an allowlisted trusted browser whose APK signing certificate SHA-256 digest(s)
+     * match [allowlist].
+     *
+     * When [hasMultipleSigners] is `true`, EVERY active signer digest must be in the pinned set so
+     * an untrusted co-signer cannot bypass verification. When `false`, [callingSigningDigestsSha256]
+     * holds the single signer (or Android's verified v3 signing rotation lineage) and at least one
+     * normalized digest must match.
+     */
+    fun isTrustedWebDomainCaller(
+        callingPackageName: String?,
+        callingSigningDigestsSha256: Set<String>,
+        selfPackageName: String? = null,
+        hasMultipleSigners: Boolean = false,
+        allowlist: Map<String, Set<String>> = TRUSTED_BROWSER_SIGNING_DIGESTS,
+    ): Boolean {
+        val pkg = callingPackageName?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+            ?: return false
+        val selfPkg = selfPackageName?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+        if (selfPkg != null && pkg == selfPkg) return true
+        val expectedDigests = allowlist[pkg]?.mapNotNull(::normalizeDigest)?.toSet()
+            ?.takeIf(Set<String>::isNotEmpty)
+            ?: return false
+        if (callingSigningDigestsSha256.isEmpty()) return false
+        val normalizedActual = callingSigningDigestsSha256.mapNotNull(::normalizeDigest)
+        if (normalizedActual.isEmpty()) return false
+        return if (hasMultipleSigners) {
+            normalizedActual.size == callingSigningDigestsSha256.size &&
+                normalizedActual.all { it in expectedDigests }
+        } else {
+            normalizedActual.any { it in expectedDigests }
+        }
+    }
+}
+
+/**
  * Strict credential-matching and fill-gating rules for [VolaAutofillService]:
- * - HTTPS web domains match only exact host or same registrable domain (respecting multi-label
- *   public suffixes and shared-hosting domains) and NEVER leak HTTPS credentials to `http://` or
- *   other non-HTTPS schemes.
+ * - HTTPS web domains are honored ONLY from Vola itself or an allowlisted trusted browser verified
+ *   by both package name and APK signing certificate SHA-256 digest.
+ * - HTTPS web domains match only exact host or same registrable domain via the full Public Suffix
+ *   List (including private multi-tenant hosting suffixes) and NEVER leak HTTPS credentials to
+ *   `http://` or other non-HTTPS schemes.
  * - Native Android apps match ONLY explicit `androidapp://<packageName>` origins (exact, never
  *   wildcard, never implicitly matched to unverified `https://` web domains).
  * - Locked vaults NEVER emit plaintext credentials.
@@ -460,34 +595,6 @@ internal object AutofillMatchRules {
         "com.android.settings",
     )
 
-    // Common multi-label public suffixes and multi-tenant hosting suffixes where two sibling
-    // subdomains belong to different entities and must never share credentials.
-    private val MULTI_LABEL_PUBLIC_SUFFIXES = setOf(
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "com.br", "net.br", "org.br", "gov.br",
-        "com.cn", "net.cn", "org.cn", "gov.cn",
-        "co.in", "net.in", "org.in", "gov.in",
-        "co.nz", "net.nz", "org.nz",
-        "co.kr", "or.kr", "go.kr",
-        "co.za", "org.za", "gov.za",
-        "co.il", "org.il",
-        "com.mx", "org.mx",
-        "com.tr", "org.tr",
-        "com.tw", "org.tw",
-        "com.hk", "org.hk",
-        "com.sg", "org.sg",
-        "com.ua", "org.ua", "net.ua", "kiev.ua",
-        "com.pl", "net.pl", "org.pl",
-        "com.ar", "org.ar",
-        "com.ru", "net.ru", "org.ru", "msk.ru", "spb.ru",
-        "github.io", "gitlab.io", "pages.dev", "web.app",
-        "firebaseapp.com", "appspot.com", "herokuapp.com",
-        "netlify.app", "vercel.app", "fly.dev", "onrender.com",
-        "workers.dev", "cloudfront.net", "amazonaws.com", "azurewebsites.net",
-    )
-
     fun gateDecision(
         transferLockActive: Boolean,
         vaultExists: Boolean,
@@ -502,14 +609,26 @@ internal object AutofillMatchRules {
 
     /**
      * Resolves a parsed autofill form into a strict [AutofillTarget], or `null` when the request
-     * uses an insecure scheme, invalid/wildcard domain, or blocked/self native package.
+     * uses an untrusted `webDomain` caller, insecure scheme, invalid/wildcard domain, or
+     * blocked/self native package.
      */
     fun <ID : Any> resolveTarget(
         form: ParsedAutofillForm<ID>,
         selfPackageName: String? = null,
+        callingSigningDigestsSha256: Set<String> = emptySet(),
+        hasMultipleSigners: Boolean = false,
+        trustedBrowserDigests: Map<String, Set<String>> = TrustedAutofillBrowsers.TRUSTED_BROWSER_SIGNING_DIGESTS,
     ): AutofillTarget? {
         val rawWebDomain = form.webDomain?.trim()?.takeIf(String::isNotEmpty)
         if (rawWebDomain != null) {
+            val trustedCaller = TrustedAutofillBrowsers.isTrustedWebDomainCaller(
+                callingPackageName = form.packageName,
+                callingSigningDigestsSha256 = callingSigningDigestsSha256,
+                selfPackageName = selfPackageName,
+                hasMultipleSigners = hasMultipleSigners,
+                allowlist = trustedBrowserDigests,
+            )
+            if (!trustedCaller) return null
             return resolveWebTarget(rawWebDomain, form.webScheme)
         }
         val rawPackage = form.packageName?.trim()?.takeIf(String::isNotEmpty) ?: return null
@@ -586,22 +705,15 @@ internal object AutofillMatchRules {
     }
 
     /**
-     * Computes the registrable domain for a canonical lowercase ASCII [host], or `null` when the
-     * host is an IP address, single-label name, or itself a public suffix.
+     * Computes the registrable domain for a canonical lowercase ASCII [host] via Guava's Public
+     * Suffix List (including private multi-tenant suffixes), or `null` when the host is an IP
+     * address, single-label name, itself a public suffix, or not under any listed public suffix.
      */
     fun registrableDomain(host: String): String? {
         if (!isValidAsciiHost(host) || isIpAddress(host)) return null
-        val labels = host.split('.')
-        if (labels.size < 2) return null
-        if (host in MULTI_LABEL_PUBLIC_SUFFIXES) return null
-
-        if (labels.size >= 3) {
-            val lastTwo = "${labels[labels.size - 2]}.${labels[labels.size - 1]}"
-            if (lastTwo in MULTI_LABEL_PUBLIC_SUFFIXES) {
-                return "${labels[labels.size - 3]}.$lastTwo"
-            }
-        }
-        return "${labels[labels.size - 2]}.${labels[labels.size - 1]}"
+        val domain = runCatching { InternetDomainName.from(host) }.getOrNull() ?: return null
+        if (domain.isPublicSuffix || !domain.isUnderPublicSuffix) return null
+        return domain.topPrivateDomain().toString()
     }
 
     private fun matchRank(login: VaultLogin, target: AutofillTarget): Int? {

@@ -3,12 +3,14 @@ package dev.sk2andy.materialbrowser.browser.credentials
 import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreBiometricKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultCrypto
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultKeyOutcome
+import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultOpenResult
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultSlotType
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -182,5 +184,89 @@ class VaultBiometricAuthTest {
         }
         assertEquals(VaultKeyOutcome.Refused, KeystoreBiometricKeyWrapper(decCipher2).unwrap(tampered))
         assertEquals(VaultKeyOutcome.Refused, KeystoreBiometricKeyWrapper(decCipher2).unwrap(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun `planUnlock selects DeviceCredentialOnly for device-credential-only Keystore keys even when biometrics are enrolled`() {
+        // Vault created via DeviceCredentialOnly (AUTH_DEVICE_CREDENTIAL key), then user enrolls biometrics.
+        assertEquals(
+            VaultUnlockPlan.Prompt(
+                primary = VaultAuthMode.DeviceCredentialOnly,
+                fallback = null,
+            ),
+            VaultAuthPlanner.planUnlock(
+                slotTypes = setOf(VaultSlotType.DEVICE, VaultSlotType.RECOVERY_PHRASE),
+                strongBiometricAvailable = true,
+                deviceCredentialAvailable = true,
+                deviceKeyAllowsBiometric = false,
+            ),
+        )
+        // If device credential is not available and key does not allow biometrics -> Unavailable.
+        assertEquals(
+            VaultUnlockPlan.Unavailable,
+            VaultAuthPlanner.planUnlock(
+                slotTypes = setOf(VaultSlotType.DEVICE, VaultSlotType.RECOVERY_PHRASE),
+                strongBiometricAvailable = true,
+                deviceCredentialAvailable = false,
+                deviceKeyAllowsBiometric = false,
+            ),
+        )
+        // Legacy key permitting AUTH_BIOMETRIC_STRONG still selects LegacyBiometricOrDevice.
+        assertEquals(
+            VaultUnlockPlan.Prompt(
+                primary = VaultAuthMode.LegacyBiometricOrDevice,
+                fallback = null,
+            ),
+            VaultAuthPlanner.planUnlock(
+                slotTypes = setOf(VaultSlotType.DEVICE, VaultSlotType.RECOVERY_PHRASE),
+                strongBiometricAvailable = true,
+                deviceCredentialAvailable = true,
+                deviceKeyAllowsBiometric = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldRetryWithDeviceCredential permits a single retry on NeedsAuthentication for DEVICE slot`() {
+        assertTrue(
+            VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                outcome = VaultOpenResult.NeedsAuthentication,
+                usedWrapperSlotType = VaultSlotType.DEVICE,
+                alreadyRetried = false,
+                deviceCredentialAvailable = true,
+            ),
+        )
+        assertFalse(
+            VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                outcome = VaultOpenResult.NeedsAuthentication,
+                usedWrapperSlotType = VaultSlotType.DEVICE,
+                alreadyRetried = true,
+                deviceCredentialAvailable = true,
+            ),
+        )
+        assertFalse(
+            VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                outcome = VaultOpenResult.NeedsAuthentication,
+                usedWrapperSlotType = VaultSlotType.BIOMETRIC,
+                alreadyRetried = false,
+                deviceCredentialAvailable = true,
+            ),
+        )
+        assertFalse(
+            VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                outcome = VaultOpenResult.NeedsAuthentication,
+                usedWrapperSlotType = VaultSlotType.DEVICE,
+                alreadyRetried = false,
+                deviceCredentialAvailable = false,
+            ),
+        )
+        assertFalse(
+            VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                outcome = VaultOpenResult.Refused,
+                usedWrapperSlotType = VaultSlotType.DEVICE,
+                alreadyRetried = false,
+                deviceCredentialAvailable = true,
+            ),
+        )
     }
 }

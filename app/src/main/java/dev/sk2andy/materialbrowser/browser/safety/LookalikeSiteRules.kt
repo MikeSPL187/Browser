@@ -52,7 +52,7 @@ object LookalikeSiteRules {
     }
 
     private fun hostOf(url: String): String? {
-        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return null
+        val parts = BrowserUriPolicy.parseHttpParts(url, allowUserInfo = true) ?: return null
         return normalizedHost(parts.asciiHost)
     }
 

@@ -15,8 +15,8 @@ trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 # HaGeZi is a delta against these generated/runtime assets. Refresh EasyList and uAssets first
 # whenever their pinned revisions change, then regenerate this asset in the same build update.
 
-curl --fail --location --silent --show-error "$SOURCE_URL" > "$TEMP_DIR/source.txt"
-curl --fail --location --silent --show-error "$LICENSE_URL" > "$TEMP_DIR/license.txt"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$SOURCE_URL" > "$TEMP_DIR/source.txt"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$LICENSE_URL" > "$TEMP_DIR/license.txt"
 ACTUAL_LICENSE_SHA256=$(sha256sum "$TEMP_DIR/license.txt" | cut -d ' ' -f 1)
 if [ "$ACTUAL_LICENSE_SHA256" != "$LICENSE_SHA256" ]; then
     echo "HaGeZi license SHA-256 mismatch: $ACTUAL_LICENSE_SHA256" >&2
@@ -45,7 +45,7 @@ python3 "$PROJECT_DIR/scripts/compile_hagezi_hosts.py" \
     printf '\n'
     printf '%s\n' 'Modification notice:'
     printf '%s\n' '- Exact host rules are validated, normalized, sorted, and deduplicated.'
-    printf '%s\n' '- Hosts already covered by Candy built-in, EasyList, or uAssets host rules are excluded.'
+    printf '%s\n' '- Hosts already covered by Vola built-in, EasyList, or uAssets host rules are excluded.'
     printf '%s\n' '- scripts/update_hagezi_hosts.sh and scripts/compile_hagezi_hosts.py are the transformation source.'
     printf '\n'
     cat "$TEMP_DIR/license.txt"

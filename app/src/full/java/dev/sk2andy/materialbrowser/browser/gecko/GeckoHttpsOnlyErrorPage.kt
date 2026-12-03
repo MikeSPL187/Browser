@@ -112,6 +112,22 @@ internal object GeckoHttpsOnlyErrorPage {
             .lowercase(Locale.ROOT)
     }
 
+    /** HTML `dir` attribute (`rtl` or `ltr`) derived from a BCP 47 language tag. */
+    fun htmlDirection(languageTag: String?): String {
+        val tag = languageTag?.trim().orEmpty()
+        if (tag.isEmpty()) return "ltr"
+        val locale = Locale.forLanguageTag(tag)
+        if (locale.script.lowercase(Locale.ROOT) in RTL_SCRIPTS) return "rtl"
+        return if (locale.language.lowercase(Locale.ROOT) in RTL_LANGUAGES) "rtl" else "ltr"
+    }
+
+    private val RTL_LANGUAGES = setOf(
+        "ar", "arc", "ckb", "dv", "fa", "he", "iw", "ji", "khw", "nqo", "ps", "sd", "ug", "ur", "yi",
+    )
+    private val RTL_SCRIPTS = setOf(
+        "adlm", "arab", "hebr", "mand", "nkoo", "rohg", "samr", "syrc", "thaa",
+    )
+
     /**
      * The page as v5 draws it (canvas «HttpsOnly»): the badge on its tile, the large title at the
      * start, what it means, a card saying reading is fine and typing is not, «Go back» filled under
@@ -123,9 +139,10 @@ internal object GeckoHttpsOnlyErrorPage {
         palettes: Pair<PaletteV5, PaletteV5> = defaultPalettesV5,
     ): String {
         fun withHost(text: String) = escape(text).replace(escape(HOST_MARKER), "<strong>${escape(host)}</strong>")
+        val direction = htmlDirection(strings.languageTag)
         return listOf(
             "<!DOCTYPE html>",
-            "<html lang=\"${escape(strings.languageTag)}\">",
+            "<html lang=\"${escape(strings.languageTag)}\" dir=\"$direction\">",
             "<head>",
             "<meta charset=\"utf-8\">",
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",

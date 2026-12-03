@@ -216,7 +216,8 @@ internal class GeckoBrowserEngineSessionFactory(
             tabId.isBlank() ||
             geckoSession.isOpen ||
             extensionSessionIdentities.containsKey(tabId) ||
-            preparedSessions.containsKey(tabId)
+            preparedSessions.containsKey(tabId) ||
+            adoptedSessions.containsKey(tabId)
         ) {
             return false
         }
@@ -362,18 +363,32 @@ internal class GeckoBrowserEngineSessionAdapter(
     override fun execute(command: BrowserEngineCommand) {
         if (closed) return
         when (command.type) {
-            BrowserEngineCommandType.Load -> load(requireNotNull(command.address))
-            BrowserEngineCommandType.ReplaceHistory -> replaceHistory(
-                requireNotNull(command.address),
-            )
-            BrowserEngineCommandType.RetryFailedPage -> retryFailedPage(
-                requireNotNull(command.address),
-            )
-            BrowserEngineCommandType.Back -> session.goBack()
-            BrowserEngineCommandType.Forward -> session.goForward()
-            BrowserEngineCommandType.Reload -> session.reload()
+            BrowserEngineCommandType.Load -> {
+                stopRequested = false
+                load(requireNotNull(command.address))
+            }
+            BrowserEngineCommandType.ReplaceHistory -> {
+                stopRequested = false
+                replaceHistory(requireNotNull(command.address))
+            }
+            BrowserEngineCommandType.RetryFailedPage -> {
+                stopRequested = false
+                retryFailedPage(requireNotNull(command.address))
+            }
+            BrowserEngineCommandType.Back -> {
+                stopRequested = false
+                session.goBack()
+            }
+            BrowserEngineCommandType.Forward -> {
+                stopRequested = false
+                session.goForward()
+            }
+            BrowserEngineCommandType.Reload -> {
+                stopRequested = false
+                session.reload()
+            }
             BrowserEngineCommandType.Stop -> {
-                stopRequested = true
+                stopRequested = previousState.isLoading
                 session.stop()
             }
             BrowserEngineCommandType.Close -> close()
@@ -616,7 +631,10 @@ internal class GeckoBrowserEngineSessionAdapter(
 
     @UiThread
     override fun goToHistoryIndex(index: Int) {
-        if (!closed) session.goToHistoryIndex(index)
+        if (!closed) {
+            stopRequested = false
+            session.goToHistoryIndex(index)
+        }
     }
 
     override fun historyUrlAtOffset(offset: Int): String? = if (closed) {
@@ -822,6 +840,7 @@ internal class GeckoBrowserEngineSessionAdapter(
         session.setFilePromptListener(null)
         session.setAndroidPermissionRequestListener(null)
         session.setContentPermissionRequestListener(null)
+        session.setNotificationPermissionDecisionProvider(null)
         session.setMediaPermissionRequestListener(null)
         session.setAuthPromptListener(null)
         session.setWebPromptListener(null)

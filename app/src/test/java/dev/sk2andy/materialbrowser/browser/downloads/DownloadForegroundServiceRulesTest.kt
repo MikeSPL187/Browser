@@ -51,4 +51,57 @@ class DownloadForegroundServiceRulesTest {
         assertEquals(0, DownloadForegroundServiceRules.clampActiveCount(0))
         assertEquals(3, DownloadForegroundServiceRules.clampActiveCount(3))
     }
+
+    @Test
+    fun `decideAction defers stop while initial foreground promotion is pending and tracks service instance`() {
+        assertEquals(
+            DownloadForegroundServiceRules.SyncAction.None,
+            DownloadForegroundServiceRules.decideAction(
+                runningCount = 0,
+                isServiceRunning = true,
+                isForegroundPromotionPending = true,
+            ),
+        )
+        assertEquals(
+            DownloadForegroundServiceRules.SyncAction.Stop,
+            DownloadForegroundServiceRules.decideAction(
+                runningCount = 0,
+                isServiceRunning = true,
+                isForegroundPromotionPending = false,
+            ),
+        )
+
+        DownloadForegroundServiceSync.resetForTesting()
+        val firstInstance = Any()
+        val secondInstance = Any()
+        DownloadForegroundServiceSync.onServiceCreated(firstInstance)
+        assertTrue(DownloadForegroundServiceSync.isServiceActive)
+        DownloadForegroundServiceSync.onServiceCreated(secondInstance)
+        // Delayed onDestroy from the prior service instance must NOT clear isServiceActive for the new instance.
+        DownloadForegroundServiceSync.onServiceDestroyed(firstInstance)
+        assertTrue(DownloadForegroundServiceSync.isServiceActive)
+        DownloadForegroundServiceSync.onServiceDestroyed(secondInstance)
+        assertFalse(DownloadForegroundServiceSync.isServiceActive)
+    }
+
+    @Test
+    fun `onForegroundPromoted clears pending flag and returns clamped post-promotion running count`() {
+        DownloadForegroundServiceSync.resetForTesting()
+        val instance = Any()
+        DownloadForegroundServiceSync.onServiceCreated(instance)
+
+        assertEquals(
+            0,
+            DownloadForegroundServiceSync.onForegroundPromoted(instance) { 0 },
+        )
+        assertEquals(
+            0,
+            DownloadForegroundServiceSync.onForegroundPromoted(instance) { -2 },
+        )
+        assertEquals(
+            2,
+            DownloadForegroundServiceSync.onForegroundPromoted(instance) { 2 },
+        )
+        DownloadForegroundServiceSync.onServiceDestroyed(instance)
+    }
 }

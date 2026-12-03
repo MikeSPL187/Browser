@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequest
 
 /** A download held back by [DownloadSafetyGate] until the user answers. */
@@ -121,7 +122,11 @@ class DownloadSafetyGate(
 
     companion object {
         /** The host a sheet names for [url], without `www.`; null when it has none. */
-        fun hostOf(url: String?): String? =
-            BrowserUriPolicy.displayHttpHost(url).ifEmpty { null }
+        fun hostOf(url: String?): String? {
+            val parts = BrowserUriPolicy.parseHttpParts(url, allowUserInfo = true) ?: return null
+            return IdnDisplayRules.displayHost(parts.asciiHost)
+                .removePrefix("www.")
+                .ifEmpty { null }
+        }
     }
 }

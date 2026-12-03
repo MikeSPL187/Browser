@@ -70,3 +70,38 @@ test("a pattern edge that is only `*` adds nothing to scan", () => {
   assert.equal(patternToRegExp("|https://x.example/*").source.endsWith(".*"), false);
   assert.equal(patternToRegExp("/ads/*|").source.endsWith(".*$"), true);
 });
+
+test("registrableDomain and third-party classification handle IPv4, IPv6, single-label hosts, and bare k12 suffixes", () => {
+  assert.equal(rules.registrableDomain("192.168.1.50"), null);
+  assert.equal(rules.registrableDomain("::1"), null);
+  assert.equal(rules.registrableDomain("localhost"), null);
+  assert.equal(rules.registrableDomain("k12.ca.us"), null);
+  assert.equal(rules.registrableDomain("school.k12.ca.us"), "school.k12.ca.us");
+
+  const decide = index(parse(asset([
+    ["B", "pixel", "/pixel.gif", "*", "-", "-", "3"],
+    ["B", "local", "/local.js", "*", "-", "-", "1"],
+  ])), rules);
+
+  // Distinct IPv4 literals with matching trailing octets are third-party, not same-party.
+  assert.equal(decide("http://192.168.1.50/pixel.gif", "image", "192.168.1.50", "192.168.1.51"), "B");
+  assert.equal(decide("http://192.168.1.50/pixel.gif", "image", "192.168.1.50", "192.168.1.50"), null);
+  assert.equal(decide("http://192.168.1.50/local.js", "script", "192.168.1.50", "192.168.1.51"), null);
+  assert.equal(decide("http://192.168.1.50/local.js", "script", "192.168.1.50", "192.168.1.50"), "B");
+
+  // Distinct single-label and IPv6 hosts are third-party (null !== null must not collapse to same-party).
+  assert.equal(decide("http://intranet/pixel.gif", "image", "intranet", "localhost"), "B");
+  assert.equal(decide("http://localhost/pixel.gif", "image", "localhost", "localhost"), null);
+  assert.equal(decide("http://[::1]/pixel.gif", "image", "::1", "localhost"), "B");
+  assert.equal(decide("http://[::1]/pixel.gif", "image", "::1", "::1"), null);
+
+  // Advanced decision uses the same fallback semantics.
+  const advRules = [
+    { action: "B", target: null, pages: [], excluded: [], party: "3", pattern: "/pixel.gif" },
+    { action: "B", target: null, pages: [], excluded: [], party: "1", pattern: "/local.js" },
+  ];
+  assert.equal(rules.advancedDecision(advRules, "http://192.168.1.50/pixel.gif", "192.168.1.51"), "B");
+  assert.equal(rules.advancedDecision(advRules, "http://192.168.1.50/pixel.gif", "192.168.1.50"), null);
+  assert.equal(rules.advancedDecision(advRules, "http://intranet/pixel.gif", "localhost"), "B");
+  assert.equal(rules.advancedDecision(advRules, "http://intranet/local.js", "localhost"), null);
+});

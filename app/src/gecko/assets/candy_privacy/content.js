@@ -10,6 +10,12 @@ if (candyUsesBackgroundVideoVisibilityFix) {
     });
   } catch (_) { }
   window.addEventListener("visibilitychange", (event) => {
+    if (
+      candyPictureInPicturePlayback.expected &&
+      typeof scheduleCandyPictureInPicturePlayback === "function"
+    ) {
+      scheduleCandyPictureInPicturePlayback();
+    }
     event.stopImmediatePropagation();
   }, true);
 }

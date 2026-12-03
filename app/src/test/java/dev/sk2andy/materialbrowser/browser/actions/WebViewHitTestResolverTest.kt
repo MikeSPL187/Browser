@@ -98,6 +98,40 @@ class WebViewHitTestResolverTest {
     }
 
     @Test
+    fun `needsFocusNodeHref requests focused link and image metadata for image anchors and empty extras`() {
+        assertTrue(
+            WebViewHitTestResolver.needsFocusNodeHref(
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                "https://cdn.example.com/preview.png",
+            ),
+        )
+        assertTrue(
+            WebViewHitTestResolver.needsFocusNodeHref(
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                null,
+            ),
+        )
+        assertTrue(
+            WebViewHitTestResolver.needsFocusNodeHref(
+                WebView.HitTestResult.IMAGE_TYPE,
+                "",
+            ),
+        )
+        assertFalse(
+            WebViewHitTestResolver.needsFocusNodeHref(
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                "https://example.com/article",
+            ),
+        )
+        assertFalse(
+            WebViewHitTestResolver.needsFocusNodeHref(
+                WebView.HitTestResult.UNKNOWN_TYPE,
+                null,
+            ),
+        )
+    }
+
+    @Test
     fun `text and unknown hits stay unconsumed for native selection`() {
         assertFalse(WebViewHitTestResolver.supports(WebView.HitTestResult.UNKNOWN_TYPE))
         assertFalse(WebViewHitTestResolver.supports(WebView.HitTestResult.EDIT_TEXT_TYPE))

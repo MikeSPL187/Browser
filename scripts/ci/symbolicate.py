@@ -67,9 +67,20 @@ def post(body, timeout=120):
 def render(frames, result):
     """The frames as text: named where the server knew the library, as given where it did not."""
     lines = []
-    named = result["results"][0]["stacks"][0] if result else []
+    if result is not None:
+        if not isinstance(result, dict):
+            raise ValueError(f"unexpected symbolication payload type: {type(result).__name__}")
+        results = result.get("results")
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+            raise ValueError("symbolication response missing results[0]")
+        stacks = results[0].get("stacks")
+        if not isinstance(stacks, list) or not stacks or not isinstance(stacks[0], list):
+            raise ValueError("symbolication response missing results[0].stacks[0]")
+        named = stacks[0]
+    else:
+        named = []
     for position, (index, pc, library, _) in enumerate(frames):
-        item = named[position] if position < len(named) else {}
+        item = named[position] if position < len(named) and isinstance(named[position], dict) else {}
         function = item.get("function")
         if function:
             where = f" {item['file']}:{item.get('line', '')}" if item.get("file") else ""
@@ -86,10 +97,11 @@ def symbolicate(text, fetch=post):
     for frames in backtraces(text):
         try:
             result = fetch(request_body(frames))
+            lines = render(frames, result)
             note = None
         except Exception as error:  # the frames stay readable without names
-            result, note = None, f"symbolication failed: {error}"
-        lines = render(frames, result)
+            lines = render(frames, None)
+            note = f"symbolication failed: {error}"
         if note:
             lines.insert(0, note)
         blocks.append(lines)
