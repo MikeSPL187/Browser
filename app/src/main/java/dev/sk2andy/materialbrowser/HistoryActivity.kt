@@ -18,7 +18,8 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.browser.integration.HistoryActivityContract
-import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutRules
+import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutPublisher
+import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutTarget
 import dev.sk2andy.materialbrowser.browser.ProfileProtectionSession
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
@@ -345,8 +346,7 @@ class HistoryActivity : ComponentActivity() {
     private fun openNewTab() = whenMutationsSaved { host ->
         host.finishWithResult()
         host.startActivity(
-            Intent(host, MainActivity::class.java)
-                .setAction(LauncherShortcutRules.ACTION_NEW_TAB),
+            LauncherShortcutPublisher(host).launchIntent(LauncherShortcutTarget.NewTab),
         )
     }
 

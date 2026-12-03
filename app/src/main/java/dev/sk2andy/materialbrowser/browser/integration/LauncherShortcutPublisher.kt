@@ -68,6 +68,10 @@ internal class LauncherShortcutPublisher(private val context: Context) {
                     -> Unit
                 }
             }
+            .putExtra(
+                LauncherShortcutRules.EXTRA_INTERNAL_TOKEN,
+                LauncherShortcutRules.internalToken(context),
+            )
             .addFlags(
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,
@@ -109,6 +113,10 @@ internal class LauncherShortcutPublisher(private val context: Context) {
                     -> Unit
                 }
             }
+            .putExtra(
+                LauncherShortcutRules.EXTRA_INTERNAL_TOKEN,
+                LauncherShortcutRules.internalToken(context),
+            )
 
     private companion object {
         fun Context.workspaceDisplayName(profileId: String, name: String): String =

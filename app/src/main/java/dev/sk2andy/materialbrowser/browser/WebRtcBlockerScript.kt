@@ -132,8 +132,22 @@ internal object WebRtcBlockerScript {
               "after",
               "before",
               "replaceWith",
+              "replaceChildren",
               "insertAdjacentElement",
               "insertAdjacentHTML",
+              "setHTMLUnsafe",
+            ]);
+            patchDomInsertion(target.DocumentFragment && target.DocumentFragment.prototype, [
+              "append",
+              "prepend",
+              "replaceChildren",
+            ]);
+            patchDomInsertion(target.Range && target.Range.prototype, [
+              "insertNode",
+              "surroundContents",
+            ]);
+            patchDomInsertion(target.ShadowRoot && target.ShadowRoot.prototype, [
+              "setHTMLUnsafe",
             ]);
             patchDomInsertion(target.Document && target.Document.prototype, [
               "write",
@@ -141,6 +155,7 @@ internal object WebRtcBlockerScript {
             ]);
             patchHtmlSetter(target.Element && target.Element.prototype, "innerHTML");
             patchHtmlSetter(target.Element && target.Element.prototype, "outerHTML");
+            patchHtmlSetter(target.ShadowRoot && target.ShadowRoot.prototype, "innerHTML");
             try {
               const openDesc = Object.getOwnPropertyDescriptor(target, "open");
               const originalOpen = target.open;
@@ -159,6 +174,20 @@ internal object WebRtcBlockerScript {
                   });
                 } catch (_) {
                   try { target.open = wrappedOpen; } catch (_) {}
+                }
+              }
+            } catch (_) {}
+            try {
+              const doc = target.document;
+              if (doc && typeof doc.addEventListener === "function") {
+                if (doc.readyState === "loading") {
+                  doc.addEventListener(
+                    "DOMContentLoaded",
+                    () => { blockChildFrames(target); },
+                    { once: true, capture: true },
+                  );
+                } else {
+                  blockChildFrames(target);
                 }
               }
             } catch (_) {}

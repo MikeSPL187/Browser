@@ -105,6 +105,29 @@ object ProfileProtectionRules {
         )
     }
 
+    /**
+     * Resolves the local (non-synced), unlocked profile ID eligible to receive imported bookmarks
+     * for [activeProfileId], or `null` if the target profile is locked, synced, or unavailable.
+     */
+    fun writableFavoritesProfileId(
+        profiles: List<BrowserProfile>,
+        profilesEnabled: Boolean,
+        activeProfileId: String,
+        isUnlocked: (String) -> Boolean,
+    ): String? {
+        val configuredProfiles = if (profilesEnabled) profiles else profiles.take(1)
+        val targetId = if (profilesEnabled) activeProfileId else configuredProfiles.firstOrNull()?.id ?: return null
+        val profile = configuredProfiles.firstOrNull { it.id == targetId } ?: return null
+        if (profile.isSynced) return null
+        val access = favoritesAccess(
+            profiles = profiles,
+            profilesEnabled = profilesEnabled,
+            profileId = profile.id,
+            isUnlocked = isUnlocked,
+        )
+        return profile.id.takeIf { access.accessible }
+    }
+
     fun shouldLockAfterBackground(
         protection: ProfileProtection,
         elapsedBackgroundMillis: Long,

@@ -1425,7 +1425,7 @@ class MainActivity : AppCompatActivity() {
         if (incomingRequest == null) browserController.dismissExternalLinkPreview()
         if (launcherShortcutIntentHandler.open(intent)) return
         if (intent.action == SnoozeWakeNotifier.ACTION_OPEN_RESTORED_TAB) {
-            intent.getStringExtra(SnoozeWakeNotifier.EXTRA_TAB_ID)?.let { tabId ->
+            SnoozeWakeNotifier.consumeAuthorizedTabId(this, intent)?.let { tabId ->
                 browserController.openSnoozedWakeTab(tabId)
             }
             return

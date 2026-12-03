@@ -15,7 +15,8 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMainFrameNavigationRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
-import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutRules
+import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutPublisher
+import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutTarget
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.GestureOnboardingStore
 import dev.sk2andy.materialbrowser.data.ReleaseNotesStore
@@ -270,12 +271,16 @@ class MainActivityIncomingNavigationInstrumentedTest {
 
     @Test
     fun warmAppIconLaunchDismissesPreview() {
-        assertWarmLaunchDismissesPreview(Intent.ACTION_MAIN)
+        assertWarmLaunchDismissesPreview { activity ->
+            Intent(activity, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+        }
     }
 
     @Test
     fun warmWidgetLaunchDismissesPreview() {
-        assertWarmLaunchDismissesPreview(LauncherShortcutRules.ACTION_OPEN_APP)
+        assertWarmLaunchDismissesPreview { activity ->
+            LauncherShortcutPublisher(activity).launchIntent(LauncherShortcutTarget.OpenApp)
+        }
     }
 
     private fun incomingIntent(url: String): Intent =
@@ -284,7 +289,7 @@ class MainActivityIncomingNavigationInstrumentedTest {
             .setData(Uri.parse(url))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
 
-    private fun assertWarmLaunchDismissesPreview(action: String) {
+    private fun assertWarmLaunchDismissesPreview(intentBuilder: (MainActivity) -> Intent) {
         BrowserSessionStore(context).saveExternalLinkPreviewEnabled(true)
         ActivityScenario.launch<MainActivity>(incomingIntent(INCOMING_URL)).use { scenario ->
             lateinit var originalIntent: Intent
@@ -292,8 +297,7 @@ class MainActivityIncomingNavigationInstrumentedTest {
                 originalIntent = activity.intent
                 instrumentation.callActivityOnNewIntent(
                     activity,
-                    Intent(activity, MainActivity::class.java)
-                        .setAction(action),
+                    intentBuilder(activity),
                 )
             }
             scenario.onActivity { activity ->

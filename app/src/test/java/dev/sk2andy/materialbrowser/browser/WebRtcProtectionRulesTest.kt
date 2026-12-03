@@ -106,6 +106,13 @@ class WebRtcProtectionRulesTest {
             "insertBefore",
             "insertAdjacentElement",
             "innerHTML",
+            "insertNode",
+            "surroundContents",
+            "ShadowRoot",
+            "DocumentFragment",
+            "replaceChildren",
+            "setHTMLUnsafe",
+            "DOMContentLoaded",
             "win.frames",
             "target.open",
         ).forEach { token ->
@@ -182,8 +189,55 @@ class WebRtcProtectionRulesTest {
                 get() { return this._html || ""; },
                 set(v) { this._html = v; },
               });
+              Element.prototype.replaceChildren = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              Element.prototype.setHTMLUnsafe = function (html) {
+                if (html && html._win) win.frames.push(html._win);
+              };
+              function DocumentFragment() {}
+              DocumentFragment.prototype.append = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              DocumentFragment.prototype.prepend = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              DocumentFragment.prototype.replaceChildren = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              function Range() {}
+              Range.prototype.insertNode = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              Range.prototype.surroundContents = function (node) {
+                if (node && node._win) win.frames.push(node._win);
+              };
+              function ShadowRoot() {}
+              Object.defineProperty(ShadowRoot.prototype, "innerHTML", {
+                configurable: true,
+                enumerable: true,
+                get() { return this._html || ""; },
+                set(v) {
+                  this._html = v;
+                  if (v && v._win) win.frames.push(v._win);
+                },
+              });
+              ShadowRoot.prototype.setHTMLUnsafe = function (html) {
+                if (html && html._win) win.frames.push(html._win);
+              };
               function Document() {}
               Document.prototype.write = function () {};
+              const dclListeners = [];
+              const documentObj = {
+                readyState: "loading",
+                addEventListener(type, fn) {
+                  if (type === "DOMContentLoaded") dclListeners.push(fn);
+                },
+                _fireDomContentLoaded() {
+                  this.readyState = "interactive";
+                  while (dclListeners.length) dclListeners.shift()();
+                },
+              };
 
               const win = {
                 DOMException: FakeDOMException,
@@ -203,7 +257,11 @@ class WebRtcProtectionRulesTest {
                 HTMLObjectElement,
                 Node,
                 Element,
+                DocumentFragment,
+                Range,
+                ShadowRoot,
                 Document,
+                document: documentObj,
                 frames: [],
                 open(url) {
                   return makeWindow("popup:" + url);
@@ -292,6 +350,49 @@ class WebRtcProtectionRulesTest {
             new topWin.Node().appendChild({ _win: insertedChild });
             assert.equal(polyfillRan, true);
             assertWebRtcBlocked(insertedChild, "appendChild inserted child");
+
+            // Range.insertNode, Range.surroundContents, ShadowRoot.innerHTML, setHTMLUnsafe, and DOMContentLoaded
+            const rangeChild = makeWindow("range-child");
+            new topWin.Range().insertNode({ _win: rangeChild });
+            assertWebRtcBlocked(rangeChild, "Range.insertNode child");
+
+            const surroundChild = makeWindow("surround-child");
+            new topWin.Range().surroundContents({ _win: surroundChild });
+            assertWebRtcBlocked(surroundChild, "Range.surroundContents child");
+
+            const shadowChild = makeWindow("shadow-child");
+            const shadowRoot = new topWin.ShadowRoot();
+            shadowRoot.innerHTML = { _win: shadowChild };
+            assertWebRtcBlocked(shadowChild, "ShadowRoot.innerHTML child");
+
+            const setHtmlChild = makeWindow("sethtml-child");
+            new topWin.Element().setHTMLUnsafe({ _win: setHtmlChild });
+            assertWebRtcBlocked(setHtmlChild, "Element.setHTMLUnsafe child");
+
+            const replaceChildrenChild = makeWindow("replace-children-child");
+            new topWin.Element().replaceChildren({ _win: replaceChildrenChild });
+            assertWebRtcBlocked(replaceChildrenChild, "Element.replaceChildren child");
+
+            const fragmentAppendChild = makeWindow("fragment-append-child");
+            new topWin.DocumentFragment().append({ _win: fragmentAppendChild });
+            assertWebRtcBlocked(fragmentAppendChild, "DocumentFragment.append child");
+
+            const fragmentPrependChild = makeWindow("fragment-prepend-child");
+            new topWin.DocumentFragment().prepend({ _win: fragmentPrependChild });
+            assertWebRtcBlocked(fragmentPrependChild, "DocumentFragment.prepend child");
+
+            const fragmentReplaceChild = makeWindow("fragment-replace-child");
+            new topWin.DocumentFragment().replaceChildren({ _win: fragmentReplaceChild });
+            assertWebRtcBlocked(fragmentReplaceChild, "DocumentFragment.replaceChildren child");
+
+            const shadowSetHtmlChild = makeWindow("shadow-sethtml-child");
+            shadowRoot.setHTMLUnsafe({ _win: shadowSetHtmlChild });
+            assertWebRtcBlocked(shadowSetHtmlChild, "ShadowRoot.setHTMLUnsafe child");
+
+            const parsedFrameChild = makeWindow("parser-frame-child");
+            topWin.frames.push(parsedFrameChild);
+            topWin.document._fireDomContentLoaded();
+            assertWebRtcBlocked(parsedFrameChild, "DOMContentLoaded parser-inserted frame");
 
             // CandyWindowOpenDefuserScript runs AFTER WebRtcBlockerScript and defuses window.open
             vm.runInContext(defuserScript, ctx);

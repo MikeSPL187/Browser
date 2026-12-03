@@ -691,6 +691,7 @@ internal class GeckoDownloadTransferManager(
                 cancel = { cancel(id, operation, listener) },
                 pause = if (supportsPause) ({ setPaused(id, operation, paused = true, listener = listener) }) else null,
                 resume = if (supportsPause) ({ setPaused(id, operation, paused = false, listener = listener) }) else null,
+                isPrivate = operation.owner.isPrivate,
             )
             dispatch { listener.onStarted(started) }
             notifier.started(started.id)
@@ -1123,6 +1124,7 @@ internal class GeckoDownloadTransferManager(
                             cancel = { cancel(id, operation, listener) },
                             pause = if (supportsPause) ({ setPaused(id, operation, paused = true, listener = listener) }) else null,
                             resume = if (supportsPause) ({ setPaused(id, operation, paused = false, listener = listener) }) else null,
+                            isPrivate = operation.owner.isPrivate,
                         )
                         operation.replacesFailedId?.let { failedId ->
                             retryTickets.remove(failedId)

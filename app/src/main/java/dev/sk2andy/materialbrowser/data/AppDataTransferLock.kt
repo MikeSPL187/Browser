@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.data
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.StandardOpenOption
@@ -89,7 +90,9 @@ internal object AppDataTransferLock {
         if (!lockFile(stateDirectory).exists()) return false
         return withGuard(stateDirectory) {
             val lock = lockFile(stateDirectory)
-            val owner = readOwner(lock) ?: return@withGuard false
+            if (!lock.exists()) return@withGuard false
+            // Fail closed when a lock file exists but cannot be parsed or read (transient I/O or corruption).
+            val owner = readOwner(lock) ?: return@withGuard true
             if (owner.isAlive(packageName, inspector)) return@withGuard true
             lock.delete()
             false
@@ -123,10 +126,13 @@ internal object AppDataTransferLock {
 
     private fun writeOwner(file: File, owner: Owner): Boolean = runCatching {
         val temporary = File(file.parentFile, "${file.name}.${owner.processId}.tmp")
-        temporary.writeText(
-            "${owner.token}\n${owner.processId}\n${owner.processStartTicks}\n",
-            StandardCharsets.UTF_8,
-        )
+        val payload = "${owner.token}\n${owner.processId}\n${owner.processStartTicks}\n"
+            .toByteArray(StandardCharsets.UTF_8)
+        FileOutputStream(temporary).use { output ->
+            output.write(payload)
+            output.flush()
+            output.channel.force(true)
+        }
         if (!temporary.renameTo(file)) {
             temporary.delete()
             return@runCatching false

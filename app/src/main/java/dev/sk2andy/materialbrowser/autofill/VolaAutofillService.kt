@@ -30,6 +30,16 @@ import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * System Android [AutofillService] backed by Vola's local encrypted credential vault
@@ -40,6 +50,8 @@ import java.util.Locale
  * authenticated [FillResponse] pointing to [VolaAutofillUnlockActivity].
  */
 class VolaAutofillService : AutofillService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onFillRequest(
         request: FillRequest,
         cancellationSignal: CancellationSignal,
@@ -47,25 +59,47 @@ class VolaAutofillService : AutofillService() {
     ) {
         if (cancellationSignal.isCanceled) return
 
-        val transferLockActive = AppDataTransferLock.isActive(this)
-        if (transferLockActive) {
-            callback.onSuccess(null)
-            return
-        }
-
-        val vault = AndroidCredentialVault.get(this)
-        if (!vault.exists) {
-            callback.onSuccess(null)
-            return
-        }
-
         val structure = request.fillContexts.lastOrNull()?.structure
         if (structure == null) {
             callback.onSuccess(null)
             return
         }
 
+        val delivered = AtomicBoolean(false)
+        fun deliverOnce(response: FillResponse?) {
+            if (!cancellationSignal.isCanceled && delivered.compareAndSet(false, true)) {
+                callback.onSuccess(response)
+            }
+        }
+
+        val job = serviceScope.launch {
+            try {
+                val response = handleFillRequest(structure, cancellationSignal)
+                if (isActive) deliverOnce(response)
+            } catch (_: CancellationException) {
+                // Autofill framework cancelled this request; do not invoke callback.
+            } catch (_: Throwable) {
+                deliverOnce(null)
+            }
+        }
+        cancellationSignal.setOnCancelListener {
+            job.cancel()
+        }
+    }
+
+    private suspend fun handleFillRequest(
+        structure: AssistStructure,
+        cancellationSignal: CancellationSignal,
+    ): FillResponse? {
+        if (cancellationSignal.isCanceled) return null
+        if (AppDataTransferLock.isActive(this)) return null
+
+        val vault = AndroidCredentialVault.get(this)
+        if (!vault.exists || cancellationSignal.isCanceled) return null
+
         val parsed = VolaAutofillParser.parse(VolaAutofillStructureAdapter.from(structure))
+        if (!parsed.hasCredentialsFields || cancellationSignal.isCanceled) return null
+
         val callerSigning = if (
             parsed.webDomain != null &&
             !parsed.packageName.equals(packageName, ignoreCase = true)
@@ -74,45 +108,60 @@ class VolaAutofillService : AutofillService() {
         } else {
             CallerSigningInfo(emptySet(), hasMultipleSigners = false)
         }
+        if (cancellationSignal.isCanceled) return null
+
         val target = AutofillMatchRules.resolveTarget(
             form = parsed,
             selfPackageName = packageName,
             callingSigningDigestsSha256 = callerSigning.digestsSha256,
             hasMultipleSigners = callerSigning.hasMultipleSigners,
         )
-        val isUnlocked = CredentialVaultSession.isOpen(vault)
+        // CredentialVaultSession is @MainThread (touches autoLock + Compose snapshot state).
+        val isUnlocked = withContext(Dispatchers.Main.immediate) {
+            CredentialVaultSession.isOpen(vault)
+        }
+        val hasMatchingHints = if (!isUnlocked && target != null) {
+            AutofillMatchRules.matchingHints(vault.loginHints(), target).isNotEmpty()
+        } else {
+            false
+        }
+        if (cancellationSignal.isCanceled) return null
 
-        when (
+        return when (
             AutofillMatchRules.gateDecision(
                 transferLockActive = false,
                 vaultExists = true,
                 vaultUnlocked = isUnlocked,
                 hasCredentialFields = parsed.hasCredentialsFields,
                 hasValidTarget = target != null,
+                hasMatchingHints = hasMatchingHints,
             )
         ) {
-            AutofillGateDecision.Ignore -> {
-                if (!cancellationSignal.isCanceled) callback.onSuccess(null)
-            }
+            AutofillGateDecision.Ignore -> null
 
             AutofillGateDecision.RequireUnlock -> {
-                val response = VolaAutofillResponseBuilder.buildLockedResponse(
-                    context = this,
-                    requestId = request.id,
-                    form = parsed,
-                )
-                if (!cancellationSignal.isCanceled) callback.onSuccess(response)
-            }
-
-            AutofillGateDecision.ReadyToFill -> {
-                CredentialVaultSession.touch(vault)
-                val response = VolaAutofillResponseBuilder.buildUnlockedResponse(
+                val callerPackage = parsed.packageName?.trim()?.takeIf(String::isNotEmpty) ?: return null
+                VolaAutofillResponseBuilder.buildLockedResponse(
                     context = this,
                     form = parsed,
                     target = requireNotNull(target),
-                    logins = vault.allLogins(),
+                    callerPackage = callerPackage,
                 )
-                if (!cancellationSignal.isCanceled) callback.onSuccess(response)
+            }
+
+            AutofillGateDecision.ReadyToFill -> {
+                val logins = withContext(Dispatchers.Main.immediate) {
+                    if (!CredentialVaultSession.isOpen(vault)) return@withContext emptyList()
+                    CredentialVaultSession.touch(vault)
+                    vault.allLogins()
+                }
+                if (cancellationSignal.isCanceled || logins.isEmpty()) return null
+                VolaAutofillResponseBuilder.buildUnlockedResponse(
+                    context = this,
+                    form = parsed,
+                    target = requireNotNull(target),
+                    logins = logins,
+                )
             }
         }
     }
@@ -121,6 +170,11 @@ class VolaAutofillService : AutofillService() {
         // Credential saving stays governed by Vola's in-browser vault flow rather than
         // silent third-party capture requests.
         callback.onFailure(null)
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 }
 
@@ -240,23 +294,38 @@ internal object VolaAutofillStructureAdapter {
 /** Builds locked authentication prompts and unlocked credential [FillResponse]s. */
 internal object VolaAutofillResponseBuilder {
     private const val MAX_DATASETS = 25
+    private val nextRequestCode = AtomicInteger(1)
 
     fun buildLockedResponse(
         context: Context,
-        requestId: Int,
         form: ParsedAutofillForm<AutofillId>,
+        target: AutofillTarget,
+        callerPackage: String,
+        nonceStore: AutofillUnlockNonceStore = VolaAutofillUnlockNonces.store,
     ): FillResponse? {
         val fieldIds = form.allFieldIds
         if (fieldIds.isEmpty()) return null
+        val normalizedCaller = callerPackage.trim().lowercase(Locale.ROOT)
+        if (normalizedCaller.isEmpty()) return null
+
+        val nonce = nonceStore.issue(
+            callerPackage = normalizedCaller,
+            targetKey = target.canonicalKey,
+        )
+        val requestCode = nextRequestCode.incrementAndGet() and Int.MAX_VALUE
 
         // Explicit ComponentName + FLAG_MUTABLE is required on targetSdk = 36 so Android can
-        // attach EXTRA_ASSIST_STRUCTURE to the authentication IntentSender.
+        // attach EXTRA_ASSIST_STRUCTURE to the authentication IntentSender. Base extras win over
+        // client fillInIntent, and FLAG_ONE_SHOT + FLAG_CANCEL_CURRENT prevents replay.
         val authIntent = Intent(context, VolaAutofillUnlockActivity::class.java)
+            .putExtra(VolaAutofillUnlockNonces.EXTRA_UNLOCK_NONCE, nonce)
+            .putExtra(VolaAutofillUnlockNonces.EXTRA_BOUND_TARGET, target.canonicalKey)
+            .putExtra(VolaAutofillUnlockNonces.EXTRA_BOUND_CALLER, normalizedCaller)
         val pendingIntent = PendingIntent.getActivity(
             context,
-            requestId,
+            requestCode,
             authIntent,
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT,
         )
         val presentation = itemPresentation(
             context = context,

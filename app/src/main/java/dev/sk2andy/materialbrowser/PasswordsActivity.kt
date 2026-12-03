@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser
 
+import android.app.KeyguardManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -30,8 +31,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.ProfileProtectionRules
+import dev.sk2andy.materialbrowser.browser.ProfileProtectionSession
 import dev.sk2andy.materialbrowser.browser.credentials.VaultAuthPlanner
 import dev.sk2andy.materialbrowser.browser.credentials.VaultBiometricPromptRunner
+import dev.sk2andy.materialbrowser.browser.credentials.VaultReauthAction
+import dev.sk2andy.materialbrowser.browser.credentials.VaultReauthDecision
+import dev.sk2andy.materialbrowser.browser.credentials.VaultReauthPolicy
 import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
 import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreBiometricKeyWrapper
@@ -866,10 +872,15 @@ class PasswordsActivity : FragmentActivity() {
                 PasswordImportParse.TooLarge -> problem = problem ?: PasswordImportProblem.TooLarge
             }
         }
+        val sessionStore = if (favorites.isNotEmpty()) BrowserSessionStore.getInstance(this) else null
+        val writableFavoritesProfileId = sessionStore?.let(::resolveWritableFavoritesProfileId)
         if (logins.isNotEmpty() && !vault.isUnlocked) {
-            // Without a screen lock there is no vault at all: bookmarks must not wait for one too.
+            // Without a screen lock there is no vault at all: bookmarks must not wait for one too,
+            // but never bypass a locked or synced remote profile.
             val moved = favorites.isNotEmpty() &&
-                (BrowserSessionStore.getInstance(this).mergeImportedFavoritesCommitted(favorites)?.importedCount ?: 0) > 0
+                sessionStore != null &&
+                writableFavoritesProfileId != null &&
+                (sessionStore.mergeImportedFavoritesCommitted(favorites, profileId = writableFavoritesProfileId)?.importedCount ?: 0) > 0
             if (moved) FavoriteLibrarySignal.markChanged()
             return ImportOutcome.NeedsVault(passwordFiles, bookmarksImported = moved)
         }
@@ -877,7 +888,12 @@ class PasswordsActivity : FragmentActivity() {
             ImportOutcome.Done(PasswordsRoute.ImportGuide(source, problem ?: fallback))
         if (logins.isEmpty() && favorites.isEmpty()) return problem(PasswordImportProblem.NoLogins)
 
-        val merged = if (favorites.isEmpty()) null else BrowserSessionStore.getInstance(this).mergeImportedFavoritesCommitted(favorites)
+        val bookmarksBlockedByProfile = favorites.isNotEmpty() && writableFavoritesProfileId == null
+        val merged = if (favorites.isEmpty() || writableFavoritesProfileId == null || sessionStore == null) {
+            null
+        } else {
+            sessionStore.mergeImportedFavoritesCommitted(favorites, profileId = writableFavoritesProfileId)
+        }
         if (merged != null && merged.importedCount > 0) FavoriteLibrarySignal.markChanged()
         val summary = if (logins.isEmpty()) {
             null
@@ -887,7 +903,12 @@ class PasswordsActivity : FragmentActivity() {
         val passwordsFailed = logins.isNotEmpty() && summary == null
         val bookmarksFailed = favorites.isNotEmpty() && merged == null
         if ((passwordsFailed || logins.isEmpty()) && (bookmarksFailed || favorites.isEmpty())) {
-            return problem(PasswordImportProblem.Failed)
+            val fallback = if (logins.isEmpty() && bookmarksBlockedByProfile) {
+                PasswordImportProblem.ProfileUnavailable
+            } else {
+                PasswordImportProblem.Failed
+            }
+            return problem(fallback)
         }
         val shown = loaded.filter { (uri, _) -> uri in passwordFiles }.ifEmpty { loaded }.map { it.second }
         val report = PasswordImportReport(
@@ -900,12 +921,22 @@ class PasswordsActivity : FragmentActivity() {
             addedIds = summary?.addedIds.orEmpty(),
             hadPasswords = summary != null,
             bookmarks = merged?.importedCount ?: 0,
-            bookmarksSkipped = merged?.skippedCount ?: 0,
+            bookmarksSkipped = merged?.skippedCount ?: if (bookmarksBlockedByProfile) favorites.size else 0,
             bookmarksLimitReached = merged?.limitReached == true,
             conflicts = summary?.conflicts.orEmpty(),
             full = summary?.full ?: 0,
         )
         return ImportOutcome.Done(PasswordsRoute.ImportDone(report, passwordFiles))
+    }
+
+    private fun resolveWritableFavoritesProfileId(store: BrowserSessionStore): String? {
+        val (profiles, activeProfileId) = store.loadProfiles()
+        return ProfileProtectionRules.writableFavoritesProfileId(
+            profiles = profiles,
+            profilesEnabled = store.loadProfilesEnabled(),
+            activeProfileId = activeProfileId,
+            isUnlocked = ProfileProtectionSession::isUnlocked,
+        )
     }
 
     /** The user takes the file's passwords for the logins Vola kept its own for (E18-04). */
@@ -965,12 +996,17 @@ class PasswordsActivity : FragmentActivity() {
 
     /**
      * Deletes the vault, its login index and the device key: the way out when the key and the phrase
-     * are both lost, or when the user goes back to the system password manager. The owner of the
-     * screen lock confirms first; a phone without one has nothing stronger to ask for.
+     * are both lost, or when the user goes back to the system password manager. Requires screen-lock
+     * confirmation whenever the device is secured (`KeyguardManager.isDeviceSecure`); fails closed
+     * if authentication is unavailable on a secured device.
      */
     private fun eraseVault() {
         if (model.busy) return
-        if (canAuthenticate()) authenticate(::erase) else erase()
+        when (val decision = reauthDecision(VaultReauthAction.Erase)) {
+            is VaultReauthDecision.RequireAuth -> authenticate(decision.authenticators, ::erase)
+            VaultReauthDecision.AllowWithoutAuth -> erase()
+            is VaultReauthDecision.Deny -> showAuthMessage(decision.messageResId)
+        }
     }
 
     private fun erase() = runBusy {
@@ -997,8 +1033,9 @@ class PasswordsActivity : FragmentActivity() {
     }
 
     /**
-     * «Export passwords»: the owner of the screen lock confirms first, as Chrome and Safari ask,
-     * then the system file picker names the file.
+     * «Export passwords»: always requires interactive authentication (strong biometrics or device
+     * credential, falling back to device credential during biometric lockout) and fails closed if
+     * authentication is unavailable.
      */
     private fun startExport() = use {
         if (model.busy) return@use
@@ -1008,7 +1045,15 @@ class PasswordsActivity : FragmentActivity() {
                 runCatching { exportTarget.launch(PasswordExportRules.FILE_NAME) }
             }
         }
-        if (canAuthenticate()) authenticate { pick() } else pick()
+        when (val decision = reauthDecision(VaultReauthAction.Export)) {
+            is VaultReauthDecision.RequireAuth -> authenticate(decision.authenticators) { pick() }
+            VaultReauthDecision.AllowWithoutAuth,
+            is VaultReauthDecision.Deny -> {
+                val messageRes = (decision as? VaultReauthDecision.Deny)?.messageResId
+                    ?: R.string.passwords_no_screen_lock
+                showAuthMessage(messageRes)
+            }
+        }
     }
 
     private fun exportTo(target: Uri) {
@@ -1160,10 +1205,25 @@ class PasswordsActivity : FragmentActivity() {
         }
     }
 
-    private fun canAuthenticate(): Boolean =
-        BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
+    private fun reauthDecision(action: VaultReauthAction): VaultReauthDecision {
+        val manager = BiometricManager.from(this)
+        val isDeviceSecure = getSystemService(KeyguardManager::class.java)?.isDeviceSecure ?: true
+        return VaultReauthPolicy.decide(
+            action = action,
+            isDeviceSecure = isDeviceSecure,
+            combinedAuthStatus = manager.canAuthenticate(VaultReauthPolicy.COMBINED_AUTHENTICATORS),
+            deviceCredentialStatus = manager.canAuthenticate(VaultReauthPolicy.DEVICE_CREDENTIAL_ONLY),
+        )
+    }
 
-    private fun authenticate(onSuccess: () -> Unit) {
+    private fun showAuthMessage(messageResId: Int) {
+        when (model.route) {
+            PasswordsRoute.Locked, PasswordsRoute.Intro -> model.message = messageResId
+            else -> Toast.makeText(this, messageResId, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun authenticate(authenticators: Int, onSuccess: () -> Unit) {
         if (lifecycle.currentState == Lifecycle.State.DESTROYED) return
         val endHistory = BrowsingHistoryLifecycle.beginTransientExternalFlow()
         val endVault = CredentialVaultSession.beginExternalFlow()
@@ -1196,10 +1256,7 @@ class PasswordsActivity : FragmentActivity() {
                     release()
                     val text = PasswordsRules.authenticationError(errorCode) ?: return
                     // The lock and intro pages show the line; on the others (export, say) a toast does.
-                    when (model.route) {
-                        PasswordsRoute.Locked, PasswordsRoute.Intro -> model.message = text
-                        else -> Toast.makeText(this@PasswordsActivity, text, Toast.LENGTH_LONG).show()
-                    }
+                    showAuthMessage(text)
                 }
             },
         )
@@ -1208,11 +1265,12 @@ class PasswordsActivity : FragmentActivity() {
                 BiometricPrompt.PromptInfo.Builder()
                     .setTitle(getString(R.string.passwords_prompt_title))
                     .setSubtitle(getString(R.string.passwords_prompt_subtitle))
-                    .setAllowedAuthenticators(AUTHENTICATORS)
+                    .setAllowedAuthenticators(authenticators)
                     .build(),
             )
         }.onFailure {
             release()
+            showAuthMessage(R.string.passwords_failed)
         }
     }
 
@@ -1225,9 +1283,5 @@ class PasswordsActivity : FragmentActivity() {
             "application/octet-stream",
             "application/vnd.ms-excel",
         )
-
-        /** The same pair the device key accepts: strong biometrics or the screen lock. */
-        const val AUTHENTICATORS =
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
     }
 }

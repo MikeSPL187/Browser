@@ -61,6 +61,7 @@ class SnoozeWakeNotifier(context: Context) {
             Intent(appContext, MainActivity::class.java)
                 .setAction(ACTION_OPEN_RESTORED_TAB)
                 .putExtra(EXTRA_TAB_ID, firstTab.id)
+                .putExtra(EXTRA_WAKE_TOKEN, wakeToken(appContext))
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -85,7 +86,24 @@ class SnoozeWakeNotifier(context: Context) {
         internal const val ACTION_OPEN_RESTORED_TAB =
             "dev.sk2andy.materialbrowser.action.OPEN_RESTORED_SNOOZED_TAB"
         internal const val EXTRA_TAB_ID = "snoozed_tab_id"
+        internal const val EXTRA_WAKE_TOKEN = "snoozed_tab_wake_token"
         internal const val CHANNEL_ID = "snoozed_tabs"
+        internal const val TOKEN_FILE_NAME = "snooze_wake.token"
+
+        internal fun wakeToken(context: Context): String =
+            InternalActionTokenStore.getOrCreate(context, TOKEN_FILE_NAME)
+
+        internal fun isAuthorizedWakeToken(
+            providedToken: String?,
+            expectedToken: String,
+        ): Boolean = InternalActionTokenStore.isAuthorized(providedToken, expectedToken)
+
+        internal fun consumeAuthorizedTabId(context: Context, intent: Intent): String? {
+            val providedToken = intent.getStringExtra(EXTRA_WAKE_TOKEN)
+            intent.removeExtra(EXTRA_WAKE_TOKEN)
+            if (!isAuthorizedWakeToken(providedToken, wakeToken(context))) return null
+            return intent.getStringExtra(EXTRA_TAB_ID)
+        }
 
         internal fun notificationId(tabId: String): Int = tabId.hashCode() and Int.MAX_VALUE
     }

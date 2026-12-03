@@ -1760,6 +1760,7 @@
     <string name="passwords_import_not_text">The file can’t be read as text (UTF-8).</string>
     <string name="passwords_import_unreadable">The file couldn’t be opened.</string>
     <string name="passwords_import_no_logins">The file has no logins for https sites and no bookmarks.</string>
+    <string name="passwords_import_profile_unavailable">Unlock or switch to a local workspace before importing bookmarks.</string>
     <string name="passwords_import_failed">Couldn’t write to the vault. Nothing was moved.</string>
     <string name="passwords_import_done">Done</string>
     <string name="passwords_import_file_line">%1$s · %2$s</string>

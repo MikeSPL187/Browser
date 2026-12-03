@@ -8,6 +8,7 @@ package dev.sk2andy.materialbrowser.autofill
 
 import com.google.common.net.InternetDomainName
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
+import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginHint
 import java.net.IDN
 import java.util.Locale
 
@@ -55,13 +56,19 @@ internal data class ParsedAutofillForm<ID : Any>(
 /** Validated destination for an autofill fill response. */
 internal sealed interface AutofillTarget {
     val displaySite: String
+    val canonicalKey: String
 
-    /** Canonicalized ASCII HTTPS web host and optional registrable domain (null for IPs/single-label/PSL roots). */
+    /** Canonicalized ASCII HTTPS web host, port, and optional registrable domain (null for IPs/single-label/PSL roots). */
     data class Web(
         val host: String,
         val registrableDomain: String?,
+        val port: Int = DEFAULT_HTTPS_PORT,
     ) : AutofillTarget {
-        override val displaySite: String get() = host
+        override val displaySite: String
+            get() = if (port == DEFAULT_HTTPS_PORT) host else "$host:$port"
+
+        override val canonicalKey: String
+            get() = if (port == DEFAULT_HTTPS_PORT) "https://$host" else "https://$host:$port"
     }
 
     /** Native Android application identified by its package name (`androidapp://<package>`). */
@@ -70,6 +77,11 @@ internal sealed interface AutofillTarget {
         val canonicalOrigin: String,
     ) : AutofillTarget {
         override val displaySite: String get() = packageName
+        override val canonicalKey: String get() = canonicalOrigin
+    }
+
+    companion object {
+        const val DEFAULT_HTTPS_PORT = 443
     }
 }
 
@@ -601,9 +613,10 @@ internal object AutofillMatchRules {
         vaultUnlocked: Boolean,
         hasCredentialFields: Boolean,
         hasValidTarget: Boolean,
+        hasMatchingHints: Boolean = true,
     ): AutofillGateDecision = when {
         transferLockActive || !vaultExists || !hasCredentialFields || !hasValidTarget -> AutofillGateDecision.Ignore
-        !vaultUnlocked -> AutofillGateDecision.RequireUnlock
+        !vaultUnlocked -> if (hasMatchingHints) AutofillGateDecision.RequireUnlock else AutofillGateDecision.Ignore
         else -> AutofillGateDecision.ReadyToFill
     }
 
@@ -659,11 +672,12 @@ internal object AutofillMatchRules {
             return null
         }
 
-        val hostOnly = stripPort(authority) ?: return null
+        val (hostOnly, port) = parseHostAndPort(authority) ?: return null
         val asciiHost = canonicalHost(hostOnly) ?: return null
         return AutofillTarget.Web(
             host = asciiHost,
             registrableDomain = registrableDomain(asciiHost),
+            port = port,
         )
     }
 
@@ -685,8 +699,8 @@ internal object AutofillMatchRules {
     }
 
     /**
-     * Returns logins matching [target] ordered with exact matches before registrable-domain
-     * matches, then most recently used, then most recently updated.
+     * Returns logins matching [target] on exact canonical origin (`https://host[:port]` or
+     * `androidapp://<package>`), ordered by most recently used, then most recently updated.
      */
     fun matchingLogins(logins: List<VaultLogin>, target: AutofillTarget): List<VaultLogin> {
         if (logins.isEmpty()) return emptyList()
@@ -705,6 +719,18 @@ internal object AutofillMatchRules {
     }
 
     /**
+     * Returns locked-vault login hints matching [target] on exact canonical origin so
+     * [VolaAutofillService] only offers "Unlock Vola Passwords" when at least one saved login
+     * can actually satisfy the request.
+     */
+    fun matchingHints(hints: List<VaultLoginHint>, target: AutofillTarget): List<VaultLoginHint> {
+        if (hints.isEmpty()) return emptyList()
+        return hints.filter { hint ->
+            hint.httpRealm == null && matchOriginRank(hint.origin, target) != null
+        }
+    }
+
+    /**
      * Computes the registrable domain for a canonical lowercase ASCII [host] via Guava's Public
      * Suffix List (including private multi-tenant suffixes), or `null` when the host is an IP
      * address, single-label name, itself a public suffix, or not under any listed public suffix.
@@ -719,7 +745,11 @@ internal object AutofillMatchRules {
     private fun matchRank(login: VaultLogin, target: AutofillTarget): Int? {
         if (login.httpRealm != null) return null
         if (login.password.isEmpty()) return null
-        val origin = login.origin.trim()
+        return matchOriginRank(login.origin, target)
+    }
+
+    private fun matchOriginRank(rawOrigin: String, target: AutofillTarget): Int? {
+        val origin = rawOrigin.trim()
         if (origin.isEmpty() || '*' in origin) return null
 
         return when (target) {
@@ -734,13 +764,11 @@ internal object AutofillMatchRules {
         if (authority.any { it <= ' ' || it == '/' || it == '?' || it == '#' || it == '@' || it == '\\' }) {
             return null
         }
-        val hostOnly = stripPort(authority) ?: return null
+        val (hostOnly, loginPort) = parseHostAndPort(authority) ?: return null
         val loginHost = canonicalHost(hostOnly) ?: return null
-        if (loginHost == target.host) return 0
-
-        val targetReg = target.registrableDomain ?: return null
-        val loginReg = registrableDomain(loginHost) ?: return null
-        return if (loginReg == targetReg) 1 else null
+        // Match the vault's exact-origin invariant (CredentialVaultRules): another subdomain or
+        // another port is a separate site and must never receive credentials silently.
+        return if (loginHost == target.host && loginPort == target.port) 0 else null
     }
 
     private fun matchAndroidAppRank(origin: String, target: AutofillTarget.AndroidApp): Int? {
@@ -750,16 +778,16 @@ internal object AutofillMatchRules {
         return if (candidatePackage.lowercase(Locale.ROOT) == target.packageName) 0 else null
     }
 
-    private fun stripPort(authority: String): String? {
+    private fun parseHostAndPort(authority: String): Pair<String, Int>? {
         val colonCount = authority.count { it == ':' }
-        if (colonCount == 0) return authority
+        if (colonCount == 0) return authority to AutofillTarget.DEFAULT_HTTPS_PORT
         if (colonCount > 1) return null
         val host = authority.substringBefore(':')
         val port = authority.substringAfter(':')
         if (port.isEmpty() || port.length > 5 || port.any { it !in '0'..'9' }) return null
         val portNum = port.toIntOrNull() ?: return null
         if (portNum !in 1..65_535) return null
-        return host
+        return host to portNum
     }
 
     private fun canonicalHost(rawHost: String): String? {

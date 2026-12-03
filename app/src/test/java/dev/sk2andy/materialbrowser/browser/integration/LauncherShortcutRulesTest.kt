@@ -214,6 +214,34 @@ class LauncherShortcutRulesTest {
         assertFalse(LauncherShortcutRules.requiresProfileUnlock(null, setOf("work")))
     }
 
+    @Test
+    fun `internal shortcut token validation requires an exact non-empty match and gates trampoline actions`() {
+        val token = "a1".repeat(32)
+        assertTrue(LauncherShortcutRules.isAuthorizedInternalToken(token, expectedToken = token))
+        assertFalse(LauncherShortcutRules.isAuthorizedInternalToken(null, expectedToken = token))
+        assertFalse(LauncherShortcutRules.isAuthorizedInternalToken("", expectedToken = token))
+        assertFalse(LauncherShortcutRules.isAuthorizedInternalToken("0".repeat(64), expectedToken = token))
+        assertFalse(LauncherShortcutRules.isAuthorizedInternalToken(token, expectedToken = ""))
+
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_OPEN_APP))
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_NEW_TAB))
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_NEW_PRIVATE_TAB))
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_NEW_PRIVATE_TAB_IN_CURRENT_PROFILE))
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_OPEN_PROFILE))
+        assertTrue(LauncherShortcutRules.isShortcutAction(LauncherShortcutRules.ACTION_NEW_TAB_IN_PROFILE))
+        assertFalse(LauncherShortcutRules.isShortcutAction("android.intent.action.VIEW"))
+        assertFalse(LauncherShortcutRules.isShortcutAction(null))
+
+        // Only the two static XML shortcuts (zero untrusted extras) may enter LauncherShortcutActivity without a token.
+        assertFalse(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_NEW_TAB))
+        assertFalse(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_NEW_PRIVATE_TAB))
+        assertTrue(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_OPEN_PROFILE))
+        assertTrue(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_NEW_TAB_IN_PROFILE))
+        assertTrue(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_NEW_PRIVATE_TAB_IN_CURRENT_PROFILE))
+        assertTrue(LauncherShortcutRules.requiresTokenAtLauncherEntry(LauncherShortcutRules.ACTION_OPEN_APP))
+        assertTrue(LauncherShortcutRules.requiresTokenAtLauncherEntry(null))
+    }
+
     private fun resolve(
         action: String?,
         profileId: String? = null,

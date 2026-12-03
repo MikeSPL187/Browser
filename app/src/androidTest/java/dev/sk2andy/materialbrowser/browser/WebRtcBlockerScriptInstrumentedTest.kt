@@ -63,7 +63,9 @@ class WebRtcBlockerScriptInstrumentedTest {
                             window.RTCPeerConnection = function() {};
                             window.overwriteResult = tryCtor("RTCPeerConnection");
                           </script>
-                          <iframe srcdoc='<html><body>frame</body></html>'></iframe>
+                          <iframe></iframe>
+                          <div id="range-host"></div>
+                          <div id="shadow-host"></div>
                         </body></html>
                     """.trimIndent(),
                     "text/html",
@@ -82,15 +84,52 @@ class WebRtcBlockerScriptInstrumentedTest {
         assertEquals("NotAllowedError", evaluate(view, "window.sessionDescResult"))
         assertEquals("NotAllowedError", evaluate(view, "window.iceCandidateResult"))
         assertEquals("NotAllowedError", evaluate(view, "window.overwriteResult"))
+        // Verify parser-inserted about:blank <iframe> directly via window[0] without touching contentWindow.
         assertEquals(
             "NotAllowedError",
             awaitJavaScriptValue(
                 view,
                 """
                     (() => {
-                      const frame = document.querySelector('iframe');
-                      if (!frame?.contentWindow) return null;
-                      try { new frame.contentWindow.RTCPeerConnection(); return "allowed"; }
+                      if (!window[0]) return null;
+                      try { new window[0].RTCPeerConnection(); return "allowed"; }
+                      catch (error) { return error.name; }
+                    })()
+                """.trimIndent(),
+            ),
+        )
+        // Verify Range.prototype.insertNode iframe insertion via window.frames without touching contentWindow.
+        assertEquals(
+            "NotAllowedError",
+            awaitJavaScriptValue(
+                view,
+                """
+                    (() => {
+                      const host = document.getElementById('range-host');
+                      const range = document.createRange();
+                      range.selectNodeContents(host);
+                      range.insertNode(document.createElement('iframe'));
+                      const childWin = window[window.length - 1];
+                      if (!childWin) return null;
+                      try { new childWin.RTCPeerConnection(); return "allowed"; }
+                      catch (error) { return error.name; }
+                    })()
+                """.trimIndent(),
+            ),
+        )
+        // Verify ShadowRoot.prototype.innerHTML iframe insertion via window.frames without touching contentWindow.
+        assertEquals(
+            "NotAllowedError",
+            awaitJavaScriptValue(
+                view,
+                """
+                    (() => {
+                      const host = document.getElementById('shadow-host');
+                      const shadow = host.attachShadow({ mode: 'open' });
+                      shadow.innerHTML = '<iframe></iframe>';
+                      const childWin = window[window.length - 1];
+                      if (!childWin) return null;
+                      try { new childWin.RTCPeerConnection(); return "allowed"; }
                       catch (error) { return error.name; }
                     })()
                 """.trimIndent(),

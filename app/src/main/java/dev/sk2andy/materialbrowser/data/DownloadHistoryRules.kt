@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.data
 
+import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -16,6 +17,7 @@ internal data class DownloadEntry(
     val supportsPause: Boolean = false,
     val supportsCancel: Boolean = id >= 0L,
     val retry: DownloadRetry = DownloadRetry.Unavailable(DownloadRetryUnavailable.NotRemembered),
+    val isPrivate: Boolean = false,
 )
 
 internal enum class DownloadStatus(val isActive: Boolean) {
@@ -73,6 +75,22 @@ internal object DownloadHistoryRules {
         .filter { entry -> entry.status.isTerminal }
         .map(DownloadEntry::id)
         .toSet()
+
+    /**
+     * Disables Android Recents screenshot preview on Downloads whenever any configured profile is
+     * protected or any active/failed private download is present.
+     */
+    fun shouldEnableRecentsPreview(
+        profiles: List<BrowserProfile>,
+        profilesEnabled: Boolean,
+        downloads: List<DownloadEntry>,
+        hasRuntimePrivateDownloads: Boolean = false,
+    ): Boolean {
+        val configuredProfiles = if (profilesEnabled) profiles else profiles.take(1)
+        if (configuredProfiles.any { it.protection != null }) return false
+        if (hasRuntimePrivateDownloads || downloads.any(DownloadEntry::isPrivate)) return false
+        return true
+    }
 
     private fun earliestMillis(
         timeFilter: DownloadTimeFilter,

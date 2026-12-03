@@ -193,6 +193,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     startedAt = start.startedAtMillis,
                     mediaStoreId = runCatching { ContentUris.parseId(opened.uri) }.getOrNull(),
                     cancel = { cancelled.set(true) },
+                    isPrivate = request.isPrivate,
                 )
                 started = true
                 if (replaces != null) {

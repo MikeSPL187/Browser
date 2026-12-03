@@ -22,6 +22,9 @@ class AntiFingerprintingScriptTest {
         assertTrue(script.contains("toDataURL"))
         assertTrue(script.contains("toBlob"))
         assertTrue(script.contains("ANGLE (Google, Vulkan)"))
+        assertTrue(script.contains("WebGLRenderingContext"))
+        assertTrue(script.contains("WebGL2RenderingContext"))
+        assertTrue(script.contains("readPixels"))
         assertFalse(script.contains("Pixel 9"))
     }
 
@@ -81,17 +84,65 @@ class AntiFingerprintingScriptTest {
                 enumerable: true,
                 get() { return 30; },
               });
+              function WebGLRenderingContext() {}
+              WebGLRenderingContext.prototype.getParameter = function (p) { return "real-" + p; };
+              WebGLRenderingContext.prototype.readPixels = function (x, y, w, h, fmt, type, pixels) {
+                if (pixels && typeof pixels.set === "function") {
+                  pixels.set([128, 128, 128, 255], 0);
+                }
+              };
+              function WebGL2RenderingContext() {}
+              WebGL2RenderingContext.prototype.getParameter = function (p) { return "real2-" + p; };
+              WebGL2RenderingContext.prototype.readPixels = function (x, y, w, h, fmt, type, pixels, dstOffset) {
+                if (pixels && typeof pixels.set === "function") {
+                  pixels.set([200, 100, 50, 255], dstOffset || 0);
+                }
+              };
               const context = vm.createContext({
                 location: { hostname: "example.test" },
                 screen: { width: 1080, height: 2400 },
                 Navigator,
                 Screen,
                 CanvasRenderingContext2D,
+                WebGLRenderingContext,
+                WebGL2RenderingContext,
               });
               context.globalThis = context;
               context.window = context;
 
               vm.runInContext(script, context);
+
+              const gl1 = new context.WebGLRenderingContext();
+              const gl1Pixels = new Uint8Array(4);
+              gl1.readPixels(0, 0, 1, 1, 0, 0, gl1Pixels);
+              assert.notDeepEqual(
+                Array.from(gl1Pixels),
+                [128, 128, 128, 255],
+                "WebGL1 readPixels Uint8Array must be perturbed",
+              );
+              assert.equal(gl1Pixels[3], 255, "WebGL1 alpha channel must remain untouched");
+
+              const gl2 = new context.WebGL2RenderingContext();
+              const gl2Pixels = new Uint8Array([10, 20, 30, 255, 0, 0, 0, 0, 77, 88, 99, 255]);
+              gl2.readPixels(0, 0, 1, 1, 0, 0, gl2Pixels, 4);
+              assert.deepEqual(
+                Array.from(gl2Pixels.subarray(0, 4)),
+                [10, 20, 30, 255],
+                "WebGL2 readPixels must not modify bytes before dstOffset",
+              );
+              assert.notDeepEqual(
+                Array.from(gl2Pixels.subarray(4, 8)),
+                [200, 100, 50, 255],
+                "WebGL2 readPixels Uint8Array slice must be perturbed",
+              );
+              assert.equal(gl2Pixels[7], 255, "WebGL2 alpha channel must remain untouched");
+              assert.deepEqual(
+                Array.from(gl2Pixels.subarray(8, 12)),
+                [77, 88, 99, 255],
+                "WebGL2 readPixels must not perturb trailing bytes beyond width * height * 4 in reused scratch buffers",
+              );
+              // Numeric PBO offset must pass through without throwing.
+              gl2.readPixels(0, 0, 1, 1, 0, 0, 0);
 
               const ctx = new context.CanvasRenderingContext2D();
               for (const boundary of [

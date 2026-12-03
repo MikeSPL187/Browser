@@ -1,8 +1,10 @@
 package dev.sk2andy.materialbrowser.browser.integration
 
+import android.content.Context
 import dev.sk2andy.materialbrowser.browser.BrowserProfile
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.isSynced
+import dev.sk2andy.materialbrowser.data.InternalActionTokenStore
 
 internal data class LauncherProfileShortcut(
     val profileId: String,
@@ -38,6 +40,34 @@ internal object LauncherShortcutRules {
     const val ACTION_NEW_TAB_IN_PROFILE =
         "dev.sk2andy.materialbrowser.action.NEW_TAB_IN_PROFILE"
     const val EXTRA_PROFILE_ID = "dev.sk2andy.materialbrowser.extra.PROFILE_ID"
+    const val EXTRA_INTERNAL_TOKEN = "dev.sk2andy.materialbrowser.extra.INTERNAL_TOKEN"
+    internal const val TOKEN_FILE_NAME = "launcher_shortcut.token"
+
+    fun internalToken(context: Context): String =
+        InternalActionTokenStore.getOrCreate(context, TOKEN_FILE_NAME)
+
+    fun isShortcutAction(action: String?): Boolean = action == ACTION_OPEN_APP ||
+        action == ACTION_NEW_TAB ||
+        action == ACTION_NEW_PRIVATE_TAB ||
+        action == ACTION_NEW_PRIVATE_TAB_IN_CURRENT_PROFILE ||
+        action == ACTION_OPEN_PROFILE ||
+        action == ACTION_NEW_TAB_IN_PROFILE
+
+    /**
+     * Static shortcuts declared in `res/xml/shortcuts.xml` (`ACTION_NEW_TAB` and
+     * `ACTION_NEW_PRIVATE_TAB`) take zero extras and cannot carry a runtime-generated token in XML.
+     * Every other action (including `ACTION_OPEN_PROFILE`, `ACTION_NEW_TAB_IN_PROFILE`, and
+     * widget-only actions) carries the persisted per-install [EXTRA_INTERNAL_TOKEN] and MUST be
+     * verified even at [dev.sk2andy.materialbrowser.LauncherShortcutActivity] so an external app
+     * cannot mint tokens by trampolining through the exported shortcut activity.
+     */
+    fun requiresTokenAtLauncherEntry(action: String?): Boolean =
+        action != ACTION_NEW_TAB && action != ACTION_NEW_PRIVATE_TAB
+
+    fun isAuthorizedInternalToken(
+        providedToken: String?,
+        expectedToken: String,
+    ): Boolean = InternalActionTokenStore.isAuthorized(providedToken, expectedToken)
 
     private const val NEW_TAB_SHORTCUT_ID = "launcher_new_tab"
     private const val NEW_PRIVATE_TAB_SHORTCUT_ID = "launcher_new_private_tab"
