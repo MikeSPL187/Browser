@@ -11,6 +11,8 @@ internal data class BrowserEngineDownloadResponse(
     val url: String,
     val contentDisposition: String?,
     val mimeType: String?,
+    val userAgent: String? = null,
+    val cookies: String? = null,
 )
 
 /** A file that only the engine can read (a blob or data URL), as it will be saved. */
@@ -28,6 +30,8 @@ internal object BrowserEngineDownloadRules {
         url = response.url,
         contentDisposition = response.contentDisposition,
         mimeType = response.mimeType,
+        userAgent = response.userAgent,
+        cookies = response.cookies,
         referrer = referrer,
     )
 

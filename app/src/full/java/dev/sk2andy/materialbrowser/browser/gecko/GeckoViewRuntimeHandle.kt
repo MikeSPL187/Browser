@@ -99,6 +99,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.Autocomplete
@@ -726,6 +728,7 @@ internal class GeckoViewExtensionRuntime(
     private var chrome: GeckoViewExtensionChrome? = null
     private val chromeListGate = GeckoExtensionListGate()
     private val defaultExtensionStartup: GeckoDefaultExtensionStartup
+    private val installCoordinationMutex = Mutex()
     private val userInstallsInFlight = AtomicInteger()
 
     @Volatile
@@ -802,7 +805,9 @@ internal class GeckoViewExtensionRuntime(
 
     override suspend fun listInstalled(): List<GeckoExtension> {
         defaultExtensionStartup.await()
-        defaultExtensionStartup.retryFailedIfDue()
+        installCoordinationMutex.withLock {
+            defaultExtensionStartup.retryFailedIfDue()
+        }
         val installed = controller.list().await()
         chrome?.reconcile(installed)
         return installed
@@ -820,16 +825,18 @@ internal class GeckoViewExtensionRuntime(
         require(installationMethod == WebExtensionController.INSTALLATION_METHOD_MANAGER) {
             "Signed user extensions must use the add-on manager installation method"
         }
-        userInstallsInFlight.incrementAndGet()
-        val installed = try {
-            controller.install(
-                uri,
-                WebExtensionController.INSTALLATION_METHOD_MANAGER,
-            ).await()
-        } catch (error: WebExtension.InstallException) {
-            throw error.toCandyInstallException()
-        } finally {
-            userInstallsInFlight.decrementAndGet()
+        val installed = installCoordinationMutex.withLock {
+            userInstallsInFlight.incrementAndGet()
+            try {
+                controller.install(
+                    uri,
+                    WebExtensionController.INSTALLATION_METHOD_MANAGER,
+                ).await()
+            } catch (error: WebExtension.InstallException) {
+                throw error.toCandyInstallException()
+            } finally {
+                userInstallsInFlight.decrementAndGet()
+            }
         }
         if (!defaultExtensionStartup.markUserInstallSucceeded(installed.id)) {
             controller.uninstall(installed).awaitCompletion()
@@ -943,7 +950,10 @@ internal class GeckoViewExtensionRuntime(
             origins: Array<String>,
             dataCollectionPermissions: Array<String>,
         ): GeckoResult<WebExtension.PermissionPromptResponse> {
-            val automatic = defaultExtensionInstaller.automaticPermissionDecision(extension)
+            val automatic = defaultExtensionInstaller.automaticPermissionDecision(
+                extension = extension,
+                userInstallsInFlight = userInstallsInFlight.get(),
+            )
             if (automatic != null) {
                 return GeckoResult.fromValue(
                     WebExtension.PermissionPromptResponse(
@@ -1203,6 +1213,7 @@ private class GeckoViewBrowserSession(
     private val notificationPermissionRevisions = mutableMapOf<String, Int>()
     private var privacyBound = false
     private var privacyFailureDescription: String? = null
+    private var failingPrivacyGate = false
 
     // A link preview's session keeps its privacy binding when a tab adopts it; only the sink moves.
     @Volatile
@@ -2924,6 +2935,13 @@ private class GeckoViewBrowserSession(
             // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
             session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
         }
+        val cookieBehaviorChanged = reconcileActiveSessionHooks(active)
+        if (!recoveredFromEviction && cookieBehaviorChanged && active && currentPageUrl != null) {
+            reloadCurrentPage()
+        }
+    }
+
+    private fun reconcileActiveSessionHooks(active: Boolean): Boolean {
         extensionController.setTabActive(session, active)
         applyEtpPolicy(privacyPolicy, currentPageUrl)
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
@@ -2932,10 +2950,7 @@ private class GeckoViewBrowserSession(
         }
         invalidateCredentialPrompts(recreateHost = active)
         if (active) extensionRuntime.onSelectedChromeSessionChanged()
-        val cookieBehaviorChanged = reconcileCookieBehavior()
-        if (!recoveredFromEviction && cookieBehaviorChanged && active && currentPageUrl != null) {
-            reloadCurrentPage()
-        }
+        return reconcileCookieBehavior()
     }
 
     @UiThread
@@ -3695,26 +3710,30 @@ private class GeckoViewBrowserSession(
         ?.toLong()
 
     private fun failPrivacyGate(description: String) {
-        if (closed) return
-        privacyBound = false
-        privacyFailureDescription = description
-        pendingInitialUrl = null
-        pendingFailedPageRetryUrl = null
-        pendingRestoredSessionState = null
-        finishRestoredHistoryWait()
-        navigationTargetUrl = null
-        pendingNavigationAttempts.clear()
-        startedNavigationAttempts.clear()
-        cookieBehavior.remove(cookieBehaviorOwner)
-        session.stop()
-        updateState { current -> current.copy(isLoading = true, lastNavigationSucceeded = null) }
-        updateState { current ->
-            current.copy(
-                isLoading = false,
-                progress = 100,
-                lastNavigationSucceeded = false,
-                failureDescription = description,
-            )
+        if (closed || failingPrivacyGate) return
+        failingPrivacyGate = true
+        try {
+            privacyBound = false
+            privacyFailureDescription = description
+            pendingInitialUrl = null
+            pendingFailedPageRetryUrl = null
+            pendingRestoredSessionState = null
+            finishRestoredHistoryWait()
+            navigationTargetUrl = null
+            pendingNavigationAttempts.clear()
+            startedNavigationAttempts.clear()
+            cookieBehavior.remove(cookieBehaviorOwner)
+            session.stop()
+            updateState { current ->
+                current.copy(
+                    isLoading = false,
+                    progress = 100,
+                    lastNavigationSucceeded = false,
+                    failureDescription = description,
+                )
+            }
+        } finally {
+            failingPrivacyGate = false
         }
     }
 
@@ -3758,7 +3777,7 @@ private class GeckoViewBrowserSession(
                     pendingEvictionRecoveryRunnable = null
                     if (!closed && active && evictionRecovery.isEvicted) {
                         evictionRecovery.onActivated()
-                        recoverFromEviction()
+                        recoverFromEviction(reconcileActiveHooks = true)
                     }
                 }
                 pendingEvictionRecoveryRunnable = runnable
@@ -3768,7 +3787,7 @@ private class GeckoViewBrowserSession(
         }
     }
 
-    private fun recoverFromEviction() {
+    private fun recoverFromEviction(reconcileActiveHooks: Boolean = false) {
         cancelPendingEvictionRecovery()
         if (closed) return
         if (!session.isOpen) {
@@ -3779,6 +3798,9 @@ private class GeckoViewBrowserSession(
         boundView?.let { view ->
             view.releaseSession()
             view.setSession(session)
+        }
+        if (reconcileActiveHooks && this.active) {
+            reconcileActiveSessionHooks(active = true)
         }
         val fallbackUrl = currentPageUrl ?: state.url
         when (

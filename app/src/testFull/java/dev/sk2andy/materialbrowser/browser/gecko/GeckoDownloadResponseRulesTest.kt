@@ -29,10 +29,17 @@ class GeckoDownloadResponseRulesTest {
     }
 
     @Test
-    fun `non blob response without successful status is rejected`() {
-        assertTrue(
+    fun `data URI response without HTTP status is accepted while other non-local schemes are rejected`() {
+        assertFalse(
             GeckoDownloadResponseRules.shouldRejectStatus(
                 uri = "data:application/octet-stream;base64,AA==",
+                statusCode = 0,
+                allowHttpErrors = false,
+            ),
+        )
+        assertTrue(
+            GeckoDownloadResponseRules.shouldRejectStatus(
+                uri = "file:///data/local/secret.txt",
                 statusCode = 0,
                 allowHttpErrors = false,
             ),

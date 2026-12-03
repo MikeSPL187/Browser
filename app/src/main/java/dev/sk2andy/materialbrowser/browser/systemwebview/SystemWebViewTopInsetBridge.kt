@@ -29,6 +29,11 @@ internal object SystemWebViewTopInsetBridge {
             val themeColor: String?,
             val isTopHeader: Boolean,
         ) : ClientMessage
+        data class ReaderAvailable(
+            val navigationGeneration: Int,
+            val policyRevision: Long,
+            val available: Boolean,
+        ) : ClientMessage
     }
 
     fun stateMessageJson(state: State, reconfigure: Boolean): String = stateJson(state)
@@ -73,6 +78,23 @@ internal object SystemWebViewTopInsetBridge {
                         isTopHeader = json.optBoolean("isTopHeader", false),
                     )
                 }
+                "reader-available" -> {
+                    val generation = (json.opt("navigationGeneration") as? Number)
+                        ?.takeIf { it is Int || it is Long }
+                        ?.toInt()
+                        ?: return null
+                    val revision = (json.opt("policyRevision") as? Number)
+                        ?.takeIf { it is Int || it is Long }
+                        ?.toLong()
+                        ?: return null
+                    if (generation < 0 || revision < 0L) return null
+                    val available = json.opt("available") as? Boolean ?: return null
+                    ClientMessage.ReaderAvailable(
+                        navigationGeneration = generation,
+                        policyRevision = revision,
+                        available = available,
+                    )
+                }
                 else -> null
             }
         }.getOrNull()
@@ -111,6 +133,17 @@ internal object SystemWebViewTopInsetBridge {
                     themeColor: typeof themeColor === "string" ? themeColor : null,
                     isTopHeader: Boolean(isTopHeader)
                   }));
+                },
+                readerAvailable: (available) => {
+                  bridge.postMessage(JSON.stringify({
+                    v: 1,
+                    token,
+                    type: "reader-available",
+                    navigationGeneration: state.navigationGeneration,
+                    policyRevision: state.policyRevision,
+                    available: Boolean(available)
+                  }));
+                  return true;
                 }
               });
               if (typeof bridge.addEventListener === "function") {
@@ -143,12 +176,99 @@ internal object SystemWebViewTopInsetBridge {
                   } else {
                     globalThis.__candyReconcileContentTopInset?.();
                   }
+                  globalThis.__candyReportReaderAvailable?.();
                 });
               }
               bridge.postMessage(JSON.stringify({ v: 1, token, type: "ready" }));
             })();
         """.trimIndent()
     }
+
+    /**
+     * Lightweight readability probe mirroring Gecko's `reader_probe.js` so System WebView tabs
+     * expose the same V5 Reader capsule CTA (`readerAvailableNavigationGeneration`).
+     */
+    val readerProbeScript: String = """
+        (() => {
+          "use strict";
+          if (globalThis.__candySystemReaderProbeInstalled) return;
+          globalThis.__candySystemReaderProbeInstalled = true;
+          const minParagraphLength = 140;
+          const enoughScore = 20;
+          const maxParagraphs = 600;
+          const maxAncestors = 6;
+          const lateLooksMillis = [500, 1500];
+          const furnitureWords = new Set([
+            "nav", "navbar", "navigation", "menu", "footer", "header", "comment", "comments", "sidebar",
+            "related", "share", "sharing", "social", "promo", "banner", "cookie", "cookies", "subscribe",
+            "newsletter", "advert", "ad", "ads", "sponsor", "sponsored", "breadcrumb", "breadcrumbs",
+            "pagination",
+          ]);
+          const storyWords = new Set(["article", "content", "main", "post", "story", "entry", "body", "text"]);
+          const droppedByReader = "nav, aside, footer, form";
+          function furnitureLabel(text) {
+            const words = String(text).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+            return words.some((word) => furnitureWords.has(word)) && !words.some((word) => storyWords.has(word));
+          }
+          function isFurniture(node, root) {
+            const dropped = node.closest?.(droppedByReader);
+            if (dropped && root.contains?.(dropped)) return true;
+            let element = node.parentElement;
+            for (let depth = 0; element && element !== root && depth < maxAncestors; element = element.parentElement, depth++) {
+              const cls = typeof element.className === "string" ? element.className : "";
+              if (furnitureLabel(cls + " " + (element.id || ""))) return true;
+            }
+            return false;
+          }
+          function isVisible(node) {
+            if (node.hidden || node.getAttribute?.("aria-hidden") === "true") return false;
+            if (typeof node.checkVisibility === "function") {
+              return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+            }
+            if (typeof getComputedStyle !== "function") return true;
+            const style = getComputedStyle(node);
+            return style.display !== "none" && style.visibility !== "hidden";
+          }
+          function isReadable(doc) {
+            const root = doc.querySelector?.("article") || doc.querySelector?.("main") || doc.body;
+            const nodes = root?.querySelectorAll?.("p") || [];
+            let score = 0;
+            for (let index = 0; index < nodes.length && index < maxParagraphs; index++) {
+              const node = nodes[index];
+              const length = (node.textContent || "").trim().length;
+              if (length < minParagraphLength) continue;
+              if (!isVisible(node) || isFurniture(node, root)) continue;
+              score += Math.sqrt(length - minParagraphLength);
+              if (score > enoughScore) return true;
+            }
+            return false;
+          }
+          let measured = null;
+          let reportedKey = null;
+          function report(remeasure = false) {
+            const bridge = globalThis.${WebContentTopInsetScript.bridgeName};
+            if (!bridge?.readerAvailable || document.readyState !== "complete") return;
+            const generation = bridge.navigationGeneration();
+            const fresh = measured?.generation !== generation;
+            if (fresh || remeasure) {
+              measured = { generation, available: isReadable(document) };
+            }
+            if (fresh) {
+              for (const delay of lateLooksMillis) {
+                setTimeout(() => {
+                  if (globalThis.${WebContentTopInsetScript.bridgeName}?.navigationGeneration() === generation) report(true);
+                }, delay);
+              }
+            }
+            const key = generation + ":" + bridge.policyRevision() + ":" + measured.available;
+            if (key === reportedKey) return;
+            if (bridge.readerAvailable(measured.available)) reportedKey = key;
+          }
+          globalThis.__candyReportReaderAvailable = () => report();
+          globalThis.addEventListener?.("load", () => report(true), { once: true });
+          globalThis.addEventListener?.("pageshow", () => report(true));
+        })();
+    """.trimIndent()
 
     private fun stateJson(state: State): JSONObject = JSONObject()
         .put("topInsetPx", state.topInsetPx)

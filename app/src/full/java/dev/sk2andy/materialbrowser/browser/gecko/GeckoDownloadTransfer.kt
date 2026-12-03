@@ -315,7 +315,7 @@ internal class GeckoDownloadTransferManager(
         referrer: String?,
         listener: GeckoDownloadTransferListener,
     ): GeckoDownloadCancellation? {
-        val validUri = response.uri.startsWith("blob:", ignoreCase = true) ||
+        val validUri = GeckoDownloadResponseRules.isLocalDownloadUri(response.uri) ||
             BrowserDownloadRequestFactory.create(url = response.uri) != null
         if (closed.get() || owner.profileId.isBlank() || response.body == null || !validUri) {
             runCatching { response.body?.close() }

@@ -63,5 +63,20 @@ class GeckoCertErrorPageTest {
         assertTrue(html.contains(":root { --bg: ${light.background};"))
         assertTrue(html.contains("@media (prefers-color-scheme: dark) { :root { --bg: ${dark.background};"))
         assertTrue(light.warning.matches(Regex("#[0-9A-F]{8}")))
+        assertTrue(html.contains("--badge: #C27A00FF;"))
+        assertTrue(html.contains("background: var(--badge);"))
+    }
+
+    @Test
+    fun `page sets dir attribute for RTL and LTR locales and uses logical CSS properties`() {
+        val ltr = GeckoCertErrorPage.html(strings.copy(languageTag = "en-US"), host = "a.b", rows = rows)
+        val rtl = GeckoCertErrorPage.html(strings.copy(languageTag = "ar-SA"), host = "a.b", rows = rows)
+
+        assertTrue(ltr.contains("<html lang=\"en-US\" dir=\"ltr\">"))
+        assertTrue(rtl.contains("<html lang=\"ar-SA\" dir=\"rtl\">"))
+        assertTrue(ltr.contains("margin-inline-start: 16px; padding-inline-start: 0;"))
+        assertTrue(ltr.contains("text-align: end;"))
+        assertFalse(ltr.contains("margin-left:"))
+        assertFalse(ltr.contains("text-align: right;"))
     }
 }

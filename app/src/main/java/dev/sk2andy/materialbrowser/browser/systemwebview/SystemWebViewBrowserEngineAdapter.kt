@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.util.Log
@@ -101,7 +102,9 @@ import dev.sk2andy.materialbrowser.browser.systemwebview.commands.WebViewProfile
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineEventSink
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreviewCapture
+import dev.sk2andy.materialbrowser.browser.engine.ContentEvictionRecovery
 import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
+import dev.sk2andy.materialbrowser.browser.engine.EvictionKillAction
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
@@ -413,8 +416,11 @@ internal class SystemWebViewBrowserEngineFactory(
     ) {
         if (profileName == null || !supportsMultiProfile()) return
         if (!unregisterActivePrivateProfile(profileName)) return
-        if (profile != null) {
-            WebViewProfileCookies.clearProfileData(profile)
+        val resolvedProfile = profile ?: runCatching {
+            ProfileStore.getInstance().getProfile(profileName)
+        }.getOrNull()
+        if (resolvedProfile != null) {
+            WebViewProfileCookies.clearProfileData(resolvedProfile)
         } else {
             cookieManager?.let { manager ->
                 runCatching {
@@ -542,13 +548,32 @@ private class SystemWebViewBrowserEngineSession(
     private val onClosed: (SystemWebViewBrowserEngineSession) -> Unit,
     private val onPrivateSessionClosed: (String?, Profile?, CookieManager?) -> Unit,
 ) : AndroidBrowserEngineSessionPort {
+    private val sessionContext = context
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val profileId = profileId
     private val isolationEnabled = isolationEnabled
-    private val webView = SystemWebViewHost(context, ::onSafeAreaFallback)
-    private val host = webView
-    private val blobDownloadTransfer = SystemWebViewBlobDownloadTransfer(appContext, webView)
+    private var currentFontSizeFactor = fontSizeFactor
+    private var currentForceDarkWebsites = forceDarkWebsites
+    private var currentBlockThirdPartyCookies = blockThirdPartyCookies
+    private var currentScripts: List<UserScript> = initialScripts
+    private var webView = SystemWebViewHost(context, ::onSafeAreaFallback, ::onReaderAvailable)
+    private val host: SystemWebViewHost
+        get() = webView
+    private var webViewDestroyed = false
+    private val isWebViewUnavailable: Boolean
+        get() = closed || webViewDestroyed
+    private var nativeVerticalScrollBarEnabled = webView.isVerticalScrollBarEnabled
+    private var audioMuted = false
+    private val container = SystemWebViewContainer(context) {
+        webView.takeUnless { isWebViewUnavailable }
+    }
+    private var blobDownloadTransfer = SystemWebViewBlobDownloadTransfer(appContext, webView)
     private val privateDownloadTransfer = SystemWebViewPrivateDownloadTransfer(appContext)
+    private val evictionRecovery = ContentEvictionRecovery()
+    private var pendingEvictionRecoveryRunnable: Runnable? = null
+    private var evictedStateBundle: Bundle? = null
+    private var evictedFallbackUrl: String? = null
     private var closed = false
     private var active = true
     private var desktopMode = false
@@ -625,28 +650,51 @@ private class SystemWebViewBrowserEngineSession(
 
     init {
         require(tabId.isNotBlank()) { "A System WebView engine session needs a tab ID" }
-        if (multiProfileSupported) {
-            assignedProfileName = when {
+        container.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        assignedProfileName = if (multiProfileSupported) {
+            when {
                 isPrivate -> incognitoProfileName
                 isolationEnabled -> WebViewProfileRules.isolatedProfileName(profileId)
                 else -> null
             }
-            if (assignedProfileName != null) WebViewCompat.setProfile(webView, assignedProfileName)
         } else {
-            assignedProfileName = null
+            null
         }
         defaultUserAgent = AntiFingerprintingRules.reduceUserAgent(webView.settings.userAgentString)
+        initializeWebView()
+    }
+
+    private fun initializeWebView() {
+        if (multiProfileSupported && assignedProfileName != null) {
+            WebViewCompat.setProfile(webView, assignedProfileName)
+        }
         configureWebView(
-            fontSizeFactor = fontSizeFactor,
-            forceDarkWebsites = forceDarkWebsites,
+            fontSizeFactor = currentFontSizeFactor,
+            forceDarkWebsites = currentForceDarkWebsites,
         )
+        webView.isVerticalScrollBarEnabled = nativeVerticalScrollBarEnabled
+        if (desktopMode) {
+            webView.settings.userAgentString = DesktopSiteRules.userAgent(defaultUserAgent, desktop = true)
+            webView.settings.useWideViewPort = true
+            webView.settings.loadWithOverviewMode = true
+            installDesktopViewportPolicy()
+        }
+        if (audioMuted) {
+            applyAudioMuted(true)
+        }
         installAntiFingerprintingPolicy()
         installAnimationPolicy()
         installPrivacySignalPolicy()
         installWebRtcPolicy()
         host.installTopInsetBridge()
-        installToppings(initialScripts)
-        setGlobalThirdPartyCookieBlocking(blockThirdPartyCookies)
+        installToppings(currentScripts)
+        setGlobalThirdPartyCookieBlocking(currentBlockThirdPartyCookies)
         applyPrivacyPolicy()
     }
 
@@ -655,6 +703,10 @@ private class SystemWebViewBrowserEngineSession(
         if (closed) return
         when (command.type) {
             BrowserEngineCommandType.Load -> {
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = false)
+                }
                 clearSafeBrowsingRollbackState()
                 loadDirectUrl(requireNotNull(command.address))
             }
@@ -662,6 +714,13 @@ private class SystemWebViewBrowserEngineSession(
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
                 ) ?: return
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = false)
+                    clearSafeBrowsingRollbackState()
+                    loadDirectUrl(safeUrl)
+                    return
+                }
                 clearSafeBrowsingRollbackState()
                 webView.evaluateJavascript(
                     "window.location.replace(${org.json.JSONObject.quote(safeUrl)});",
@@ -672,6 +731,13 @@ private class SystemWebViewBrowserEngineSession(
                 val safeUrl = BrowserUriPolicy.normalizeHttpUrl(
                     requireNotNull(command.address),
                 ) ?: return
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = false)
+                    clearSafeBrowsingRollbackState()
+                    loadDirectUrl(safeUrl)
+                    return
+                }
                 clearSafeBrowsingRollbackState()
                 if (BrowserUriPolicy.normalizeHttpUrl(historyUrlAtOffset(0)) == safeUrl) {
                     reloadWithPrivacySignals()
@@ -680,40 +746,59 @@ private class SystemWebViewBrowserEngineSession(
                 }
             }
             BrowserEngineCommandType.Back -> {
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = true)
+                }
                 clearSafeBrowsingRollbackState()
-                if (webView.canGoBack()) webView.goBack()
+                if (!webViewDestroyed && webView.canGoBack()) webView.goBack()
             }
             BrowserEngineCommandType.Forward -> {
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = true)
+                }
                 clearSafeBrowsingRollbackState()
-                if (webView.canGoForward()) webView.goForward()
+                if (!webViewDestroyed && webView.canGoForward()) webView.goForward()
             }
             BrowserEngineCommandType.Reload -> {
+                if (evictionRecovery.isEvicted || webViewDestroyed) {
+                    evictionRecovery.onManualLoadOrRestoreStarted()
+                    recoverFromEviction(restorePreviousPage = true)
+                    return
+                }
                 clearSafeBrowsingRollbackState()
                 reloadWithPrivacySignals()
             }
-            BrowserEngineCommandType.Stop -> webView.stopLoading()
+            BrowserEngineCommandType.Stop -> if (!webViewDestroyed) webView.stopLoading()
             BrowserEngineCommandType.Close -> close()
         }
     }
 
     override fun createView(context: Context): View {
         check(!closed) { "Cannot bind a closed browser engine session" }
-        if (!isPrivate) SystemWebViewCredentials.onAttached(webView)
-        return host
+        if (!isPrivate && !webViewDestroyed) SystemWebViewCredentials.onAttached(webView)
+        return container
     }
 
     override fun awaitContentPresented(listener: () -> Unit) {
-        if (!closed) host.post(listener)
+        if (!closed) container.post(listener)
     }
 
     override fun releaseView(view: View) {
-        if (view === host) (host.parent as? ViewGroup)?.removeView(host)
+        if (view === container) (container.parent as? ViewGroup)?.removeView(container)
     }
 
     override fun setActive(active: Boolean) {
-        if (closed || this.active == active) return
+        if (closed) return
+        if (this.active == active && !(active && (evictionRecovery.isEvicted || webViewDestroyed))) return
         this.active = active
-        if (active) webView.onResume() else webView.onPause()
+        val recoveredFromEviction = active && (evictionRecovery.onActivated() || webViewDestroyed)
+        if (recoveredFromEviction) {
+            recoverFromEviction()
+        } else if (!evictionRecovery.isEvicted && !webViewDestroyed) {
+            if (active) webView.onResume() else webView.onPause()
+        }
     }
 
     override fun setFaviconListener(listener: ((String?, Bitmap) -> Unit)?) {
@@ -734,7 +819,8 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     override fun setNativeVerticalScrollBarEnabled(enabled: Boolean) {
-        webView.isVerticalScrollBarEnabled = enabled
+        nativeVerticalScrollBarEnabled = enabled
+        if (!isWebViewUnavailable) webView.isVerticalScrollBarEnabled = enabled
     }
 
     override fun setContentTargetListener(
@@ -799,7 +885,7 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     override fun siteCertificate(): SiteCertificate? {
-        if (closed) return null
+        if (isWebViewUnavailable) return null
         val certificate = webView.certificate ?: return null
         return SiteCertificateRules.fromX509(
             host = webView.url?.let { url -> Uri.parse(url).host },
@@ -810,6 +896,7 @@ private class SystemWebViewBrowserEngineSession(
     override fun setVideoAutoplayBlocked(blocked: Boolean) {
         if (closed || autoplayBlocked == blocked) return
         autoplayBlocked = blocked
+        if (webViewDestroyed) return
         webView.settings.mediaPlaybackRequiresUserGesture = blocked
         installAutoplayPolicy()
         webView.reload()
@@ -818,12 +905,19 @@ private class SystemWebViewBrowserEngineSession(
     fun setWebRtcProtectionMode(mode: WebRtcProtectionMode) {
         if (closed || webRtcProtectionMode == mode) return
         webRtcProtectionMode = mode
+        if (webViewDestroyed) return
         installWebRtcPolicy()
         webView.reload()
     }
 
     override fun setAudioMuted(muted: Boolean) {
         if (closed) return
+        audioMuted = muted
+        if (webViewDestroyed) return
+        applyAudioMuted(muted)
+    }
+
+    private fun applyAudioMuted(muted: Boolean) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
             WebViewCompat.setAudioMuted(webView, muted)
         } else {
@@ -835,7 +929,7 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     override fun executeMediaCommand(command: GeckoMediaCommand) {
-        if (closed) return
+        if (isWebViewUnavailable) return
         val action = when (command) {
             GeckoMediaCommand.Play -> "m.play()"
             GeckoMediaCommand.Pause -> "m.pause()"
@@ -850,24 +944,36 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     override fun seekMedia(positionMillis: Long) {
-        if (!closed) {
+        if (!isWebViewUnavailable) {
+            val seconds = positionMillis.coerceAtLeast(0) / 1000.0
             webView.evaluateJavascript(
-                "const m=document.querySelector('video,audio');if(m)m.currentTime=${positionMillis.coerceAtLeast(0) / 1000.0}",
+                "(()=>{const m=[...document.querySelectorAll('video,audio')]" +
+                    ".find(m=>!m.paused&&!m.ended)||document.querySelector('video,audio');" +
+                    "if(m){m.currentTime=$seconds;}})()",
                 null,
             )
         }
     }
 
     override fun goToHistoryIndex(index: Int) {
+        if (closed) return
+        if (evictionRecovery.isEvicted || webViewDestroyed) {
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(restorePreviousPage = true)
+        }
+        if (webViewDestroyed) return
         val history = webView.copyBackForwardList()
         val offset = index - history.currentIndex
-        if (!closed && offset != 0 && webView.canGoBackOrForward(offset)) {
+        if (offset != 0 && webView.canGoBackOrForward(offset)) {
             clearSafeBrowsingRollbackState()
             webView.goBackOrForward(offset)
         }
     }
 
     override fun historyUrlAtOffset(offset: Int): String? {
+        if (isWebViewUnavailable) {
+            return if (offset == 0) evictedFallbackUrl ?: currentPageUrl else null
+        }
         val history = webView.copyBackForwardList()
         return history.getItemAtIndex(history.currentIndex + offset)?.url
     }
@@ -878,16 +984,24 @@ private class SystemWebViewBrowserEngineSession(
         maximumTargetHeightPx: Int,
         onComplete: (Bitmap?) -> Unit,
     ): BrowserEnginePreviewCapture? {
-        if (closed || targetWidthPx <= 0 || visibleViewHeightPx <= 0) return null
+        if (isWebViewUnavailable || targetWidthPx <= 0 || visibleViewHeightPx <= 0) return null
         val cancelled = AtomicBoolean(false)
-        webView.post {
-            if (closed || cancelled.get() || webView.width <= 0 || webView.height <= 0) {
+        val targetWebView = webView
+        targetWebView.post {
+            if (
+                closed ||
+                webViewDestroyed ||
+                targetWebView !== webView ||
+                cancelled.get() ||
+                targetWebView.width <= 0 ||
+                targetWebView.height <= 0
+            ) {
                 onComplete(null)
                 return@post
             }
             val targetHeight = minOf(
                 maximumTargetHeightPx.coerceAtLeast(1),
-                (visibleViewHeightPx.toLong() * targetWidthPx / webView.width.coerceAtLeast(1))
+                (visibleViewHeightPx.toLong() * targetWidthPx / targetWebView.width.coerceAtLeast(1))
                     .toInt()
                     .coerceAtLeast(1),
             )
@@ -895,10 +1009,10 @@ private class SystemWebViewBrowserEngineSession(
                 Bitmap.createBitmap(targetWidthPx, targetHeight, Bitmap.Config.ARGB_8888).also {
                     val canvas = Canvas(it)
                     canvas.scale(
-                        targetWidthPx.toFloat() / webView.width,
+                        targetWidthPx.toFloat() / targetWebView.width,
                         targetHeight.toFloat() / visibleViewHeightPx,
                     )
-                    webView.draw(canvas)
+                    targetWebView.draw(canvas)
                 }
             }.getOrNull()
             if (!cancelled.get()) onComplete(bitmap) else bitmap?.recycle()
@@ -911,7 +1025,7 @@ private class SystemWebViewBrowserEngineSession(
         forward: Boolean,
         onComplete: (GeckoFindResult?) -> Unit,
     ) {
-        if (closed) return onComplete(null)
+        if (isWebViewUnavailable) return onComplete(null)
         if (query.isBlank()) {
             // Nothing to search for: clearMatches() reports nothing, so answer "no matches" here.
             lastFindQuery = null
@@ -938,11 +1052,13 @@ private class SystemWebViewBrowserEngineSession(
 
     override fun clearFindInPage() {
         lastFindQuery = null
+        if (isWebViewUnavailable) return
         webView.setFindListener(null)
         webView.clearMatches()
     }
 
     override fun printPage(): Boolean {
+        if (isWebViewUnavailable) return false
         val printManager = webView.context.getSystemService(PrintManager::class.java) ?: return false
         printManager.print(
             webView.title?.takeIf(String::isNotBlank) ?: "Vola page",
@@ -959,6 +1075,7 @@ private class SystemWebViewBrowserEngineSession(
         if (desktopMode == enabled && (!enabled || desktopViewportDomain == nextDomain)) return
         desktopMode = enabled
         desktopViewportDomain = nextDomain.takeIf { enabled }
+        if (webViewDestroyed) return
         webView.settings.userAgentString = if (enabled) {
             DesktopSiteRules.desktopUserAgent(defaultUserAgent)
         } else {
@@ -969,18 +1086,23 @@ private class SystemWebViewBrowserEngineSession(
         installDesktopViewportPolicy()
     }
 
-    override fun scrollMetrics(): BrowserEngineScrollMetrics = BrowserEngineScrollMetrics(
-        offsetPx = webView.scrollY,
-        extentPx = webView.height,
-        rangePx = host.contentScrollRangePx().coerceAtLeast(webView.height),
-    )
+    override fun scrollMetrics(): BrowserEngineScrollMetrics {
+        if (isWebViewUnavailable) {
+            return BrowserEngineScrollMetrics(offsetPx = 0, extentPx = 0, rangePx = 0)
+        }
+        return BrowserEngineScrollMetrics(
+            offsetPx = webView.scrollY,
+            extentPx = webView.height,
+            rangePx = host.contentScrollRangePx().coerceAtLeast(webView.height),
+        )
+    }
 
     override fun scrollToVerticalOffset(offsetPx: Int) {
-        webView.scrollTo(webView.scrollX, offsetPx.coerceAtLeast(0))
+        if (!isWebViewUnavailable) webView.scrollTo(webView.scrollX, offsetPx.coerceAtLeast(0))
     }
 
     override fun scrollByVerticalOffset(deltaPx: Int) {
-        webView.scrollBy(0, deltaPx)
+        if (!isWebViewUnavailable) webView.scrollBy(0, deltaPx)
     }
 
     override fun captureSessionState(transient: Boolean): EngineSessionState? {
@@ -1014,6 +1136,12 @@ private class SystemWebViewBrowserEngineSession(
 
     private fun platformViewStateSnapshot(allowPrivate: Boolean): Bundle? {
         if (closed || isPrivate && !allowPrivate) return null
+        if (webViewDestroyed) {
+            val saved = evictedStateBundle ?: return null
+            val fallbackUrl = evictedFallbackUrl ?: currentPageUrl
+            if (fallbackUrl.isNullOrBlank()) return null
+            return Bundle(saved).apply { putString(PLATFORM_STATE_URL, fallbackUrl) }
+        }
         val state = Bundle()
         val history = runCatching { webView.saveState(state) }.getOrNull()
         val currentUrl = history?.currentItem?.url
@@ -1035,6 +1163,11 @@ private class SystemWebViewBrowserEngineSession(
     ): Boolean {
         if (closed || isPrivate && !allowPrivate) return false
         if (state.getString(PLATFORM_STATE_URL) != expectedUrl) return false
+        if (evictionRecovery.isEvicted || webViewDestroyed) {
+            evictionRecovery.onManualLoadOrRestoreStarted()
+            recoverFromEviction(restorePreviousPage = false)
+        }
+        if (webViewDestroyed) return false
         val history = runCatching { webView.restoreState(state) }.getOrNull() ?: return false
         val restoredUrl = history.currentItem?.url ?: return false
         if (history.size == 0 || restoredUrl != expectedUrl) return false
@@ -1045,15 +1178,17 @@ private class SystemWebViewBrowserEngineSession(
 
     override fun exitFullscreen() {
         if (closed) return
-        webView.evaluateJavascript(
-            "document.fullscreenElement ? document.exitFullscreen() : undefined",
-            null,
-        )
+        if (!webViewDestroyed) {
+            webView.evaluateJavascript(
+                "document.fullscreenElement ? document.exitFullscreen() : undefined",
+                null,
+            )
+        }
         dismissCustomFullscreenView(notify = true)
     }
 
     override fun extractPageForReader(onComplete: (String?) -> Unit) {
-        if (closed) {
+        if (isWebViewUnavailable) {
             onComplete(null)
             return
         }
@@ -1069,7 +1204,7 @@ private class SystemWebViewBrowserEngineSession(
         mode: TextInputOcclusionProbeMode,
         onComplete: (TextInputOcclusionProbeResult) -> Unit,
     ) {
-        if (closed || currentPageUrl == null) {
+        if (isWebViewUnavailable || currentPageUrl == null) {
             onComplete(TextInputOcclusionProbeResult.NoFocusedTextInput)
             return
         }
@@ -1100,6 +1235,12 @@ private class SystemWebViewBrowserEngineSession(
         policyRevision++
         if (privacySignalsChanged) {
             privacySignalHeaderRefreshPending = true
+        }
+        if (webViewDestroyed) {
+            onReady()
+            return
+        }
+        if (privacySignalsChanged) {
             installPrivacySignalPolicy()
             webView.evaluateJavascript(
                 PrivacySignalDocumentScript.installScript(privacySignalSettings()),
@@ -1119,7 +1260,8 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     fun installToppings(scripts: List<UserScript>) {
-        if (!closed) {
+        currentScripts = scripts
+        if (!isWebViewUnavailable) {
             toppingRuntime.install(
                 tabId = tabId,
                 webView = webView,
@@ -1132,7 +1274,8 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     fun setGlobalThirdPartyCookieBlocking(blocked: Boolean) {
-        if (closed) return
+        currentBlockThirdPartyCookies = blocked
+        if (isWebViewUnavailable) return
         cookieManager()?.setAcceptThirdPartyCookies(
             webView,
             !blocked || privacyPolicy.allowThirdPartyCookiesForSite,
@@ -1140,29 +1283,31 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     fun setFontSizeFactor(factor: Float) {
-        if (!closed) webView.settings.textZoom = (factor.coerceIn(0.5f, 2f) * 100).toInt()
+        currentFontSizeFactor = factor
+        if (!isWebViewUnavailable) webView.settings.textZoom = (factor.coerceIn(0.5f, 2f) * 100).toInt()
     }
 
     fun setForceDarkWebsites(enabled: Boolean) {
-        if (!closed) webView.settings.applyWebsiteDarkeningPolicy(enabled)
+        currentForceDarkWebsites = enabled
+        if (!isWebViewUnavailable) webView.settings.applyWebsiteDarkeningPolicy(enabled)
     }
 
     fun clearCache() {
-        if (!closed) webView.clearCache(true)
+        if (!isWebViewUnavailable) webView.clearCache(true)
     }
 
     fun cookieManager(): CookieManager? =
-        if (closed) null else WebViewProfileCookies.managerFor(webView)
+        if (isWebViewUnavailable) null else WebViewProfileCookies.managerFor(webView)
 
     fun clearAllData() {
-        if (closed) return
+        if (isWebViewUnavailable) return
         webView.clearCache(true)
         webView.clearFormData()
         webView.clearHistory()
     }
 
     fun clearPrivateProfileStorageAndCache() {
-        if (closed || !isPrivate || !multiProfileSupported || assignedProfileName == null) return
+        if (isWebViewUnavailable || !isPrivate || !multiProfileSupported || assignedProfileName == null) return
         webView.clearCache(true)
         webView.clearFormData()
         val profile = runCatching { WebViewCompat.getProfile(webView) }.getOrNull()
@@ -1185,26 +1330,26 @@ private class SystemWebViewBrowserEngineSession(
                 tabId = tabId,
                 type = BrowserEngineEventType.Closed,
                 address = currentPageUrl,
-                title = runCatching { webView.title }.getOrNull(),
-                canGoBack = runCatching { webView.canGoBack() }.getOrDefault(false),
-                canGoForward = runCatching { webView.canGoForward() }.getOrDefault(false),
+                title = if (webViewDestroyed) null else runCatching { webView.title }.getOrNull(),
+                canGoBack = if (webViewDestroyed) false else runCatching { webView.canGoBack() }.getOrDefault(false),
+                canGoForward = if (webViewDestroyed) false else runCatching { webView.canGoForward() }.getOrDefault(false),
                 failureDescription = null,
                 isLoading = false,
             )
         } else {
             null
         }
-        val profileToClear = if (isPrivate && multiProfileSupported && assignedProfileName != null) {
+        val profileToClear = if (!webViewDestroyed && isPrivate && multiProfileSupported && assignedProfileName != null) {
             runCatching { WebViewCompat.getProfile(webView) }.getOrNull()
         } else {
             null
         }
-        val cookieManagerToClear = if (isPrivate && multiProfileSupported && assignedProfileName != null) {
+        val cookieManagerToClear = if (!webViewDestroyed && isPrivate && multiProfileSupported && assignedProfileName != null) {
             cookieManager()
         } else {
             null
         }
-        if (isPrivate) {
+        if (isPrivate && !webViewDestroyed) {
             runCatching {
                 webView.clearCache(true)
                 webView.clearFormData()
@@ -1212,29 +1357,115 @@ private class SystemWebViewBrowserEngineSession(
             }
         }
         closed = true
-        toppingRuntime.remove(webView)
-        antiFingerprintingScriptHandler?.remove()
-        animationPolicyScriptHandler?.remove()
-        privacySignalScriptHandler?.remove()
-        autoplayScriptHandler?.remove()
-        webRtcScriptHandler?.remove()
-        proceduralCosmeticScriptHandler?.remove()
-        desktopViewportScriptHandler?.remove()
-        host.removeTopInsetBridge()
-        removeMediaBridge()
-        blobDownloadTransfer.close()
+        cancelPendingEvictionRecovery()
+        evictionRecovery.reset()
+        evictedStateBundle = null
+        evictedFallbackUrl = null
+        teardownWebView(webView)
         privateDownloadTransfer.close()
-        dismissCustomFullscreenView(notify = false)
-        webView.stopLoading()
-        webView.webChromeClient = null
-        webView.webViewClient = WebViewClient()
-        (host.parent as? ViewGroup)?.removeView(host)
+        (container.parent as? ViewGroup)?.removeView(container)
         onClosed(this)
-        webView.destroy()
         if (isPrivate) {
             onPrivateSessionClosed(assignedProfileName, profileToClear, cookieManagerToClear)
         }
         closedEvent?.let(eventSink::onEngineEvent)
+    }
+
+    private fun teardownWebView(target: SystemWebViewHost) {
+        if (target === webView && webViewDestroyed) return
+        if (target === webView) webViewDestroyed = true
+        runCatching { toppingRuntime.remove(target) }
+        runCatching { antiFingerprintingScriptHandler?.remove() }
+        antiFingerprintingScriptHandler = null
+        runCatching { animationPolicyScriptHandler?.remove() }
+        animationPolicyScriptHandler = null
+        runCatching { privacySignalScriptHandler?.remove() }
+        privacySignalScriptHandler = null
+        runCatching { autoplayScriptHandler?.remove() }
+        autoplayScriptHandler = null
+        runCatching { webRtcScriptHandler?.remove() }
+        webRtcScriptHandler = null
+        runCatching { proceduralCosmeticScriptHandler?.remove() }
+        proceduralCosmeticScriptHandler = null
+        runCatching { desktopViewportScriptHandler?.remove() }
+        desktopViewportScriptHandler = null
+        runCatching { target.removeTopInsetBridge() }
+        removeMediaBridge(target)
+        blobDownloadTransfer.close()
+        dismissCustomFullscreenView(notify = false)
+        runCatching {
+            target.stopLoading()
+            target.webChromeClient = null
+            target.webViewClient = WebViewClient()
+        }
+        (target.parent as? ViewGroup)?.removeView(target)
+        runCatching { target.destroy() }
+    }
+
+    private fun cancelPendingEvictionRecovery() {
+        pendingEvictionRecoveryRunnable?.let(mainHandler::removeCallbacks)
+        pendingEvictionRecoveryRunnable = null
+    }
+
+    private fun recoverFromEviction(restorePreviousPage: Boolean = true) {
+        cancelPendingEvictionRecovery()
+        if (closed) return
+        if (!webViewDestroyed) {
+            teardownWebView(webView)
+        }
+        val replacement = SystemWebViewHost(sessionContext, ::onSafeAreaFallback, ::onReaderAvailable)
+        webView = replacement
+        webViewDestroyed = false
+        blobDownloadTransfer = SystemWebViewBlobDownloadTransfer(appContext, replacement)
+        container.removeAllViews()
+        container.addView(
+            replacement,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        initializeWebView()
+        container.replayInsets(replacement)
+        if (!isPrivate) SystemWebViewCredentials.onAttached(replacement)
+        if (active) replacement.onResume() else replacement.onPause()
+        val savedBundle = evictedStateBundle
+        val fallbackUrl = evictedFallbackUrl
+        evictedStateBundle = null
+        evictedFallbackUrl = null
+        if (!restorePreviousPage) return
+        val restoredFromBundle = savedBundle?.let { bundle ->
+            runCatching { replacement.restoreState(bundle) != null }.getOrDefault(false)
+        } == true
+        if (!restoredFromBundle) {
+            fallbackUrl?.let(BrowserUriPolicy::normalizeHttpUrl)?.let(::loadDirectUrl)
+        }
+    }
+
+    private fun onReaderAvailable(
+        navigationGeneration: Int,
+        revision: Long,
+        available: Boolean,
+    ) {
+        if (
+            isWebViewUnavailable ||
+            navigationGeneration != privacyPolicy.navigationGeneration ||
+            revision != policyRevision
+        ) {
+            return
+        }
+        privacyEventSink.onEvent(
+            GeckoPrivacyEvent(
+                requestUrl = "",
+                pageUrl = currentPageUrl,
+                ruleId = null,
+                wasBlocked = false,
+                isBuiltIn = false,
+                isCompatibilityObservation = false,
+                readerAvailableNavigationGeneration = navigationGeneration,
+                readerAvailable = available,
+            ),
+        )
     }
 
     private fun configureWebView(
@@ -1284,8 +1515,8 @@ private class SystemWebViewBrowserEngineSession(
         webView.setOnContextClickListener { dispatchContentTargetFromHitTest() }
         webView.webViewClient = browserClient()
         webView.webChromeClient = chromeClient()
-        webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
-            dispatchDownloadResponse(url, contentDisposition, mimeType)
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            dispatchDownloadResponse(url, userAgent, contentDisposition, mimeType)
         }
         installMediaBridge()
         installAutoplayPolicy()
@@ -1293,15 +1524,23 @@ private class SystemWebViewBrowserEngineSession(
 
     private fun dispatchDownloadResponse(
         url: String,
+        userAgent: String?,
         contentDisposition: String?,
         mimeType: String?,
     ) {
-        if (closed) return
+        if (isWebViewUnavailable) return
         val pageUrl = webView.url
+        val cookies = if (isPrivate) {
+            null
+        } else {
+            runCatching { WebViewProfileCookies.managerFor(webView)?.getCookie(url) }.getOrNull()
+        }
         val metadata = dev.sk2andy.materialbrowser.browser.BrowserEngineDownloadResponse(
             url = url,
             contentDisposition = contentDisposition,
             mimeType = mimeType,
+            userAgent = userAgent?.takeUnless { isPrivate },
+            cookies = cookies,
         )
         downloadResponseListener?.onDownloadResponse(
             GeckoExternalDownloadResponse(
@@ -1337,7 +1576,25 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     private fun dispatchContentTargetFromHitTest(): Boolean {
+        if (isWebViewUnavailable) return false
         val hit = webView.hitTestResult
+        if (WebViewHitTestResolver.needsFocusNodeHref(hit.type, hit.extra)) {
+            val callbackHandler = Handler(Looper.getMainLooper()) { result ->
+                if (!isWebViewUnavailable) {
+                    val focusedLink = result.data?.getString("url")
+                    val focusedImage = result.data?.getString("src")
+                    WebViewHitTestResolver.resolve(
+                        hitType = hit.type,
+                        extra = hit.extra,
+                        focusedLinkUrl = focusedLink,
+                        focusedImageUrl = focusedImage,
+                    )?.let { contentTargetListener?.onLongPress(it) }
+                }
+                true
+            }
+            webView.requestFocusNodeHref(Message.obtain(callbackHandler))
+            return true
+        }
         val target = WebViewHitTestResolver.resolve(hit.type, hit.extra)
         target?.let { contentTargetListener?.onLongPress(it) }
         return target != null
@@ -1428,6 +1685,20 @@ private class SystemWebViewBrowserEngineSession(
                     decision.blocked
                 }
             }
+            if (candyDecision?.action == CandyDecisionAction.Allow) {
+                privacyEventSink.onEvent(
+                    GeckoPrivacyEvent(
+                        requestUrl = url,
+                        pageUrl = pageContextUrl,
+                        ruleId = candyDecision.ruleId,
+                        wasBlocked = false,
+                        isBuiltIn = false,
+                        isCompatibilityObservation = false,
+                        source = dev.sk2andy.materialbrowser.blocking.BlockingRequestSource.USER_RULE,
+                    ),
+                )
+                return null
+            }
             if (!blocked) return null
             privacyEventSink.onEvent(
                 GeckoPrivacyEvent(
@@ -1435,7 +1706,7 @@ private class SystemWebViewBrowserEngineSession(
                     pageUrl = pageContextUrl,
                     ruleId = candyDecision?.ruleId,
                     wasBlocked = true,
-                    isBuiltIn = true,
+                    isBuiltIn = candyDecision == null,
                     isCompatibilityObservation = false,
                     source = blockedSource,
                 ),
@@ -1535,6 +1806,9 @@ private class SystemWebViewBrowserEngineSession(
             } else {
                 null
             }
+            if (!lastLoadFailed) {
+                evictionRecovery.onRecoveredStableLoad()
+            }
             publish(
                 if (lastLoadFailed) {
                     BrowserEngineEventType.NavigationFailed
@@ -1614,15 +1888,51 @@ private class SystemWebViewBrowserEngineSession(
             view: WebView,
             detail: RenderProcessGoneDetail,
         ): Boolean {
-            if (!closed) {
+            if (closed || view !== webView) return true
+            if (detail.didCrash()) {
                 publish(
                     type = BrowserEngineEventType.Crashed,
                     address = currentPageUrl,
                     title = null,
                     isLoading = false,
-                    failureDescription = "System WebView renderer exited",
+                    failureDescription = "System WebView renderer crashed",
                 )
                 close(publishClosedEvent = false)
+                return true
+            }
+            cancelPendingEvictionRecovery()
+            evictedFallbackUrl = currentPageUrl ?: runCatching { webView.url }.getOrNull()
+            evictedStateBundle = Bundle().takeIf { bundle ->
+                runCatching { webView.saveState(bundle) != null }.getOrDefault(false)
+            }
+            lastLoadFailed = false
+            lastLoadFailureKind = null
+            latestMediaState = GeckoMediaSessionState()
+            mediaStateListener?.onStateChanged(latestMediaState)
+            teardownWebView(webView)
+            when (evictionRecovery.onKilled(active = active, nowElapsedMillis = SystemClock.elapsedRealtime())) {
+                EvictionKillAction.MarkEvicted -> Unit
+                EvictionKillAction.RecoverImmediately -> {
+                    val runnable = Runnable {
+                        pendingEvictionRecoveryRunnable = null
+                        if (!closed && active && evictionRecovery.isEvicted) {
+                            evictionRecovery.onActivated()
+                            recoverFromEviction()
+                        }
+                    }
+                    pendingEvictionRecoveryRunnable = runnable
+                    mainHandler.post(runnable)
+                }
+                EvictionKillAction.EscalateToCrash -> {
+                    publish(
+                        type = BrowserEngineEventType.Crashed,
+                        address = evictedFallbackUrl ?: currentPageUrl,
+                        title = null,
+                        isLoading = false,
+                        failureDescription = "System WebView renderer exited",
+                    )
+                    close(publishClosedEvent = false)
+                }
             }
             return true
         }
@@ -1726,11 +2036,15 @@ private class SystemWebViewBrowserEngineSession(
                     ) {
                         if (SystemWebViewBlobDownloadRules.isPopupBlobDownload(
                                 blobUrl = targetUrl,
-                                pageUrl = webView.url.orEmpty(),
+                                pageUrl = if (webViewDestroyed) {
+                                    currentPageUrl.orEmpty()
+                                } else {
+                                    runCatching { webView.url }.getOrNull().orEmpty()
+                                },
                                 hasUserGesture = isUserGesture || request.hasGesture(),
                             )
                         ) {
-                            dispatchDownloadResponse(targetUrl, null, null)
+                            dispatchDownloadResponse(targetUrl, null, null, null)
                         } else {
                             navigationRequestListener?.onNavigationRequest(
                                 GeckoMainFrameNavigationRequest(
@@ -1768,7 +2082,7 @@ private class SystemWebViewBrowserEngineSession(
                     return true
                 }
             }
-            popup.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+            popup.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 val sitePaused = privacyPolicy.isPausedFor(currentPageUrl ?: privacyPolicy.pageHost)
                 if (
                     popupHandled.compareAndSet(false, true) &&
@@ -1780,7 +2094,7 @@ private class SystemWebViewBrowserEngineSession(
                         blockerEnabled = privacyPolicy.blockAdsAndTrackers,
                     )
                 ) {
-                    dispatchDownloadResponse(url, contentDisposition, mimeType)
+                    dispatchDownloadResponse(url, userAgent, contentDisposition, mimeType)
                 }
                 popup.removeCallbacks(destroyPopup)
                 destroyPopup.run()
@@ -1963,6 +2277,7 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     private fun applyDocumentCosmetics(url: String?) {
+        if (isWebViewUnavailable) return
         val policy = privacyPolicy
         if (policy.hideCookieConsent && !policy.cookieBannerRemovalDisabled) {
             val consentScript = contentBlocker.consentScriptIfReady()
@@ -1971,9 +2286,9 @@ private class SystemWebViewBrowserEngineSession(
             } else if (!consentReadyCallbackRegistered) {
                 consentReadyCallbackRegistered = true
                 contentBlocker.onConsentScriptReady { readyScript ->
-                    webView.post {
+                    mainHandler.post {
                         if (
-                            !closed &&
+                            !isWebViewUnavailable &&
                             privacyPolicy.hideCookieConsent &&
                             !privacyPolicy.cookieBannerRemovalDisabled
                         ) {
@@ -2025,7 +2340,7 @@ private class SystemWebViewBrowserEngineSession(
             if (!cosmeticsReadyCallbackRegistered) {
                 cosmeticsReadyCallbackRegistered = true
                 contentBlocker.onCosmeticRulesReady {
-                    webView.post { if (!closed) applyDocumentCosmetics(currentPageUrl) }
+                    mainHandler.post { if (!isWebViewUnavailable) applyDocumentCosmetics(currentPageUrl) }
                 }
             }
         }
@@ -2188,12 +2503,12 @@ private class SystemWebViewBrowserEngineSession(
         }.onFailure { removeMediaBridge() }
     }
 
-    private fun removeMediaBridge() {
-        mediaScriptHandler?.remove()
+    private fun removeMediaBridge(target: SystemWebViewHost = webView) {
+        runCatching { mediaScriptHandler?.remove() }
         mediaScriptHandler = null
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             runCatching {
-                WebViewCompat.removeWebMessageListener(webView, SystemWebViewMediaBridge.NAME)
+                WebViewCompat.removeWebMessageListener(target, SystemWebViewMediaBridge.NAME)
             }
         }
     }
@@ -2262,6 +2577,7 @@ private class SystemWebViewBrowserEngineSession(
         themeColor: String?,
         isTopHeader: Boolean,
     ) {
+        if (isWebViewUnavailable) return
         val policy = privacyPolicy
         if (
             navigationGeneration != policy.navigationGeneration ||
@@ -2304,9 +2620,13 @@ private class SystemWebViewBrowserEngineSession(
         val fileName = downloadRequest?.fileName ?: "download"
         val effectiveMimeType = downloadRequest?.mimeType
             ?: mimeType?.let { type -> SafeDownloadValues.finalMimeType(fileName, type) }
-        val pageUrl = currentPageUrl ?: webView.url
-        val userAgent = webView.settings.userAgentString
-        val cookies = WebViewProfileCookies.managerFor(webView)
+        val pageUrl = currentPageUrl ?: if (webViewDestroyed) null else runCatching { webView.url }.getOrNull()
+        val userAgent = if (webViewDestroyed) {
+            if (desktopMode) DesktopSiteRules.desktopUserAgent(defaultUserAgent) else defaultUserAgent
+        } else {
+            runCatching { webView.settings.userAgentString }.getOrNull() ?: defaultUserAgent
+        }
+        val cookies = if (webViewDestroyed) null else WebViewProfileCookies.managerFor(webView)
         val transfer = if (isPrivate) privateDownloadTransfer else regularDownloadTransfer
         return transfer.start(
             SystemWebViewPrivateDownloadRequest(
@@ -2318,24 +2638,35 @@ private class SystemWebViewBrowserEngineSession(
                 cookiesFor = { hop -> runCatching { cookies?.getCookie(hop) }.getOrNull() },
                 referrer = referrer ?: pageUrl,
                 isPrivate = isPrivate,
+                contentDisposition = contentDisposition,
+                reportedMimeType = mimeType,
             ),
             listener,
         )
     }
 
     private fun dispatchDirectPackageDownload(url: String): Boolean {
+        if (isWebViewUnavailable) return false
         val fileName = runCatching { Uri.parse(url).lastPathSegment }
             .getOrNull()
             ?.takeIf { it.endsWith(".apk", ignoreCase = true) }
             ?: return false
         val listener = downloadResponseListener ?: return false
         val mimeType = "application/vnd.android.package-archive"
+        val userAgent = if (isPrivate) null else runCatching { webView.settings.userAgentString }.getOrNull()
+        val cookies = if (isPrivate) {
+            null
+        } else {
+            runCatching { WebViewProfileCookies.managerFor(webView)?.getCookie(url) }.getOrNull()
+        }
         listener.onDownloadResponse(
             GeckoExternalDownloadResponse(
                 metadata = dev.sk2andy.materialbrowser.browser.BrowserEngineDownloadResponse(
                     url = url,
                     contentDisposition = "attachment; filename=\"$fileName\"",
                     mimeType = mimeType,
+                    userAgent = userAgent,
+                    cookies = cookies,
                 ),
                 startTransfer = { transferListener ->
                     startDownload(
@@ -2343,7 +2674,7 @@ private class SystemWebViewBrowserEngineSession(
                         contentDisposition = "attachment; filename=\"$fileName\"",
                         mimeType = mimeType,
                         listener = transferListener,
-                        referrer = currentPageUrl ?: webView.url,
+                        referrer = currentPageUrl ?: if (webViewDestroyed) null else runCatching { webView.url }.getOrNull(),
                     )
                 },
                 discard = {},
@@ -2354,8 +2685,8 @@ private class SystemWebViewBrowserEngineSession(
 
     private fun publish(
         type: BrowserEngineEventType,
-        address: String? = webView.url,
-        title: String? = webView.title,
+        address: String? = if (webViewDestroyed) currentPageUrl else runCatching { webView.url }.getOrNull(),
+        title: String? = if (webViewDestroyed) null else runCatching { webView.title }.getOrNull(),
         isLoading: Boolean? = null,
         failureDescription: String? = null,
         httpStatusCode: Int? = null,
@@ -2367,8 +2698,8 @@ private class SystemWebViewBrowserEngineSession(
                 type = type,
                 address = address,
                 title = title,
-                canGoBack = webView.canGoBack(),
-                canGoForward = webView.canGoForward(),
+                canGoBack = if (webViewDestroyed) false else runCatching { webView.canGoBack() }.getOrDefault(false),
+                canGoForward = if (webViewDestroyed) false else runCatching { webView.canGoForward() }.getOrDefault(false),
                 failureDescription = failureDescription,
                 isLoading = isLoading,
                 httpStatusCode = httpStatusCode,
@@ -2382,6 +2713,7 @@ private class SystemWebViewBrowserEngineSession(
 private class SystemWebViewHost(
     context: Context,
     private val onFallback: (Int, Long, String?, Boolean) -> Unit,
+    private val onReaderAvailable: (Int, Long, Boolean) -> Unit = { _, _, _ -> },
 ) : WebView(context), GeckoViewInsetHost {
     private var topInsetPx = 0
     private var layoutTopInsetPx = 0
@@ -2403,6 +2735,7 @@ private class SystemWebViewHost(
     private var topInsetWorld: JavaScriptExecutionWorld? = null
     private var topInsetBridgeScriptHandler: ScriptHandler? = null
     private var topInsetScriptHandler: ScriptHandler? = null
+    private var readerProbeScriptHandler: ScriptHandler? = null
     private var topInsetBridgeListenerInstalled = false
     private var topInsetBridgePageWorldFallback = false
     private var topInsetBridgeEnabled = false
@@ -2465,6 +2798,15 @@ private class SystemWebViewHost(
                     world,
                 )
             }.getOrNull()
+            readerProbeScriptHandler = runCatching {
+                WebViewCompat.addJavaScriptOnEvent(
+                    this,
+                    SystemWebViewTopInsetBridge.readerProbeScript,
+                    WebViewCompat.INJECTION_EVENT_DOCUMENT_START,
+                    setOf("*"),
+                    world,
+                )
+            }.getOrNull()
             if (topInsetBridgeScriptHandler == null || topInsetScriptHandler == null) {
                 removeTopInsetBridge()
             } else {
@@ -2501,6 +2843,13 @@ private class SystemWebViewHost(
                     setOf("*"),
                 )
             }.getOrNull()
+            readerProbeScriptHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    this,
+                    SystemWebViewTopInsetBridge.readerProbeScript,
+                    setOf("*"),
+                )
+            }.getOrNull()
             if (topInsetBridgeScriptHandler == null || topInsetScriptHandler == null) {
                 removeTopInsetBridge()
             } else {
@@ -2513,6 +2862,8 @@ private class SystemWebViewHost(
     }
 
     fun removeTopInsetBridge() {
+        readerProbeScriptHandler?.remove()
+        readerProbeScriptHandler = null
         topInsetScriptHandler?.remove()
         topInsetScriptHandler = null
         topInsetBridgeScriptHandler?.remove()
@@ -2578,6 +2929,15 @@ private class SystemWebViewHost(
                         parsed.policyRevision,
                         parsed.themeColor,
                         parsed.isTopHeader,
+                    )
+                }
+            }
+            is SystemWebViewTopInsetBridge.ClientMessage.ReaderAvailable -> {
+                post {
+                    onReaderAvailable(
+                        parsed.navigationGeneration,
+                        parsed.policyRevision,
+                        parsed.available,
                     )
                 }
             }
@@ -2714,6 +3074,29 @@ private class SystemWebViewHost(
         }
         topInsetPx = if (mode == WebContentTopInsetMode.ScrollableDocument) layoutTopInsetPx else 0
         setPadding(0, 0, 0, 0)
+    }
+}
+
+private class SystemWebViewContainer(
+    context: Context,
+    private val currentHost: () -> SystemWebViewHost?,
+) : FrameLayout(context), GeckoViewInsetHost {
+    private var lastLayout: GeckoViewInsetLayout? = null
+    private var lastWindowInsets: WindowInsetsCompat? = null
+
+    override fun updateInsets(
+        layout: GeckoViewInsetLayout,
+        windowInsets: WindowInsetsCompat,
+    ) {
+        lastLayout = layout
+        lastWindowInsets = windowInsets
+        currentHost()?.updateInsets(layout, windowInsets)
+    }
+
+    fun replayInsets(target: SystemWebViewHost) {
+        val layout = lastLayout ?: return
+        val insets = lastWindowInsets ?: return
+        target.updateInsets(layout, insets)
     }
 }
 

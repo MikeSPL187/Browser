@@ -21,9 +21,13 @@ internal object DownloadForegroundServiceRules {
         None,
     }
 
-    fun decideAction(runningCount: Int, isServiceRunning: Boolean): SyncAction = when {
+    fun decideAction(
+        runningCount: Int,
+        isServiceRunning: Boolean,
+        isForegroundPromotionPending: Boolean = false,
+    ): SyncAction = when {
         runningCount > 0 -> SyncAction.StartOrUpdate
-        isServiceRunning -> SyncAction.Stop
+        isServiceRunning && !isForegroundPromotionPending -> SyncAction.Stop
         else -> SyncAction.None
     }
 
@@ -39,11 +43,48 @@ internal object DownloadForegroundServiceRules {
 internal object DownloadForegroundServiceSync {
     @Volatile
     var isServiceActive: Boolean = false
+        private set
+
+    private var foregroundPromotionPending: Boolean = false
+    private var activeServiceInstance: Any? = null
+
+    @Synchronized
+    internal fun onServiceCreated(instance: Any) {
+        activeServiceInstance = instance
+        isServiceActive = true
+    }
+
+    @Synchronized
+    internal fun onForegroundPromoted(
+        instance: Any,
+        runningCountProvider: () -> Int = DownloadRuntimeRegistry::activeRunningTransferCount,
+    ): Int {
+        if (activeServiceInstance === instance) {
+            foregroundPromotionPending = false
+        }
+        return DownloadForegroundServiceRules.clampActiveCount(runningCountProvider())
+    }
+
+    @Synchronized
+    internal fun onServiceDestroyed(instance: Any) {
+        if (activeServiceInstance === instance) {
+            activeServiceInstance = null
+            isServiceActive = false
+            foregroundPromotionPending = false
+        }
+    }
+
+    @Synchronized
+    internal fun resetForTesting() {
+        activeServiceInstance = null
+        isServiceActive = false
+        foregroundPromotionPending = false
+    }
 
     @Synchronized
     fun sync(
         context: Context,
-        runningCount: Int = DownloadRuntimeRegistry.activeRunningTransferCount(),
+        runningCount: Int? = null,
         startForegroundService: (Context, Int) -> Unit = { appContext, count ->
             val intent = Intent(appContext, DownloadForegroundService::class.java)
                 .putExtra(DownloadForegroundService.EXTRA_RUNNING_COUNT, count)
@@ -54,16 +95,26 @@ internal object DownloadForegroundServiceSync {
         },
     ) {
         val appContext = context.applicationContext
-        val clampedCount = DownloadForegroundServiceRules.clampActiveCount(runningCount)
-        when (DownloadForegroundServiceRules.decideAction(clampedCount, isServiceActive)) {
+        val resolvedCount = runningCount ?: DownloadRuntimeRegistry.activeRunningTransferCount()
+        val clampedCount = DownloadForegroundServiceRules.clampActiveCount(resolvedCount)
+        when (
+            DownloadForegroundServiceRules.decideAction(
+                runningCount = clampedCount,
+                isServiceRunning = isServiceActive,
+                isForegroundPromotionPending = foregroundPromotionPending,
+            )
+        ) {
             DownloadForegroundServiceRules.SyncAction.StartOrUpdate -> {
+                val wasActive = isServiceActive
                 if (runCatching { startForegroundService(appContext, clampedCount) }.isSuccess) {
                     isServiceActive = true
+                    if (!wasActive) foregroundPromotionPending = true
                 }
             }
             DownloadForegroundServiceRules.SyncAction.Stop -> {
                 if (isServiceActive && runCatching { stopService(appContext) }.isSuccess) {
                     isServiceActive = false
+                    foregroundPromotionPending = false
                 }
             }
             DownloadForegroundServiceRules.SyncAction.None -> Unit
@@ -77,7 +128,7 @@ class DownloadForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        DownloadForegroundServiceSync.isServiceActive = true
+        DownloadForegroundServiceSync.onServiceCreated(this)
         CandyDownloadNotifier(this).ensureChannel()
         promoteToForeground(
             DownloadForegroundServiceRules.clampActiveCount(
@@ -87,17 +138,21 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val runningCount = DownloadForegroundServiceRules.clampActiveCount(
+        val initialRunningCount = DownloadForegroundServiceRules.clampActiveCount(
             DownloadRuntimeRegistry.activeRunningTransferCount(),
         )
         // Always satisfy startForeground() before stopping when started via startForegroundService().
         if (DownloadForegroundServiceRules.requiresStartForegroundBeforeStop(true)) {
-            promoteToForeground(runningCount)
+            promoteToForeground(initialRunningCount)
         }
+        val runningCount = DownloadForegroundServiceSync.onForegroundPromoted(this)
         if (DownloadForegroundServiceRules.shouldStopInStartCommand(runningCount)) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
+        }
+        if (runningCount != initialRunningCount) {
+            promoteToForeground(runningCount)
         }
         return START_NOT_STICKY
     }
@@ -122,7 +177,7 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        DownloadForegroundServiceSync.isServiceActive = false
+        DownloadForegroundServiceSync.onServiceDestroyed(this)
         super.onDestroy()
     }
 

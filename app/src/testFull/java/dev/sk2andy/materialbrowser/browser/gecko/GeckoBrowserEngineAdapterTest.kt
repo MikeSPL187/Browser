@@ -152,6 +152,87 @@ class GeckoBrowserEngineAdapterTest {
     }
 
     @Test
+    fun `idle stop or stop before a later load does not suppress NavigationFailed`() {
+        val session = FakeGeckoBrowserSession()
+        val events = mutableListOf<BrowserEngineEvent>()
+        val adapter = GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { events += it },
+        )
+
+        // Stopping while idle must not arm stopRequested for a subsequent failed navigation.
+        adapter.execute(BrowserEngineCommands.stop())
+        adapter.execute(BrowserEngineCommands.load("https://unreachable.example"))
+        session.emit(
+            GeckoBrowserSessionState(
+                url = "https://unreachable.example",
+                isLoading = true,
+                lastNavigationSucceeded = null,
+            ),
+        )
+        session.emit(
+            GeckoBrowserSessionState(
+                url = "https://unreachable.example",
+                isLoading = false,
+                lastNavigationSucceeded = false,
+                failureDescription = "Host not found",
+            ),
+        )
+
+        assertEquals(
+            listOf(
+                BrowserEngineEventType.NavigationStarted,
+                BrowserEngineEventType.NavigationFailed,
+            ),
+            events.map(BrowserEngineEvent::type),
+        )
+        assertEquals("Host not found", events.last().failureDescription)
+    }
+
+    @Test
+    fun `privacy gate failure emits NavigationFailed directly without synthetic NavigationStarted`() {
+        val session = FakeGeckoBrowserSession()
+        val events = mutableListOf<BrowserEngineEvent>()
+        GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { events += it },
+        )
+
+        session.emit(
+            GeckoBrowserSessionState(
+                url = "https://mail.example",
+                isLoading = false,
+                progress = 100,
+                lastNavigationSucceeded = false,
+                failureDescription = "Candy Privacy host timed out",
+            ),
+        )
+
+        assertEquals(listOf(BrowserEngineEventType.NavigationFailed), events.map(BrowserEngineEvent::type))
+        assertEquals("Candy Privacy host timed out", events.single().failureDescription)
+    }
+
+    @Test
+    fun `close clears notificationPermissionDecisionProvider on the underlying Gecko session`() {
+        val session = FakeGeckoBrowserSession()
+        val adapter = GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { },
+        )
+
+        adapter.setNotificationPermissionDecisionProvider {
+            dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision.Allow
+        }
+        assertTrue(session.notificationPermissionDecisionProvider != null)
+
+        adapter.execute(BrowserEngineCommands.close())
+        assertNull(session.notificationPermissionDecisionProvider)
+    }
+
+    @Test
     fun `desktop mode stays behind Gecko session port`() {
         val session = FakeGeckoBrowserSession()
         val adapter = GeckoBrowserEngineSessionAdapter(
@@ -772,6 +853,13 @@ private class FakeGeckoBrowserSession(
     private var contentTargetListener: BrowserContentTargetListener? = null
     private var navigationRequestListener: GeckoNavigationRequestListener? = null
     private var fullscreenStateListener: GeckoFullscreenStateListener? = null
+    var notificationPermissionDecisionProvider: ((String) -> dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision)? = null
+
+    override fun setNotificationPermissionDecisionProvider(
+        provider: ((String) -> dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision)?,
+    ) {
+        notificationPermissionDecisionProvider = provider
+    }
 
     override fun setStateListener(listener: GeckoBrowserSessionStateListener?) {
         this.listener = listener

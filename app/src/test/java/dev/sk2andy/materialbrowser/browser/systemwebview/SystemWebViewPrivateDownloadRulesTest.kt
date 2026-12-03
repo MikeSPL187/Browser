@@ -1,5 +1,9 @@
 package dev.sk2andy.materialbrowser.browser.systemwebview
 
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadMetadataDecision
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferMetadata
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferStart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -129,5 +133,106 @@ class SystemWebViewPrivateDownloadRulesTest {
         )
         assertFalse(regular.isPrivate)
         assertEquals("https://example.test/releases", regular.referrer)
+    }
+
+    @Test
+    fun `resolveResponseMetadata prefers post-redirect final URL, Content-Disposition, and Content-Type`() {
+        val request = SystemWebViewPrivateDownloadRequest(
+            url = "https://innocent.example/get?id=1",
+            fileName = "get",
+            mimeType = "application/octet-stream",
+            pageUrl = "https://innocent.example/page",
+            userAgent = "Vola/1.0",
+            cookiesFor = { null },
+            isPrivate = false,
+            contentDisposition = null,
+            reportedMimeType = null,
+        )
+
+        val redirectedApk = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = request,
+            finalUrl = "https://cdn.evil.example/payload.apk",
+            responseContentType = "application/vnd.android.package-archive",
+            responseContentDisposition = null,
+        )
+        assertEquals("https://cdn.evil.example/payload.apk", redirectedApk.sourceUrl)
+        assertEquals("payload.apk", redirectedApk.fileName)
+        assertEquals("application/vnd.android.package-archive", redirectedApk.mimeType)
+
+        val serverDisposition = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = request,
+            finalUrl = "https://cdn.example/blob",
+            responseContentType = "application/pdf",
+            responseContentDisposition = "attachment; filename=\"statement.pdf\"",
+        )
+        assertEquals("https://cdn.example/blob", serverDisposition.sourceUrl)
+        assertEquals("statement.pdf", serverDisposition.fileName)
+        assertEquals("application/pdf", serverDisposition.mimeType)
+    }
+
+    @Test
+    fun `awaitMetadataDecision enforces onMetadata proceed, abort, and cancelled or detached gates`() {
+        val metadata = GeckoDownloadTransferMetadata(
+            fileName = "payload.apk",
+            mimeType = "application/vnd.android.package-archive",
+            sourceUrl = "https://cdn.evil.example/payload.apk",
+        )
+        var seenMetadata: GeckoDownloadTransferMetadata? = null
+
+        val proceeded = SystemWebViewPrivateDownloadRules.awaitMetadataDecision(
+            metadata = metadata,
+            listener = object : GeckoDownloadTransferListener {
+                override fun onMetadata(
+                    metadata: GeckoDownloadTransferMetadata,
+                    decision: GeckoDownloadMetadataDecision,
+                ) {
+                    seenMetadata = metadata
+                    decision.proceed()
+                }
+                override fun onStarted(start: GeckoDownloadTransferStart) = Unit
+            },
+            postToMain = { action ->
+                action()
+                true
+            },
+            isCancelled = { false },
+            isDetached = { false },
+        )
+        assertTrue(proceeded)
+        assertEquals(metadata, seenMetadata)
+
+        val aborted = SystemWebViewPrivateDownloadRules.awaitMetadataDecision(
+            metadata = metadata,
+            listener = object : GeckoDownloadTransferListener {
+                override fun onMetadata(
+                    metadata: GeckoDownloadTransferMetadata,
+                    decision: GeckoDownloadMetadataDecision,
+                ) {
+                    decision.abort()
+                }
+                override fun onStarted(start: GeckoDownloadTransferStart) = Unit
+            },
+            postToMain = { action ->
+                action()
+                true
+            },
+            isCancelled = { false },
+            isDetached = { false },
+        )
+        assertFalse(aborted)
+
+        val detached = SystemWebViewPrivateDownloadRules.awaitMetadataDecision(
+            metadata = metadata,
+            listener = object : GeckoDownloadTransferListener {
+                override fun onStarted(start: GeckoDownloadTransferStart) = Unit
+            },
+            postToMain = { action ->
+                action()
+                true
+            },
+            isCancelled = { false },
+            isDetached = { true },
+        )
+        assertFalse(detached)
     }
 }
