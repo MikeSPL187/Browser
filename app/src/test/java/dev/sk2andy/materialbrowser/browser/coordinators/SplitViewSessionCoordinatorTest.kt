@@ -242,7 +242,7 @@ class SplitViewSessionCoordinatorTest {
         val geckoRepo = createGeckoRepo(geckoExecutor)
         val webViewRepo = createWebViewRepo(webViewExecutor)
 
-        val host = object : SplitViewSessionCoordinator.Host {
+        val host: SplitViewSessionCoordinator.Host = object : SplitViewSessionCoordinator.Host {
             override val isDestroyed: Boolean = false
             override val usesGeckoEngine: Boolean get() = this@Harness.usesGeckoEngine
             override val isActivityResumed: Boolean = true
@@ -305,7 +305,7 @@ class SplitViewSessionCoordinatorTest {
             override fun removeCallbacks(task: Runnable) = Unit
         }
 
-        val coordinator = SplitViewSessionCoordinator(
+        val coordinator: SplitViewSessionCoordinator = SplitViewSessionCoordinator(
             appContext = allocateStub(StubContext::class.java),
             host = host,
             geckoSessionStateStore = geckoRepo,
