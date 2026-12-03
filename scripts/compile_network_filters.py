@@ -156,7 +156,7 @@ def parse_rule(value: str, disabled: set[str], stats: CompileStats) -> NetworkRe
     if "$" in pattern:
         # Options this parser cannot split (a `,` inside an option value) must not turn into URL text.
         return None
-    options = [option for option in raw_options.split(",") if option]
+    options = [option.lower() for option in raw_options.split(",") if option]
     if "badfilter" in options:
         stats.badfilter_rules += 1
         return None
@@ -169,7 +169,6 @@ def parse_rule(value: str, disabled: set[str], stats: CompileStats) -> NetworkRe
     excluded_types: set[str] = set()
     domain_value: str | None = None
     for option in options:
-        option = option.lower()
         if option in PARTY_OPTIONS:
             if party not in ("*", PARTY_OPTIONS[option]):
                 return None
@@ -230,7 +229,10 @@ def compile_sources(source_paths: list[Path]) -> tuple[list[NetworkRecord], Comp
     for value in lines:
         if not value or value.startswith(("!", "[")):
             continue
-        if any(marker in value for marker in ("##", "#@#", "#?#", "#$#", "#%#")):
+        if any(
+            marker in value
+            for marker in ("##", "#@#", "#?#", "#@?#", "#$#", "#@$#", "#%#", "#@%#")
+        ):
             continue
         stats.source_lines += 1
         record = parse_rule(value, disabled, stats)

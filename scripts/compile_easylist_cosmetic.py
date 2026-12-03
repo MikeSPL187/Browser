@@ -212,11 +212,16 @@ def parse_filter_line(
 
 
 def template_sources(source_root: Path, template_names: list[str]) -> list[Path]:
+    resolved_root = source_root.resolve()
     paths: set[Path] = set()
     for template_name in template_names:
-        template = source_root / template_name
+        template = (resolved_root / template_name).resolve()
+        if not template.is_relative_to(resolved_root):
+            raise ValueError(f"Template escapes source root: {template_name}")
         for relative_path in INCLUDE_PATTERN.findall(template.read_text(encoding="utf-8")):
-            source_path = source_root / relative_path
+            source_path = (resolved_root / relative_path).resolve()
+            if not source_path.is_relative_to(resolved_root):
+                raise ValueError(f"Template include escapes source root: {relative_path}")
             if not source_path.is_file():
                 raise ValueError(f"Missing template input: {relative_path}")
             paths.add(source_path)
@@ -277,6 +282,8 @@ def maximum_pattern_load(
             continue
         counts[pattern] = counts.get(pattern, 0) + 1
         selector_bytes[pattern] = selector_bytes.get(pattern, 0) + len(selector.encode("utf-8"))
+    if not counts:
+        return "", 0, 0
     pattern = max(counts, key=lambda value: (counts[value], selector_bytes[value], value))
     return pattern, counts[pattern], selector_bytes[pattern]
 

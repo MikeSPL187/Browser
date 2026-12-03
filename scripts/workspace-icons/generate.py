@@ -21,6 +21,7 @@ import json
 import re
 import urllib.request
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parents[2]
 ICONS = Path(__file__).with_name("icons.txt")
@@ -30,25 +31,59 @@ LABELS = Path(__file__).with_name("labels.tsv")
 APP_OUTPUT = ROOT / "app/src/main/java/dev/sk2andy/materialbrowser/WorkspaceIconResources.kt"
 RES = ROOT / "app/src/main/res"
 DRAWABLES = RES / "drawable"
+MATERIAL_ICONS_COMMIT = "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7"
 URL = (
-    "https://raw.githubusercontent.com/google/material-design-icons/master/symbols/web/"
-    "{name}/materialsymbolsrounded/{name}_24px.svg"
+    f"https://raw.githubusercontent.com/google/material-design-icons/{MATERIAL_ICONS_COMMIT}/"
+    "symbols/web/{name}/materialsymbolsrounded/{name}_24px.svg"
 )
+SAFE_SVG_PATH = re.compile(r"[A-Za-z0-9.,\- ]+")
+
+
+def validate_path_data(name: str, path: str) -> str:
+    if not SAFE_SVG_PATH.fullmatch(path):
+        raise SystemExit(f"{name}: unsafe characters in SVG path data")
+    return path
+
+
+def escape_android_string(value: str) -> str:
+    escaped = xml_escape(value)
+    escaped = escaped.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"')
+    if escaped.startswith(("@", "?")):
+        escaped = "\\" + escaped
+    return escaped
+
+
+def parse_labels(text: str, required_ids: set[str]) -> dict[str, tuple[str, str]]:
+    labels: dict[str, tuple[str, str]] = {}
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        row = line.split("\t")
+        if len(row) != 3 or not all(part.strip() for part in row):
+            raise SystemExit(f"labels.tsv:{line_no}: expected 3 non-empty tab-separated columns")
+        labels[row[0]] = (row[1], row[2])
+    unlabeled = sorted(required_ids - set(labels))
+    if unlabeled:
+        raise SystemExit(f"icons without labels: {unlabeled}")
+    return labels
 
 
 def path_data(name: str) -> str:
-    svg = urllib.request.urlopen(URL.format(name=name), timeout=30).read().decode()
+    svg = urllib.request.urlopen(URL.format(name=name), timeout=30).read().decode("utf-8")
     if 'viewBox="0 -960 960 960"' not in svg:
         raise SystemExit(f"{name}: unexpected viewBox")
     paths = re.findall(r'<path d="([^"]+)"', svg)
     if len(paths) != 1:
         raise SystemExit(f"{name}: expected one path, found {len(paths)}")
-    return paths[0]
+    return validate_path_data(name, paths[0])
 
 
 def main() -> None:
-    lines = [line.split() for line in ICONS.read_text().splitlines() if line.strip()]
-    catalog = {icon["id"]: icon["emoji"] for icon in json.loads(CATALOG.read_text())["icons"]}
+    lines = [line.split() for line in ICONS.read_text(encoding="utf-8").splitlines() if line.strip()]
+    catalog = {
+        icon["id"]: icon["emoji"]
+        for icon in json.loads(CATALOG.read_text(encoding="utf-8"))["icons"]
+    }
     missing = sorted(set(catalog) - {line[0] for line in lines})
     if missing:
         raise SystemExit(f"catalog ids without an icon: {missing}")
@@ -61,31 +96,36 @@ def main() -> None:
             raise SystemExit(f"{line[0]}: not in the catalog, add its emoji key as a third column")
     mapping = [(line[0], line[1]) for line in lines]
     widget_mapping = [(line[0], line[1]) for line in lines if len(line) == 2]
+    # Validate labels.tsv completely before fetching SVGs or mutating any repository files.
+    labels = parse_labels(LABELS.read_text(encoding="utf-8"), {icon_id for icon_id, _ in mapping})
     data = {icon_id: path_data(name) for icon_id, name in mapping}
     paths = "\n".join(
         f'        "{icon_id}" to "{data[icon_id]}", // {name}' for icon_id, name in mapping
     )
     emoji = "\n".join(f'        "{catalog[icon_id]}" to "{icon_id}",' for icon_id, _ in mapping)
     catalog_ids = "\n".join(f'        "{icon_id}",' for icon_id, _ in widget_mapping)
-    OUTPUT.write_text(TEMPLATE.format(paths=paths, emoji=emoji, catalog_ids=catalog_ids))
+    OUTPUT.write_text(
+        TEMPLATE.format(paths=paths, emoji=emoji, catalog_ids=catalog_ids),
+        encoding="utf-8",
+    )
     for old in DRAWABLES.glob("ic_widget_workspace_*.xml"):
         old.unlink()
     for icon_id, name in widget_mapping:
         drawable = DRAWABLES / f"ic_widget_workspace_{icon_id}.xml"
-        drawable.write_text(DRAWABLE_TEMPLATE.format(name=name, path=data[icon_id]))
-    labels = {
-        row[0]: (row[1], row[2])
-        for row in (line.split("\t") for line in LABELS.read_text().splitlines() if line.strip())
-    }
-    unlabeled = sorted({icon_id for icon_id, _ in mapping} - set(labels))
-    if unlabeled:
-        raise SystemExit(f"icons without labels: {unlabeled}")
+        drawable.write_text(
+            DRAWABLE_TEMPLATE.format(name=name, path=data[icon_id]),
+            encoding="utf-8",
+        )
     for folder, column in (("values", 0), ("values-ru", 1)):
         names = "\n".join(
-            f'    <string name="workspace_icon_{icon_id}">{labels[icon_id][column]}</string>'
+            f'    <string name="workspace_icon_{icon_id}">'
+            f'{escape_android_string(labels[icon_id][column])}</string>'
             for icon_id, _ in mapping
         )
-        (RES / folder / "workspace_icon_names.xml").write_text(NAMES_TEMPLATE.format(names=names))
+        (RES / folder / "workspace_icon_names.xml").write_text(
+            NAMES_TEMPLATE.format(names=names),
+            encoding="utf-8",
+        )
     drawables = "\n".join(
         f'        "{icon_id}" -> R.drawable.ic_widget_workspace_{icon_id}'
         for icon_id, _ in widget_mapping
@@ -96,7 +136,7 @@ def main() -> None:
         for icon_id, _ in mapping
         if icon_id != "star"
     )
-    APP_OUTPUT.write_text(APP_TEMPLATE.format(drawables=drawables, names=names))
+    APP_OUTPUT.write_text(APP_TEMPLATE.format(drawables=drawables, names=names), encoding="utf-8")
     print(f"wrote {len(mapping)} icons, {len(widget_mapping)} widget drawables")
 
 
@@ -142,22 +182,26 @@ object WorkspaceIcons {{
      */
     fun pathData(emoji: String): String = PATHS[idFor(emoji)] ?: PATHS.getValue(FALLBACK_ID)
 
-    fun vectorForId(id: String): ImageVector = cache.getOrPut(id) {{
-        ImageVector.Builder(
-            name = "workspace_$id",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 960f,
-            viewportHeight = 960f,
-        ).group(translationY = 960f) {{
-            addPath(
-                pathData = addPathNodes(PATHS[id] ?: PATHS.getValue(FALLBACK_ID)),
-                fill = SolidColor(Color.Black),
-            )
-        }}.build()
-    }}
+    fun vectorForId(id: String): ImageVector = (vectors[id] ?: vectors.getValue(FALLBACK_ID)).value
 
-    private val cache = mutableMapOf<String, ImageVector>()
+    private val vectors: Map<String, Lazy<ImageVector>> by lazy {{
+        PATHS.mapValues {{ (id, path) ->
+            lazy {{
+                ImageVector.Builder(
+                    name = "workspace_$id",
+                    defaultWidth = 24.dp,
+                    defaultHeight = 24.dp,
+                    viewportWidth = 960f,
+                    viewportHeight = 960f,
+                ).group(translationY = 960f) {{
+                    addPath(
+                        pathData = addPathNodes(path),
+                        fill = SolidColor(Color.Black),
+                    )
+                }}.build()
+            }}
+        }}
+    }}
 
     private val PATHS: Map<String, String> = linkedMapOf(
 {paths}

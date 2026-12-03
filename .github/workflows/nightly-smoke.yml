@@ -101,7 +101,7 @@ jobs:
           --version "${SMOKE_SHA::7}"
 
       - name: Post the night's result
-        if: ${{ always() }}
+        if: ${{ always() && !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -112,9 +112,12 @@ jobs:
           if [ ! -s "$report" ]; then
             printf '## Ночной smoke-тест release · %s · ⚠️ не дошёл до сайтов (%s)\n' \
               "${SMOKE_SHA::7}" "$SMOKE_OUTCOME" > "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
           fi
           printf '\n[Лог прогона](%s)\n' "$RUN_URL" >> "$report"
-          gh issue comment "$SMOKE_ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$report"
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+            gh issue comment "$SMOKE_ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$report"
+          fi
 
       # Artifacts are not readable from a cloud session; the emulator's own log goes to the job log.
       - name: Show the emulator log

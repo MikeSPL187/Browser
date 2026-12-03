@@ -11,6 +11,7 @@ from compile_easylist_cosmetic import (
     maximum_pattern_load,
     maximum_resolved_host_load,
     parse_filter_line,
+    template_sources,
     write_asset,
 )
 
@@ -182,6 +183,22 @@ class CosmeticCompilerTest(unittest.TestCase):
 
             self.assertEqual([], records)
             self.assertEqual(0, stats.generic_hide_exceptions)
+
+    def test_template_sources_rejects_path_traversal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "root"
+            root.mkdir()
+            outside = Path(directory) / "secret.txt"
+            outside.write_text("example.com##.ad\n", encoding="utf-8")
+            (root / "bad_rel.template").write_text("%include easylist:../secret.txt%\n", encoding="utf-8")
+            (root / "bad_abs.template").write_text(f"%include easylist:{outside}%\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                template_sources(root, ["bad_rel.template"])
+            with self.assertRaises(ValueError):
+                template_sources(root, ["bad_abs.template"])
+
+    def test_maximum_pattern_load_handles_empty_records(self):
+        self.assertEqual(("", 0, 0), maximum_pattern_load([]))
 
 
 if __name__ == "__main__":

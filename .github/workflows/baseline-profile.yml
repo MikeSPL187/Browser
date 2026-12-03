@@ -32,13 +32,16 @@ jobs:
     name: Generate and measure
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
-      contains(github.event.pull_request.labels.*.name, 'baseline-profile') }}
+      (contains(github.event.pull_request.labels.*.name, 'baseline-profile') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'baseline-profile')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -136,15 +139,27 @@ jobs:
           PY
 
       - name: Publish profile
+        if: ${{ github.event.pull_request.head.repo.fork != true }}
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           branch="baseline-profile/${SOURCE_BRANCH//\//-}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
-          git add app/src/main/baseline-prof.txt
+          git add -- app/src/main/baseline-prof.txt
+          if git diff --cached --quiet; then
+            echo "Baseline profile is unchanged; skipping push."
+            echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
+            echo "Unchanged ($(wc -l < app/src/main/baseline-prof.txt) rules)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git commit --quiet -m "perf(startup): baseline profile from run ${{ github.run_id }}"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+          GIT_CONFIG_VALUE_0="$auth_header" \
           git push --quiet --force origin "$branch"
           echo "### Profile" >> "$GITHUB_STEP_SUMMARY"
           echo "Branch \`$branch\`, $(wc -l < app/src/main/baseline-prof.txt) rules." >> "$GITHUB_STEP_SUMMARY"

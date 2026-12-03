@@ -45,6 +45,16 @@ test("rejects incomplete audits and unsafe hosts", () => {
     ),
     /Invalid recommended host/,
   );
+  for (const invalidHost of ["example.-bad", "example.bad-", "localhost", "127.0.0.1"]) {
+    assert.throws(
+      () => generateDefaults(
+        `${HEADER}\n1,${invalidHost},hidden,locked,fixed,force_vertical_scroll\n`,
+        1,
+      ),
+      /Invalid recommended host/,
+      `expected ${invalidHost} to be rejected`,
+    );
+  }
   assert.throws(
     () => generateDefaults(
       `${HEADER}\n1,a.example,hidden,locked,pending,none\n`,

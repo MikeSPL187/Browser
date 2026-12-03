@@ -62,7 +62,9 @@ private fun startupSections(): List<Metric> = listOf(
     "LoadProfiles",
     "LoadFavorites",
     "LoadFilterRules",
-    "LoadUserScripts",
+    "LoadSnoozedTabs",
+    "RestoreEssentials",
+    "RestoreProtectionReport",
     "BlockingListsWait",
 ).map { step -> TraceSectionMetric("Vola.Startup.$step", TraceSectionMetric.Mode.Sum) } + listOf(
     "bindApplication",

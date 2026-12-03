@@ -78,12 +78,14 @@ class EasyListHostCompilerTest(unittest.TestCase):
     def test_badfilter_disables_rule_across_order(self):
         blocked, _, stats = self.compile(
             "||disabled.example^$third-party\n"
+            "||mixedcase.example^$third-party\n"
             "||kept.example^\n"
             "||disabled.example^$badfilter,third-party\n"
+            "||mixedcase.example^$BadFilter,Third-Party\n"
         )
 
         self.assertEqual(["kept.example"], blocked)
-        self.assertEqual(1, stats.badfilter_lines)
+        self.assertEqual(2, stats.badfilter_lines)
 
     def test_output_is_sorted_deterministic_and_declares_source_graph(self):
         blocked, allowed, stats = self.compile(

@@ -178,11 +178,41 @@ def manifest_package(output: str) -> str:
     return match.group(1)
 
 
+def application_attributes(output: str) -> str:
+    """Returns only the direct attribute lines of the <application> element from aapt2 xmltree output."""
+    lines = output.splitlines()
+    start_idx = None
+    app_indent = 0
+    for idx, line in enumerate(lines):
+        match = re.match(r"^(\s*)E: application\b", line)
+        if match is not None:
+            start_idx = idx + 1
+            app_indent = len(match.group(1))
+            break
+    if start_idx is None:
+        raise AssertionError("Application element missing from aapt2 output.")
+
+    attrs: list[str] = []
+    for line in lines[start_idx:]:
+        stripped = line.lstrip()
+        if not stripped:
+            continue
+        indent = len(line) - len(stripped)
+        if indent <= app_indent:
+            break
+        if stripped.startswith("E:"):
+            break
+        if stripped.startswith("A:"):
+            attrs.append(line)
+    return "\n".join(attrs)
+
+
 def manifest_label(output: str, string_values: dict[str, str]) -> str:
-    match = re.search(r':label\([^)]*\)="([^"]+)"', output)
+    app_block = application_attributes(output)
+    match = re.search(r':label\([^)]*\)="([^"]+)"', app_block)
     if match is not None:
         return match.group(1)
-    reference = re.search(r":label\([^)]*\)=@(0x[0-9a-fA-F]+)", output)
+    reference = re.search(r":label\([^)]*\)=@(0x[0-9a-fA-F]+)", app_block)
     if reference is None:
         raise AssertionError("Application label missing from aapt2 output.")
     resource_id = reference.group(1).lower()
@@ -192,9 +222,10 @@ def manifest_label(output: str, string_values: dict[str, str]) -> str:
 
 
 def referenced_resource(output: str, attribute: str, resources: dict[str, str]) -> str:
+    app_block = application_attributes(output)
     match = re.search(
         rf":{re.escape(attribute)}\([^)]*\)=@(0x[0-9a-fA-F]+)",
-        output,
+        app_block,
     )
     if match is None:
         raise AssertionError(f"Resource attribute missing: {attribute}")
@@ -222,13 +253,18 @@ def manifest_network_config(
     output: str,
     resources: dict[str, tuple[str, str]],
 ) -> str:
-    match = re.search(r":networkSecurityConfig\([^)]*\)=@(0x[0-9a-fA-F]+)", output)
+    app_block = application_attributes(output)
+    match = re.search(r":networkSecurityConfig\([^)]*\)=@(0x[0-9a-fA-F]+)", app_block)
     if match is None:
         raise AssertionError("Manifest networkSecurityConfig missing from aapt2 output.")
     resource_id = match.group(1).lower()
     if resource_id not in resources:
         raise AssertionError(f"Unknown network security resource ID: {resource_id}")
     return resources[resource_id][0]
+
+
+def should_skip_apk_tests(require_apk: bool, require_user_ca_apk: bool, missing_apks: list[Path]) -> bool:
+    return not (require_apk or require_user_ca_apk) and bool(missing_apks)
 
 
 def xml_resource_file(resources: dict[str, tuple[str, str]], name: str) -> str:
@@ -251,7 +287,7 @@ MISSING_APKS = [path for path in REQUIRED_APKS if not path.is_file()]
 
 
 @unittest.skipIf(
-    not REQUIRE_APK and bool(MISSING_APKS),
+    should_skip_apk_tests(REQUIRE_APK, REQUIRE_USER_CA_APK, MISSING_APKS),
     f"build the APKs first (missing: {', '.join(map(str, MISSING_APKS))})",
 )
 class NetworkSecurityApkTest(unittest.TestCase):
@@ -418,6 +454,51 @@ class NetworkSecurityApkTest(unittest.TestCase):
                     expected_monochrome,
                     adaptive_icon_layer(launcher, "monochrome", resources),
                 )
+
+
+class ManifestParsingUnitTest(unittest.TestCase):
+    SAMPLE_XMLTREE = """\
+N: android=http://schemas.android.com/apk/res/android (line=1)
+  E: manifest (line=1)
+    A: package="io.github.mikespl187.vola" (Raw: "io.github.mikespl187.vola")
+    E: application (line=10)
+      A: http://schemas.android.com/apk/res/android:label(0x01010001)=@0x7f110001
+      A: http://schemas.android.com/apk/res/android:icon(0x01010002)=@0x7f0e0001
+      A: http://schemas.android.com/apk/res/android:networkSecurityConfig(0x01010527)=@0x7f140001
+      E: activity (line=20)
+        A: http://schemas.android.com/apk/res/android:label(0x01010001)="Activity Literal Label" (Raw: "Activity Literal Label")
+        A: http://schemas.android.com/apk/res/android:icon(0x01010002)=@0x7f0e9999
+"""
+
+    def test_manifest_label_scopes_to_application_element(self):
+        self.assertEqual(
+            "Vola",
+            manifest_label(self.SAMPLE_XMLTREE, {"0x7f110001": "Vola"}),
+        )
+
+    def test_referenced_resource_and_network_config_scope_to_application_element(self):
+        self.assertEqual(
+            "mipmap/ic_launcher",
+            referenced_resource(
+                self.SAMPLE_XMLTREE,
+                "icon",
+                {"0x7f0e0001": "mipmap/ic_launcher", "0x7f0e9999": "mipmap/other"},
+            ),
+        )
+        self.assertEqual(
+            "network_security_config",
+            manifest_network_config(
+                self.SAMPLE_XMLTREE,
+                {"0x7f140001": ("network_security_config", "res/xml/network_security_config.xml")},
+            ),
+        )
+
+    def test_skip_guard_does_not_fail_open_when_only_user_ca_is_required(self):
+        missing = [Path("missing.apk")]
+        self.assertTrue(should_skip_apk_tests(False, False, missing))
+        self.assertFalse(should_skip_apk_tests(True, False, missing))
+        self.assertFalse(should_skip_apk_tests(False, True, missing))
+        self.assertFalse(should_skip_apk_tests(False, False, []))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ OUTPUT_FILE="$PROJECT_DIR/app/src/blocking/assets/easylist_cosmetic_rules.txt"
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 
-curl --fail --location --silent --show-error "$SOURCE_ARCHIVE" > "$TEMP_DIR/source.tar.gz"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$SOURCE_ARCHIVE" > "$TEMP_DIR/source.tar.gz"
 tar -xzf "$TEMP_DIR/source.tar.gz" -C "$TEMP_DIR"
 
 python3 "$PROJECT_DIR/scripts/compile_easylist_cosmetic.py" \
