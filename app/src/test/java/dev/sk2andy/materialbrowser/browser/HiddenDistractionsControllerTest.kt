@@ -377,12 +377,32 @@ class HiddenDistractionsControllerTest {
         host.runBackground()
         assertEquals(listOf("#private-only"), controller.selectorsFor(privateTab, "https://news.example/article"))
 
-        // Private tab showAll on www.news.example must hide saved rules on bare news.example too.
+        // Private tab showAll on www.news.example clears private-only rules on bare news.example too.
         controller.showAll(privateTab.copy(url = "https://www.news.example/article"))
         assertEquals(emptyList<String>(), controller.selectorsFor(privateTab, "https://news.example/article"))
 
         controller.close()
         assertTrue(host.closed)
         assertNull(controller.pickingTabId)
+    }
+
+    @Test
+    fun `private tab showAll on www suppresses saved rules on bare domain without deleting them`() {
+        storedFor("work", "news.example", "#saved")
+        val page = FakePage()
+        pages[privateTab.id] = page
+        controller.selectorsFor(tab, tab.url)
+        host.runBackground()
+        controller.startPicking(privateTab, highlightArgb = 0)
+        page.listener!!.onHidden("www.news.example", "#private-only")
+        assertEquals(
+            listOf("#saved", "#private-only"),
+            controller.selectorsFor(privateTab, "https://news.example/article"),
+        )
+
+        controller.showAll(privateTab.copy(url = "https://www.news.example/article"))
+
+        assertEquals(emptyList<String>(), controller.selectorsFor(privateTab, "https://news.example/article"))
+        assertEquals(listOf("#saved"), controller.selectorsFor(tab, "https://news.example/article"))
     }
 }

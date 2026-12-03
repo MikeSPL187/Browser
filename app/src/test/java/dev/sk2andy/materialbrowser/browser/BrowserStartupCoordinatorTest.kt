@@ -12,6 +12,7 @@ import dev.sk2andy.materialbrowser.data.SnoozedTab
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -293,6 +294,11 @@ class BrowserStartupCoordinatorTest {
         main.drainAll()
         assertFalse(appliedAfterDestroy)
         assertFalse(coordinator.canPersistFilterRulesOnDestroy())
+
+        val target = RecordingEnginePolicyTarget()
+        coordinator.attachEngine(target)
+        assertFalse(coordinator.isEngineAttached)
+        assertNull(target.recordedBlockThirdPartyCookies)
     }
 
     @Test

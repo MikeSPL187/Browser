@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -31,18 +32,20 @@ import org.junit.runner.RunWith
 class SystemWebViewPrivateDownloadInstrumentedTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val body = ByteArray(64 * 1024) { index -> (index % 251).toByte() }
+    private val fileName = "candy-private-retry-${System.nanoTime()}.bin"
     private val transfers = mutableListOf<SystemWebViewPrivateDownloadTransfer>()
     private val rows = mutableListOf<Long>()
+
+    @Before
+    fun setUp() {
+        deleteStoredDownload()
+    }
 
     @After
     fun cleanUp() {
         transfers.forEach(SystemWebViewPrivateDownloadTransfer::close)
         DownloadRuntimeRegistry.clear(rows)
-        context.contentResolver.delete(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-            arrayOf(FILE_NAME),
-        )
+        deleteStoredDownload()
     }
 
     @Test
@@ -66,7 +69,7 @@ class SystemWebViewPrivateDownloadInstrumentedTest {
             )
             assertTrue(
                 "the retried row stayed",
-                waitFor { DownloadRuntimeRegistry.snapshot().none { row -> row.name == FILE_NAME } },
+                waitFor { DownloadRuntimeRegistry.snapshot().none { row -> row.name == fileName } },
             )
             val (first, second) = server.requests
             assertTrue(second.requestLine, second.requestLine.startsWith("GET /file "))
@@ -103,7 +106,7 @@ class SystemWebViewPrivateDownloadInstrumentedTest {
         transfer.start(
             SystemWebViewPrivateDownloadRequest(
                 url = "http://127.0.0.1:${server.port}/file",
-                fileName = FILE_NAME,
+                fileName = fileName,
                 mimeType = "application/octet-stream",
                 pageUrl = "http://127.0.0.1:${server.port}/page",
                 userAgent = USER_AGENT,
@@ -150,11 +153,19 @@ class SystemWebViewPrivateDownloadInstrumentedTest {
         return condition()
     }
 
+    private fun deleteStoredDownload() {
+        context.contentResolver.delete(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+            arrayOf(fileName),
+        )
+    }
+
     private fun storedDownload(): ByteArray? = context.contentResolver.query(
         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
         arrayOf(MediaStore.Downloads._ID),
-        "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-        arrayOf(FILE_NAME),
+        "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+        arrayOf(fileName),
         null,
     )?.use { cursor ->
         if (!cursor.moveToFirst()) {
@@ -208,7 +219,6 @@ class SystemWebViewPrivateDownloadInstrumentedTest {
     }
 
     private companion object {
-        const val FILE_NAME = "candy-private-retry.bin"
         const val USER_AGENT = "CandyPrivateRetryTest/1.0"
         const val COOKIE = "candy=private"
     }

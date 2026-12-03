@@ -17,14 +17,14 @@ Suggested shape:
 
 <One paragraph explaining the release's main benefit.>
 
-![<Specific accessible description>](https://raw.githubusercontent.com/sk2andy/candy-browser/v<version>/docs/screenshots/<image>.png)
+![<Specific accessible description>](https://raw.githubusercontent.com/MikeSPL187/Browser/v<version>/docs/screenshots/<image>.png)
 
 ## <Outcome-oriented feature heading>
 
 - <What users can now do>
 - <How it behaves across important states>
 
-Learn more in [<feature name>](https://github.com/sk2andy/candy-browser/blob/v<version>/<README-path>#<section-anchor>).
+Learn more in [<feature name>](https://github.com/MikeSPL187/Browser/blob/v<version>/<README-path>#<section-anchor>).
 
 ## Private by design
 

@@ -130,8 +130,20 @@ class BrowserDispatchersTest {
             scoped.execute { activeRan.countDown() }
             assertTrue(activeRan.await(5, TimeUnit.SECONDS))
 
-            // Cancel controllerScope: in-flight coroutine cancels and subsequent submissions reject with RejectedExecutionException.
+            // Hold singleLane with a blocker, enqueue a pending task, then cancel before releasing.
+            val blockerEntered = CountDownLatch(1)
+            val pendingRuns = AtomicInteger(0)
+            scoped.execute {
+                blockerEntered.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS))
+            scoped.execute { pendingRuns.incrementAndGet() }
+
+            // Cancel controllerScope: in-flight coroutine and queued pending task cancel, and
+            // subsequent submissions reject with RejectedExecutionException.
             controllerScope.cancel()
+            gate.countDown()
             assertFalse(controllerScope.isActive)
             assertTrue(cancelled.await(5, TimeUnit.SECONDS))
 
@@ -140,13 +152,14 @@ class BrowserDispatchersTest {
                 scoped.execute { afterCancelRuns.incrementAndGet() }
             }.exceptionOrNull()
             assertTrue(rejected is RejectedExecutionException)
-            // Drain singleThread to verify the rejected task never executes.
+            // Drain singleThread to verify neither the pending nor the rejected task executes.
             val drain = CountDownLatch(1)
             singleThread.execute { drain.countDown() }
             assertTrue(drain.await(5, TimeUnit.SECONDS))
+            assertEquals(0, pendingRuns.get())
             assertEquals(0, afterCancelRuns.get())
-            gate.countDown()
         } finally {
+            gate.countDown()
             singleThread.shutdownNow()
         }
     }

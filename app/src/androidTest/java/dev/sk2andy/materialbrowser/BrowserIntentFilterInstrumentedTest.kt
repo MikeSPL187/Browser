@@ -2,7 +2,9 @@ package dev.sk2andy.materialbrowser
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.Uri
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertFalse
@@ -58,10 +60,7 @@ class BrowserIntentFilterInstrumentedTest {
             }
         }
 
-        return context.packageManager.queryIntentActivities(
-            intent,
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
-        ).any { resolveInfo ->
+        return context.packageManager.queryDefaultActivities(intent).any { resolveInfo ->
             resolveInfo.activityInfo.packageName == context.packageName &&
                 resolveInfo.activityInfo.name == MainActivity::class.java.name
         }
@@ -74,12 +73,20 @@ class BrowserIntentFilterInstrumentedTest {
             type = mimeType
         }
 
-        return context.packageManager.queryIntentActivities(
-            intent,
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
-        ).any { resolveInfo ->
+        return context.packageManager.queryDefaultActivities(intent).any { resolveInfo ->
             resolveInfo.activityInfo.packageName == context.packageName &&
                 resolveInfo.activityInfo.name == MainActivity::class.java.name
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun PackageManager.queryDefaultActivities(intent: Intent): List<ResolveInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            queryIntentActivities(
+                intent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
 }

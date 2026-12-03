@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.net.JarURLConnection
 
 /**
@@ -65,15 +66,16 @@ internal object GeckoPlayServicesReferences {
 
     fun resolves(reference: Reference): Boolean {
         val owner = ownerClass(reference) ?: return false
+        if (!Modifier.isPublic(owner.modifiers)) return false
         return when (reference.kind) {
             Kind.Class -> true
-            Kind.Field -> owner.declaredFields.any {
+            Kind.Field -> owner.fields.any {
                 it.name == reference.name && descriptorOf(it.type) == reference.descriptor
             }
             Kind.Method -> if (reference.name == "<init>") {
-                owner.declaredConstructors.any { descriptorOf(it) == reference.descriptor }
+                owner.constructors.any { descriptorOf(it) == reference.descriptor }
             } else {
-                (owner.declaredMethods.asSequence() + owner.methods.asSequence()).any {
+                owner.methods.any {
                     it.name == reference.name && descriptorOf(it) == reference.descriptor
                 }
             }

@@ -2,8 +2,11 @@ package dev.sk2andy.materialbrowser.blocking
 
 import dev.sk2andy.materialbrowser.browser.PopupFilterDecision
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class PopupListFilterTest {
@@ -47,18 +50,22 @@ class PopupListFilterTest {
 
     @Test
     fun aPopupBeforeTheListIsReadyGoesThroughWithoutWaiting() {
-        val release = java.util.concurrent.CountDownLatch(1)
-        val slow = PopupListFilter {
-            release.await()
-            File("src/blocking/assets/${PopupListFilter.ASSET}").readText()
+        val release = CountDownLatch(1)
+        val loadCompleted = AtomicBoolean(false)
+        try {
+            val slow = PopupListFilter {
+                release.await(5, TimeUnit.SECONDS)
+                loadCompleted.set(true)
+                File("src/blocking/assets/${PopupListFilter.ASSET}").readText()
+            }
+            assertEquals(
+                PopupFilterDecision.NoMatch,
+                slow.decidePopup("https://landing.example/offer", "https://sextgem.com/video"),
+            )
+            assertFalse(loadCompleted.get())
+        } finally {
+            release.countDown()
         }
-        val started = System.nanoTime()
-        assertEquals(
-            PopupFilterDecision.NoMatch,
-            slow.decidePopup("https://landing.example/offer", "https://sextgem.com/video"),
-        )
-        assertTrue(System.nanoTime() - started < 100_000_000L)
-        release.countDown()
     }
 
     @Test

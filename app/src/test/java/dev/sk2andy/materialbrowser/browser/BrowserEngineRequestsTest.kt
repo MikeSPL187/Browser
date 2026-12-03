@@ -164,7 +164,7 @@ class BrowserEngineRequestsTest {
                 defaultValue = null,
             ),
         )
-        assertNull(
+        val sanitized = requireNotNull(
             BrowserWebPromptRules.sanitized(
                 id = 5,
                 tabId = "tab-a",
@@ -172,8 +172,10 @@ class BrowserEngineRequestsTest {
                 title = "trusted\u202Espoofed",
                 message = null,
                 defaultValue = "x".repeat(BrowserWebPromptRules.MAX_INPUT_LENGTH + 1),
-            )?.title,
+            ),
         )
+        assertNull(sanitized.title)
+        assertNull(sanitized.defaultValue)
     }
 
     @Test

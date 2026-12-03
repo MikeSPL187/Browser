@@ -1,10 +1,17 @@
 package dev.sk2andy.materialbrowser.browser.credentials
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VaultLoginPromptsTest {
+    @After
+    fun tearDown() {
+        VaultLoginPrompts.current?.let { request ->
+            VaultLoginPrompts.answer(request.id, VaultLoginAnswer.Dismiss)
+        }
+    }
     @Test
     fun `a new sheet dismisses the one before and every request is answered once`() {
         val answers = mutableListOf<Pair<Long, VaultLoginAnswer>>()

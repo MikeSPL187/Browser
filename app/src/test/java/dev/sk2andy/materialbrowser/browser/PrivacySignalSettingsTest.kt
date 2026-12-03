@@ -15,10 +15,9 @@ class PrivacySignalSettingsTest {
             settings.requestHeaders(),
         )
         val script = PrivacySignalDocumentScript.installScript(settings)
-        assertTrue(script.contains("\"doNotTrack\","))
-        assertTrue(script.contains("\"1\""))
-        assertTrue(script.contains("\"globalPrivacyControl\","))
-        assertTrue(script.contains("true"))
+        val compact = script.replace(Regex("\\s+"), " ")
+        assertTrue(compact.contains("defineSignal( \"doNotTrack\", \"1\", );"))
+        assertTrue(compact.contains("defineSignal( \"globalPrivacyControl\", true, );"))
         assertFalse(script.contains("get:"))
         assertTrue(script.contains("writable: false"))
     }
@@ -32,8 +31,9 @@ class PrivacySignalSettingsTest {
 
         assertTrue(settings.requestHeaders().isEmpty())
         val script = PrivacySignalDocumentScript.installScript(settings)
-        assertTrue(script.contains("null"))
-        assertTrue(script.contains("false"))
+        val compact = script.replace(Regex("\\s+"), " ")
+        assertTrue(compact.contains("defineSignal( \"doNotTrack\", null, );"))
+        assertTrue(compact.contains("defineSignal( \"globalPrivacyControl\", false, );"))
         assertFalse(script.contains("DNT"))
         assertFalse(script.contains("Sec-GPC"))
     }

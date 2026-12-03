@@ -9,9 +9,11 @@ import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParser
 import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -20,6 +22,16 @@ import java.io.RandomAccessFile
 @RunWith(AndroidJUnit4::class)
 class UserScriptStoreInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Before
+    fun setUp() {
+        UserScriptStore(context).clear()
+    }
+
+    @After
+    fun tearDown() {
+        UserScriptStore(context).clear()
+    }
 
     @Test
     fun atomicallyRoundTripsCanonicalLocalScripts() {

@@ -23,61 +23,61 @@ class GeckoWebRtcProtectionInstrumentedTest {
     @Test
     fun explicitModesReachVerifiedRuntimePolicyAndKeepStrictModesProtected() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val server = WebRtcFixtureServer()
-        lateinit var runtime: GeckoRuntimeHandle
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            runtime = GeckoRuntimeOwner.getOrCreate(context)
-        }
+        WebRtcFixtureServer().use { server ->
+            lateinit var runtime: GeckoRuntimeHandle
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                runtime = GeckoRuntimeOwner.getOrCreate(context)
+            }
 
-        try {
-            setMode(runtime, WebRtcProtectionMode.HideLocalNetworkIp)
-            assertPageTitle(
-                context = context,
-                runtime = runtime,
-                server = server,
-                path = "/availability",
-                expectedTitle = AVAILABLE_TITLE,
-                profileId = "webrtc-public-interface-only",
-            )
-            setMode(runtime, WebRtcProtectionMode.DisableNonProxiedUdp)
-            assertPageTitle(
-                context = context,
-                runtime = runtime,
-                server = server,
-                path = "/availability",
-                expectedTitle = AVAILABLE_TITLE,
-                profileId = "webrtc-disable-non-proxied-udp",
-            )
-            setMode(runtime, WebRtcProtectionMode.ProtectIpAddresses)
-            assertPageTitle(
-                context = context,
-                runtime = runtime,
-                server = server,
-                path = "/ice",
-                expectedTitle = PROTECTED_TITLE,
-                profileId = "webrtc-proxy-only",
-            )
-            setMode(runtime, WebRtcProtectionMode.Block)
-            assertPageTitle(
-                context = context,
-                runtime = runtime,
-                server = server,
-                path = "/availability",
-                expectedTitle = BLOCKED_TITLE,
-                profileId = "webrtc-blocked",
-            )
-            setMode(runtime, WebRtcProtectionMode.Standard)
-            assertPageTitle(
-                context = context,
-                runtime = runtime,
-                server = server,
-                path = "/availability",
-                expectedTitle = AVAILABLE_TITLE,
-                profileId = "webrtc-standard",
-            )
-        } finally {
-            setMode(runtime, WebRtcProtectionMode.ProtectIpAddresses)
-            server.close()
+            try {
+                setMode(runtime, WebRtcProtectionMode.HideLocalNetworkIp)
+                assertPageTitle(
+                    context = context,
+                    runtime = runtime,
+                    server = server,
+                    path = "/availability",
+                    expectedTitle = AVAILABLE_TITLE,
+                    profileId = "webrtc-public-interface-only",
+                )
+                setMode(runtime, WebRtcProtectionMode.DisableNonProxiedUdp)
+                assertPageTitle(
+                    context = context,
+                    runtime = runtime,
+                    server = server,
+                    path = "/availability",
+                    expectedTitle = AVAILABLE_TITLE,
+                    profileId = "webrtc-disable-non-proxied-udp",
+                )
+                setMode(runtime, WebRtcProtectionMode.ProtectIpAddresses)
+                assertPageTitle(
+                    context = context,
+                    runtime = runtime,
+                    server = server,
+                    path = "/ice",
+                    expectedTitle = PROTECTED_TITLE,
+                    profileId = "webrtc-proxy-only",
+                )
+                setMode(runtime, WebRtcProtectionMode.Block)
+                assertPageTitle(
+                    context = context,
+                    runtime = runtime,
+                    server = server,
+                    path = "/availability",
+                    expectedTitle = BLOCKED_TITLE,
+                    profileId = "webrtc-blocked",
+                )
+                setMode(runtime, WebRtcProtectionMode.Standard)
+                assertPageTitle(
+                    context = context,
+                    runtime = runtime,
+                    server = server,
+                    path = "/availability",
+                    expectedTitle = AVAILABLE_TITLE,
+                    profileId = "webrtc-standard",
+                )
+            } finally {
+                setMode(runtime, WebRtcProtectionMode.ProtectIpAddresses)
+            }
         }
     }
 
@@ -202,7 +202,7 @@ class GeckoWebRtcProtectionInstrumentedTest {
                   await connection.setLocalDescription(await connection.createOffer());
                   setTimeout(finish, 3000);
                 } catch (error) {
-                  document.title = '$PROTECTED_TITLE';
+                  document.title = 'WebRTC error: ' + (error?.name ?? String(error));
                 }
               })();
             </script></body></html>
