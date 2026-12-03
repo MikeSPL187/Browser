@@ -12,13 +12,16 @@ import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferTab
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -315,6 +318,95 @@ class AndroidLocalTransferPortTest {
             ),
             results.toList(),
         )
+    }
+
+    @Test
+    fun cancellingAnOfferClosesAcceptedClientSocket() {
+        val port = loopbackPort(requestBudgetMillis = 60_000)
+        val waitingReady = CountDownLatch(1)
+        val pairingRef = AtomicReference<LocalTransferPairing?>(null)
+        val handle = port.offer(payload) { state ->
+            if (state is LocalTransferOfferState.Waiting) {
+                pairingRef.set(LocalTransferPairingRules.parse(state.code, NOW))
+                waitingReady.countDown()
+            }
+        }
+        try {
+            assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+            val pairing = pairingRef.get()!!
+            Socket(InetAddress.getLoopbackAddress(), pairing.port).use { socket ->
+                socket.soTimeout = 3_000
+                socket.getOutputStream().write('G'.code)
+                socket.getOutputStream().flush()
+                Thread.sleep(50)
+                handle.cancel()
+
+                val eofOrReset = try {
+                    socket.getInputStream().read() == -1
+                } catch (_: SocketTimeoutException) {
+                    false
+                } catch (_: IOException) {
+                    true
+                }
+                assertTrue("cancelling offer must close accepted client socket promptly", eofOrReset)
+            }
+        } finally {
+            handle.cancel()
+        }
+    }
+
+    @Test
+    fun stalledResponseWriteIsClosedByResponseBudget() {
+        val stopWriter = AtomicBoolean(false)
+        val chunk = ByteArray(65_536) { 'x'.code.toByte() }
+        val port = AndroidLocalTransferPort(
+            localAddress = { wifi },
+            nowEpochSeconds = { NOW },
+            postToMain = { it() },
+            socketAddress = { InetAddress.getLoopbackAddress() },
+            requestBudgetMillis = 5_000,
+            responseBudgetMillis = 200,
+            writeHttpResponse = { output, _, _ ->
+                while (!stopWriter.get()) {
+                    output.write(chunk)
+                    output.flush()
+                }
+            },
+        )
+        val waitingReady = CountDownLatch(1)
+        val failedLatch = CountDownLatch(1)
+        val states = CopyOnWriteArrayList<LocalTransferOfferState>()
+        val pairingRef = AtomicReference<LocalTransferPairing?>(null)
+        val handle = port.offer(payload) { state ->
+            states += state
+            if (state is LocalTransferOfferState.Waiting) {
+                pairingRef.set(LocalTransferPairingRules.parse(state.code, NOW))
+                waitingReady.countDown()
+            } else if (state is LocalTransferOfferState.Failed) {
+                failedLatch.countDown()
+            }
+        }
+        try {
+            assertTrue(waitingReady.await(5, TimeUnit.SECONDS))
+            val pairing = pairingRef.get()!!
+            val request = LocalTransferProtocol.request(pairing, AndroidLocalTransferCrypto)
+            Socket(InetAddress.getLoopbackAddress(), pairing.port).use { client ->
+                // Send request and intentionally never read response bytes so writeHttpResponse stalls on TCP buffer.
+                LocalTransferHttp.writeRequest(
+                    client.getOutputStream(),
+                    pairing.host,
+                    pairing.port,
+                    LocalTransferProtocol.path(pairing),
+                    request.body,
+                )
+                assertTrue("stalled response write must fail within budget", failedLatch.await(5, TimeUnit.SECONDS))
+            }
+            val terminal = states.last()
+            assertEquals(LocalTransferOfferState.Failed(LocalTransferFailure.Unreachable), terminal)
+        } finally {
+            stopWriter.set(true)
+            handle.cancel()
+        }
     }
 
     private fun loopbackPort(now: Long = NOW, requestBudgetMillis: Int = 5_000) = AndroidLocalTransferPort(

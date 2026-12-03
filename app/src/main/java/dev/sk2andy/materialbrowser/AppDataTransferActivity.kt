@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.browser.systemwebview.currentSystemWebViewIdentity
 import dev.sk2andy.materialbrowser.data.AppDataArchiveCodec
 import dev.sk2andy.materialbrowser.data.AppDataArchiveManifest
@@ -24,6 +25,7 @@ import dev.sk2andy.materialbrowser.data.AppDataArchiveRestoreResult
 import dev.sk2andy.materialbrowser.data.AppDataArchiveRules
 import dev.sk2andy.materialbrowser.data.AppDataArchiveStaging
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
+import dev.sk2andy.materialbrowser.data.AppDataTransferProcessInspector
 import dev.sk2andy.materialbrowser.data.RecallRepository
 import dev.sk2andy.materialbrowser.ui.AppDataTransferStatus
 import dev.sk2andy.materialbrowser.ui.AppDataTransferStatusState
@@ -31,6 +33,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 import dev.sk2andy.materialbrowser.browser.engine.engineFlavor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 internal object AppDataTransferContract {
     const val RESULT_EXTRA = "app_data_transfer_result"
@@ -99,17 +103,43 @@ internal fun currentBrowserEngineIdentity(): String =
     }
 
 class AppDataTransferActivity : ComponentActivity() {
-    private var status by mutableStateOf(AppDataTransferStatusState(R.string.data_archive_restore_progress, export = false))
+    private var status by mutableStateOf(transferState.value.status)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Back must not interrupt a running transfer.
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() = Unit
-            },
-        )
+        // Back must not interrupt a running transfer, but unlocks once recovery fails.
+        val backCallback = object : OnBackPressedCallback(!transferState.value.status.failed) {
+            override fun handleOnBackPressed() = Unit
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
+        setContent { AppDataTransferStatus(status) }
+
+        lifecycleScope.launch {
+            transferState.collect { current ->
+                status = current.status
+                backCallback.isEnabled = !current.status.failed
+                val restartResult = current.restartResult
+                if (restartResult != null && !isFinishing && !isDestroyed) {
+                    transferState.value = TransferSessionState()
+                    restartMain(restartResult)
+                }
+            }
+        }
+
+        // Recreated while the transfer runs or shows a terminal recovery error: reconnect to the
+        // live companion state without starting a duplicate worker or claiming a released lock.
+        val initialState = transferState.value
+        if (savedInstanceState == null &&
+            initialState.terminalFailed &&
+            !initialState.running &&
+            initialState.restartResult == null
+        ) {
+            transferState.value = TransferSessionState()
+        }
+        val currentState = transferState.value
+        if (currentState.running || currentState.terminalFailed || currentState.restartResult != null) {
+            return
+        }
         var request = requestFrom(intent)
         if (request == null) {
             finishAndRemoveTask()
@@ -126,10 +156,10 @@ class AppDataTransferActivity : ComponentActivity() {
             finishAndRemoveTask()
             return
         }
-        if (AppDataArchiveRestore.hasInterruptedRestore(restoreRecoveryMarker())) {
+        if (AppDataArchiveRestore.hasInterruptedRestore(restoreRecoveryMarker(this))) {
             request = TransferRequest.Recover(request.mainProcessId)
         }
-        status = AppDataTransferStatusState(
+        val initialStatus = AppDataTransferStatusState(
             message = when (request) {
                 is TransferRequest.Export -> R.string.data_archive_export_progress
                 is TransferRequest.Import,
@@ -138,169 +168,23 @@ class AppDataTransferActivity : ComponentActivity() {
             },
             export = request is TransferRequest.Export,
         )
-        setContent { AppDataTransferStatus(status) }
-        // Recreated while the transfer runs (a change the manifest does not keep it through): the
-        // first run goes on, a second one would export or restore over it.
-        if (transferRunning) return
-        transferRunning = true
+        transferState.value = TransferSessionState(
+            status = initialStatus,
+            running = true,
+        )
+        val appContext = applicationContext
+        val activeRequest = request
         Thread {
-            waitForMainActivityToStop()
-            val attempt = runCatching {
-                stopMainProcess(request.mainProcessId)
-                when (request) {
-                    is TransferRequest.Export -> export(request.destination)
-                    is TransferRequest.Import -> restore(request.stagedFileName)
-                    is TransferRequest.Recover -> recoverInterruptedRestore()
-                }
-            }
-            if (attempt.isFailure && request is TransferRequest.Recover) {
-                AppDataTransferLock.release(this, lockToken)
-                transferRunning = false
-                runOnUiThread {
-                    status = status.copy(message = R.string.data_archive_recovery_failed, failed = true)
-                }
-                return@Thread
-            }
-            val result = attempt.fold(
-                onSuccess = {
-                    when (request) {
-                        is TransferRequest.Export -> AppDataTransferContract.RESULT_EXPORTED
-                        is TransferRequest.Import -> AppDataTransferContract.RESULT_IMPORTED
-                        is TransferRequest.Recover ->
-                            AppDataTransferContract.RESULT_IMPORT_RECOVERED
-                    }
-                },
-                onFailure = {
-                    when (request) {
-                        is TransferRequest.Export ->
-                            AppDataTransferContract.RESULT_EXPORT_FAILED
-                        is TransferRequest.Import ->
-                            AppDataTransferContract.RESULT_IMPORT_FAILED
-                        is TransferRequest.Recover ->
-                            AppDataTransferContract.RESULT_IMPORT_FAILED
-                    }
-                },
-            )
-            AppDataTransferLock.release(this, lockToken)
-            transferRunning = false
-            runOnUiThread { restartMain(result) }
+            runTransfer(appContext, activeRequest, lockToken, initialStatus)
         }.start()
     }
 
-    /**
-     * Writes the archive to [destination]. A document the picker just made is written in place and
-     * deleted if the export fails, so no broken archive is left. A document that already held
-     * something (a provider may hand back an existing file) is only replaced once the whole archive
-     * is ready in the cache, and never deleted for a failure before that (M-04).
-     */
-    private fun export(destination: Uri) {
-        val replacesContent = documentSize(destination) > 0L
-        if (!replacesContent) {
-            try {
-                write(destination) { stream -> exportArchive(stream) }
-            } catch (failure: Throwable) {
-                runCatching { DocumentsContract.deleteDocument(contentResolver, destination) }
-                throw failure
-            }
-            return
-        }
-        val staged = File.createTempFile("export", ".zip", cacheDir)
-        try {
-            staged.outputStream().use(::exportArchive)
-            write(destination) { stream -> staged.inputStream().use { input -> input.copyTo(stream) } }
-        } finally {
-            staged.delete()
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && !isChangingConfigurations && !transferState.value.running) {
+            transferState.value = TransferSessionState()
         }
     }
-
-    private fun exportArchive(output: java.io.OutputStream) {
-        AppDataArchiveCodec.export(
-            dataDirectory = applicationInfo.dataDir.let(::File).toPath(),
-            manifest = currentManifest(),
-            output = output,
-        )
-    }
-
-    private fun write(destination: Uri, body: (java.io.OutputStream) -> Unit) {
-        checkNotNull(contentResolver.openOutputStream(destination, "wt")).use(body)
-    }
-
-    /** The document's size in bytes; 0 when the provider does not say. */
-    private fun documentSize(document: Uri): Long = runCatching {
-        contentResolver.query(document, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
-        } ?: 0L
-    }.getOrDefault(0L)
-
-    private fun restore(stagedFileName: String) {
-        val stagingDirectory = File(cacheDir, AppDataTransferContract.STAGING_DIRECTORY_NAME)
-        val stagedFile = checkNotNull(
-            AppDataArchiveStaging.resolve(stagingDirectory, stagedFileName),
-        )
-        val workDirectory = File(transferStateDirectory(), "restore_${UUID.randomUUID()}")
-        val extractedDirectory = File(workDirectory, "extracted")
-        val backupDirectory = File(workDirectory, "backup")
-        var restoreApplied = false
-        var preserveWorkDirectory = false
-        try {
-            FileInputStream(stagedFile).use { input ->
-                AppDataArchiveCodec.extract(input, extractedDirectory.toPath())
-            }
-            try {
-                val restoreResult = AppDataArchiveRestore.replacePersistentData(
-                    dataDirectory = File(applicationInfo.dataDir),
-                    extractedDataDirectory = extractedDirectory,
-                    emptyBackupDirectory = backupDirectory,
-                    recoveryMarker = restoreRecoveryMarker(),
-                )
-                preserveWorkDirectory =
-                    restoreResult == AppDataArchiveRestoreResult.CompletedKeepRecoveryData
-            } catch (failure: AppDataArchiveRestoreException) {
-                preserveWorkDirectory =
-                    failure.failure == AppDataArchiveRestoreFailure.RollbackFailed
-                throw failure
-            }
-            check(RecallRepository.deleteStorage(this)) {
-                "Imported data but could not clear excluded Recall storage"
-            }
-            restoreApplied = true
-            stagedFile.delete()
-        } finally {
-            if (!preserveWorkDirectory &&
-                (restoreApplied || !restoreRecoveryMarker().exists())
-            ) {
-                workDirectory.deleteRecursively()
-            }
-        }
-    }
-
-    private fun recoverInterruptedRestore() {
-        check(
-            AppDataArchiveRestore.recoverInterruptedRestore(
-                dataDirectory = File(applicationInfo.dataDir),
-                recoveryMarker = restoreRecoveryMarker(),
-            ),
-        )
-        check(RecallRepository.deleteStorage(this)) {
-            "Could not clear excluded Recall storage after import recovery"
-        }
-    }
-
-    private fun restoreRecoveryMarker() =
-        File(transferStateDirectory(), AppDataTransferContract.RESTORE_MARKER_FILE_NAME)
-
-    private fun transferStateDirectory() =
-        File(applicationInfo.dataDir, AppDataArchiveRules.TRANSFER_STATE_DIRECTORY_NAME)
-            .also { directory -> directory.mkdirs() }
-
-    private fun currentManifest(): AppDataArchiveManifest = AppDataArchiveManifest(
-        packageName = packageName,
-        appVersionName = BuildConfig.VERSION_NAME,
-        appVersionCode = BuildConfig.VERSION_CODE.toLong(),
-        webViewVersion = currentBrowserEngineIdentity(),
-        sdkInt = Build.VERSION.SDK_INT,
-        exportedAtEpochMillis = System.currentTimeMillis(),
-    )
 
     private fun requestFrom(intent: Intent): TransferRequest? {
         val processId = intent.getIntExtra(AppDataTransferContract.EXTRA_MAIN_PROCESS_ID, -1)
@@ -331,30 +215,7 @@ class AppDataTransferActivity : ComponentActivity() {
 
     private fun componentNameForMain() = android.content.ComponentName(this, MainActivity::class.java)
 
-    private fun waitForMainActivityToStop() {
-        try {
-            Thread.sleep(MAIN_ACTIVITY_STOP_GRACE_MILLIS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-    }
-
-    private fun stopMainProcess(processId: Int) {
-        if (processId <= 0 || processId == Process.myPid()) return
-        Process.killProcess(processId)
-        val deadlineNanos = System.nanoTime() + MAIN_PROCESS_EXIT_TIMEOUT_NANOS
-        while (File("/proc/$processId").exists()) {
-            check(System.nanoTime() < deadlineNanos) { "Main process did not stop" }
-            try {
-                Thread.sleep(MAIN_PROCESS_EXIT_POLL_MILLIS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                error("Interrupted while stopping main process")
-            }
-        }
-    }
-
-    private sealed interface TransferRequest {
+    internal sealed interface TransferRequest {
         val mainProcessId: Int
 
         data class Export(
@@ -372,10 +233,236 @@ class AppDataTransferActivity : ComponentActivity() {
         ) : TransferRequest
     }
 
-    private companion object {
-        /** One transfer per process: the activity may be recreated, the transfer is not repeated. */
-        @Volatile
-        var transferRunning = false
+    private data class TransferSessionState(
+        val status: AppDataTransferStatusState = AppDataTransferStatusState(
+            R.string.data_archive_restore_progress,
+            export = false,
+        ),
+        val running: Boolean = false,
+        val terminalFailed: Boolean = false,
+        val restartResult: String? = null,
+    )
+
+    internal companion object {
+        private val transferState = MutableStateFlow(TransferSessionState())
+
+        private fun runTransfer(
+            appContext: Context,
+            request: TransferRequest,
+            lockToken: String,
+            initialStatus: AppDataTransferStatusState,
+        ) {
+            waitForMainActivityToStop()
+            val attempt = runCatching {
+                stopMainProcess(
+                    processId = request.mainProcessId,
+                    packageName = appContext.packageName,
+                )
+                when (request) {
+                    is TransferRequest.Export -> export(appContext, request.destination)
+                    is TransferRequest.Import -> restore(appContext, request.stagedFileName)
+                    is TransferRequest.Recover -> recoverInterruptedRestore(appContext)
+                }
+            }
+            AppDataTransferLock.release(appContext, lockToken)
+            if (attempt.isFailure && request is TransferRequest.Recover) {
+                transferState.value = TransferSessionState(
+                    status = initialStatus.copy(
+                        message = R.string.data_archive_recovery_failed,
+                        failed = true,
+                    ),
+                    running = false,
+                    terminalFailed = true,
+                )
+                return
+            }
+            val result = attempt.fold(
+                onSuccess = {
+                    when (request) {
+                        is TransferRequest.Export -> AppDataTransferContract.RESULT_EXPORTED
+                        is TransferRequest.Import -> AppDataTransferContract.RESULT_IMPORTED
+                        is TransferRequest.Recover ->
+                            AppDataTransferContract.RESULT_IMPORT_RECOVERED
+                    }
+                },
+                onFailure = {
+                    when (request) {
+                        is TransferRequest.Export ->
+                            AppDataTransferContract.RESULT_EXPORT_FAILED
+                        is TransferRequest.Import ->
+                            AppDataTransferContract.RESULT_IMPORT_FAILED
+                        is TransferRequest.Recover ->
+                            AppDataTransferContract.RESULT_IMPORT_FAILED
+                    }
+                },
+            )
+            transferState.value = TransferSessionState(
+                status = initialStatus,
+                running = false,
+                restartResult = result,
+            )
+        }
+
+        /**
+         * Writes the archive to [destination]. A document the picker just made is written in place and
+         * deleted if the export fails, so no broken archive is left. A document that already held
+         * something (a provider may hand back an existing file) is only replaced once the whole archive
+         * is ready in the cache, and never deleted for a failure before that (M-04).
+         */
+        private fun export(appContext: Context, destination: Uri) {
+            val contentResolver = appContext.contentResolver
+            val replacesContent = documentSize(contentResolver, destination) > 0L
+            if (!replacesContent) {
+                try {
+                    write(contentResolver, destination) { stream -> exportArchive(appContext, stream) }
+                } catch (failure: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(contentResolver, destination) }
+                    throw failure
+                }
+                return
+            }
+            val staged = File.createTempFile("export", ".zip", appContext.cacheDir)
+            try {
+                staged.outputStream().use { stream -> exportArchive(appContext, stream) }
+                write(contentResolver, destination) { stream ->
+                    staged.inputStream().use { input -> input.copyTo(stream) }
+                }
+            } finally {
+                staged.delete()
+            }
+        }
+
+        private fun exportArchive(appContext: Context, output: java.io.OutputStream) {
+            AppDataArchiveCodec.export(
+                dataDirectory = appContext.applicationInfo.dataDir.let(::File).toPath(),
+                manifest = currentManifest(appContext),
+                output = output,
+            )
+        }
+
+        private fun write(
+            contentResolver: android.content.ContentResolver,
+            destination: Uri,
+            body: (java.io.OutputStream) -> Unit,
+        ) {
+            checkNotNull(contentResolver.openOutputStream(destination, "wt")).use(body)
+        }
+
+        /** The document's size in bytes; 0 when the provider does not say. */
+        private fun documentSize(
+            contentResolver: android.content.ContentResolver,
+            document: Uri,
+        ): Long = runCatching {
+            contentResolver.query(document, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
+
+        private fun restore(appContext: Context, stagedFileName: String) {
+            val stagingDirectory = File(appContext.cacheDir, AppDataTransferContract.STAGING_DIRECTORY_NAME)
+            val stagedFile = checkNotNull(
+                AppDataArchiveStaging.resolve(stagingDirectory, stagedFileName),
+            )
+            val workDirectory = File(transferStateDirectory(appContext), "restore_${UUID.randomUUID()}")
+            val extractedDirectory = File(workDirectory, "extracted")
+            val backupDirectory = File(workDirectory, "backup")
+            var restoreApplied = false
+            var preserveWorkDirectory = false
+            try {
+                FileInputStream(stagedFile).use { input ->
+                    AppDataArchiveCodec.extract(input, extractedDirectory.toPath())
+                }
+                try {
+                    val restoreResult = AppDataArchiveRestore.replacePersistentData(
+                        dataDirectory = File(appContext.applicationInfo.dataDir),
+                        extractedDataDirectory = extractedDirectory,
+                        emptyBackupDirectory = backupDirectory,
+                        recoveryMarker = restoreRecoveryMarker(appContext),
+                    )
+                    preserveWorkDirectory =
+                        restoreResult == AppDataArchiveRestoreResult.CompletedKeepRecoveryData
+                } catch (failure: AppDataArchiveRestoreException) {
+                    preserveWorkDirectory =
+                        failure.failure == AppDataArchiveRestoreFailure.RollbackFailed
+                    throw failure
+                }
+                check(RecallRepository.deleteStorage(appContext)) {
+                    "Imported data but could not clear excluded Recall storage"
+                }
+                restoreApplied = true
+            } finally {
+                runCatching { stagedFile.delete() }
+                if (!preserveWorkDirectory &&
+                    (restoreApplied || !restoreRecoveryMarker(appContext).exists())
+                ) {
+                    workDirectory.deleteRecursively()
+                }
+            }
+        }
+
+        private fun recoverInterruptedRestore(appContext: Context) {
+            check(
+                AppDataArchiveRestore.recoverInterruptedRestore(
+                    dataDirectory = File(appContext.applicationInfo.dataDir),
+                    recoveryMarker = restoreRecoveryMarker(appContext),
+                ),
+            )
+            check(RecallRepository.deleteStorage(appContext)) {
+                "Could not clear excluded Recall storage after import recovery"
+            }
+        }
+
+        private fun restoreRecoveryMarker(appContext: Context) =
+            File(transferStateDirectory(appContext), AppDataTransferContract.RESTORE_MARKER_FILE_NAME)
+
+        private fun transferStateDirectory(appContext: Context) =
+            File(appContext.applicationInfo.dataDir, AppDataArchiveRules.TRANSFER_STATE_DIRECTORY_NAME)
+                .also { directory -> directory.mkdirs() }
+
+        private fun currentManifest(appContext: Context): AppDataArchiveManifest = AppDataArchiveManifest(
+            packageName = appContext.packageName,
+            appVersionName = BuildConfig.VERSION_NAME,
+            appVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            webViewVersion = currentBrowserEngineIdentity(),
+            sdkInt = Build.VERSION.SDK_INT,
+            exportedAtEpochMillis = System.currentTimeMillis(),
+        )
+
+        private fun waitForMainActivityToStop() {
+            try {
+                Thread.sleep(MAIN_ACTIVITY_STOP_GRACE_MILLIS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+
+        internal fun stopMainProcess(
+            processId: Int,
+            packageName: String,
+            currentProcessId: Int = Process.myPid(),
+            inspector: AppDataTransferProcessInspector = AppDataTransferLock.processInspector,
+            killProcess: (Int) -> Unit = Process::killProcess,
+            nanoTime: () -> Long = System::nanoTime,
+            sleepMillis: (Long) -> Unit = Thread::sleep,
+        ) {
+            if (processId <= 0 || processId == currentProcessId) return
+            if (inspector.processCommand(processId) != packageName) return
+            val initialTicks = inspector.processStartTicks(processId)
+            killProcess(processId)
+            val deadlineNanos = nanoTime() + MAIN_PROCESS_EXIT_TIMEOUT_NANOS
+            while (
+                inspector.processCommand(processId) == packageName &&
+                (initialTicks == null || inspector.processStartTicks(processId) == initialTicks)
+            ) {
+                check(nanoTime() < deadlineNanos) { "Main process did not stop" }
+                try {
+                    sleepMillis(MAIN_PROCESS_EXIT_POLL_MILLIS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    error("Interrupted while stopping main process")
+                }
+            }
+        }
 
         const val MAIN_ACTIVITY_STOP_GRACE_MILLIS = 500L
         const val MAIN_PROCESS_EXIT_POLL_MILLIS = 25L

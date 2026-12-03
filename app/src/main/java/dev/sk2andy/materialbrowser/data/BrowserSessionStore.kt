@@ -53,7 +53,7 @@ import org.json.JSONObject
 class BrowserSessionStore internal constructor(
     private val preferences: SharedPreferences,
     /** The history's own file; null keeps it in [preferences], as tests with fake preferences do. */
-    private val historyFile: HistoryFile? = null,
+    private val historyFile: HistoryStorage? = null,
     private val defaultResidentTabLimit: Int = BrowserSessionResidencyRules.DEFAULT_LIMIT,
     private val ioDispatcher: CoroutineDispatcher = DEFAULT_IO_DISPATCHER,
     private val debounceDelayMillis: Long = DEFAULT_PERSIST_DEBOUNCE_MILLIS,
@@ -553,31 +553,45 @@ class BrowserSessionStore internal constructor(
     }
 
     fun saveHistory(history: List<HistoryEntry>) {
-        synchronized(COMMIT_LOCK) {
-            synchronized(STORE_LOCK) {
-                commitHistory(history)
-            }
-        }
+        commitHistory(history)
     }
 
     /** Changes whenever the saved history may have; null when it lives in the preferences. */
     internal fun historyStamp(): String? = historyFile?.stamp()
 
-    internal fun commitHistory(history: List<HistoryEntry>): Boolean = synchronized(COMMIT_LOCK) {
-        synchronized(STORE_LOCK) {
-            val text = encodeHistory(history)
-            historyFile?.write(text, clearing = history.isEmpty())
-                ?: preferences.edit().putString(KEY_HISTORY, text).commit()
+    internal fun commitHistory(history: List<HistoryEntry>): Boolean {
+        val text = encodeHistory(history)
+        val file = historyFile
+        if (file != null) {
+            return file.write(text, clearing = history.isEmpty())
+        }
+        return synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putString(KEY_HISTORY, text).commit()
+            }
         }
     }
 
     internal fun saveHistoryAndSessionState(
         history: List<HistoryEntry>,
         sessionActive: Boolean,
-    ): Boolean = synchronized(COMMIT_LOCK) {
-        synchronized(STORE_LOCK) {
-            commitHistory(history) &&
-                preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+    ): Boolean {
+        if (historyFile != null) {
+            if (!commitHistory(history)) return false
+            return synchronized(COMMIT_LOCK) {
+                synchronized(STORE_LOCK) {
+                    preferences.edit().putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive).commit()
+                }
+            }
+        }
+        val text = encodeHistory(history)
+        return synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit()
+                    .putString(KEY_HISTORY, text)
+                    .putBoolean(KEY_HISTORY_SESSION_ACTIVE, sessionActive)
+                    .commit()
+            }
         }
     }
 

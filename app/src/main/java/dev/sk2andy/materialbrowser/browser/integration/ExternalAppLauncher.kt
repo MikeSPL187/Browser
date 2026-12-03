@@ -70,6 +70,31 @@ class ExternalAppLauncher(
         return BrowserUriPolicy.normalizeHttpUrl(parsed.dataString)
     }
 
+    /**
+     * Extracts a human-readable destination for confirmation prompts so non-web `intent://`
+     * links show their actual target scheme or package rather than the literal `"intent"`.
+     */
+    internal fun promptDestination(
+        requestUrl: String,
+        webTargetUrl: String? = runCatching { Uri.parse(requestUrl) }.getOrNull()?.let(::webTargetUrl),
+    ): String {
+        val webHost = BrowserUriPolicy.displayHttpHost(webTargetUrl)
+        if (webHost.isNotBlank()) return webHost
+        val uri = runCatching { Uri.parse(requestUrl) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
+        if (scheme != "intent") {
+            return scheme.takeIf(BrowserUriPolicy::canOpenExternally).orEmpty()
+        }
+        val parsed = parseIntentUri(uri)
+        return ExternalAppPromptRules.intentDestination(
+            parsedScheme = parsed?.data?.scheme,
+            parsedDataString = parsed?.dataString,
+            parsedPackage = parsed?.`package`,
+            fallbackUrl = parsed?.getStringExtra("browser_fallback_url"),
+            ownPackageName = context.packageName,
+        )
+    }
+
     fun openWebUrlExternally(url: String): ExternalLaunchResult {
         val normalized = BrowserUriPolicy.normalizeHttpUrl(url)
             ?: return ExternalLaunchResult.Unsupported
@@ -217,5 +242,42 @@ class ExternalAppLauncher(
     private companion object {
         const val ANDROID_FRAMEWORK_PACKAGE = "android"
         const val GOOGLE_PLAY_PACKAGE = "com.android.vending"
+    }
+}
+
+internal object ExternalAppPromptRules {
+    private const val MAX_SCHEME_LENGTH = 32
+
+    private fun isAsciiScheme(value: String): Boolean =
+        value.isNotEmpty() &&
+            value.length <= MAX_SCHEME_LENGTH &&
+            value.first() in 'a'..'z' &&
+            value.all { it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '.' || it == '-' }
+
+    fun intentDestination(
+        parsedScheme: String?,
+        parsedDataString: String?,
+        parsedPackage: String?,
+        fallbackUrl: String?,
+        ownPackageName: String,
+    ): String {
+        val dataHost = BrowserUriPolicy.displayHttpHost(parsedDataString)
+        if (dataHost.isNotBlank()) return dataHost
+        val safeScheme = parsedScheme
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { scheme ->
+                isAsciiScheme(scheme) && BrowserUriPolicy.canOpenExternally(scheme)
+            }
+        if (!safeScheme.isNullOrBlank()) return safeScheme
+        val safePackage = parsedPackage
+            ?.trim()
+            ?.takeIf { pkg ->
+                pkg.isNotEmpty() &&
+                    pkg != ownPackageName &&
+                    pkg.none { it.isISOControl() || it.isWhitespace() || it.category == CharCategory.FORMAT }
+            }
+        if (!safePackage.isNullOrBlank()) return safePackage
+        return BrowserUriPolicy.displayHttpHost(fallbackUrl)
     }
 }

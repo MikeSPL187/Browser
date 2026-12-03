@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.data.AppearanceSettings
 import dev.sk2andy.materialbrowser.data.BrowserAppearanceMode
@@ -276,7 +277,7 @@ private fun RetryingPage() {
 
 /** A system settings panel over the browser (internet or Wi-Fi); it closes back to the page. */
 private fun Context.openPanel(action: String) {
-    runCatching {
+    BrowsingHistoryLifecycle.launchTransientExternalActivity(this) {
         startActivity(Intent(action))
     }
 }

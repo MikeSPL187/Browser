@@ -5,6 +5,12 @@ import android.content.SharedPreferences
 import android.util.AtomicFile
 import java.io.File
 
+internal interface HistoryStorage {
+    fun stamp(): String
+    fun read(preferences: SharedPreferences, legacyKey: String): String?
+    fun write(text: String, clearing: Boolean): Boolean
+}
+
 /**
  * The browsing history in a file of its own (N-02, V-07): out of the shared preferences, which
  * Android reads whole at start-up and rewrote whole on every visit. The file is written atomically,
@@ -12,7 +18,7 @@ import java.io.File
  * preferences once, the file first and the old copy after. A file that exists but cannot be read
  * refuses every write but a clear, so one read error never replaces the history with nothing.
  */
-internal class HistoryFile private constructor(private val file: AtomicFile) {
+internal class HistoryFile private constructor(private val file: AtomicFile) : HistoryStorage {
     private var unreadable = false
 
     /** Writes made by this process, so a reader can tell its copy is old even within a second. */
@@ -20,11 +26,11 @@ internal class HistoryFile private constructor(private val file: AtomicFile) {
 
     /** Changes whenever the saved history may have: a write here, or the file replaced from outside. */
     @Synchronized
-    fun stamp(): String = "$generation:${file.baseFile.lastModified()}:${file.baseFile.length()}"
+    override fun stamp(): String = "$generation:${file.baseFile.lastModified()}:${file.baseFile.length()}"
 
     /** The history's text; null when nothing was saved yet. */
     @Synchronized
-    fun read(preferences: SharedPreferences, legacyKey: String): String? {
+    override fun read(preferences: SharedPreferences, legacyKey: String): String? {
         if (!file.baseFile.exists()) {
             val legacy = preferences.getString(legacyKey, null) ?: return null
             if (writeText(legacy)) preferences.edit().remove(legacyKey).commit()
@@ -40,7 +46,7 @@ internal class HistoryFile private constructor(private val file: AtomicFile) {
 
     /** Saves [text]; [clearing] (an empty history) is the one write allowed after a failed read. */
     @Synchronized
-    fun write(text: String, clearing: Boolean): Boolean {
+    override fun write(text: String, clearing: Boolean): Boolean {
         if (unreadable && !clearing) return false
         return writeText(text).also { written -> if (written) unreadable = false }
     }

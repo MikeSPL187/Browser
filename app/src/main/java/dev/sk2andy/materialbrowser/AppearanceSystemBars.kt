@@ -1,8 +1,5 @@
 package dev.sk2andy.materialbrowser
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.core.view.WindowInsetsControllerCompat
@@ -23,10 +20,4 @@ internal fun View.applyStatusBarIconAppearance(useDarkIcons: Boolean) {
         activity.window,
         activity.window.decorView,
     ).isAppearanceLightStatusBars = useDarkIcons
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }

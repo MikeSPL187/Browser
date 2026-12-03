@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,10 +113,14 @@ private fun shareReport(context: Context, text: String) {
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.crash_report_title))
         .putExtra(Intent.EXTRA_TEXT, text)
-    try {
+    BrowsingHistoryLifecycle.launchTransientExternalActivity(context) {
         context.startActivity(Intent.createChooser(target, null))
-    } catch (_: ActivityNotFoundException) {
-        copyReport(context, text)
+    }.onFailure {
+        if (it is ActivityNotFoundException || it is SecurityException) {
+            copyReport(context, text)
+        } else {
+            throw it
+        }
     }
 }
 

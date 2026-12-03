@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 
 data class PageShareRequest(
     val url: String?,
@@ -63,7 +64,9 @@ class PageShareLauncher(private val context: Context) {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
-            context.startActivity(chooser)
+            BrowsingHistoryLifecycle.launchTransientExternalActivityOrThrow(context) {
+                context.startActivity(chooser)
+            }
             PageShareResult.Launched
         } catch (_: ActivityNotFoundException) {
             PageShareResult.Unsupported

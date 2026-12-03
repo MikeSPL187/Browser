@@ -366,6 +366,50 @@ class BrowserStartupCoordinatorTest {
         assertFalse(coordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending = true))
     }
 
+    @Test
+    fun `snooze callback delegates to background until snoozed tabs settle`() {
+        var retried = 0
+        var restored = 0
+        val handledResults = mutableListOf<Boolean>()
+
+        SnoozeCallbackRules.dispatch(
+            destroyed = false,
+            browsingDataClearPending = false,
+            shouldRunResumeSnoozeMaintenance = false,
+            onRetryLater = { retried++ },
+            onHandleRestore = { restored++ },
+            onHandled = { handledResults += it },
+        )
+        SnoozeCallbackRules.dispatch(
+            destroyed = false,
+            browsingDataClearPending = true,
+            shouldRunResumeSnoozeMaintenance = false,
+            onRetryLater = { retried++ },
+            onHandleRestore = { restored++ },
+            onHandled = { handledResults += it },
+        )
+        SnoozeCallbackRules.dispatch(
+            destroyed = false,
+            browsingDataClearPending = false,
+            shouldRunResumeSnoozeMaintenance = true,
+            onRetryLater = { retried++ },
+            onHandleRestore = { restored++ },
+            onHandled = { handledResults += it },
+        )
+        SnoozeCallbackRules.dispatch(
+            destroyed = true,
+            browsingDataClearPending = false,
+            shouldRunResumeSnoozeMaintenance = true,
+            onRetryLater = { retried++ },
+            onHandleRestore = { restored++ },
+            onHandled = { handledResults += it },
+        )
+
+        assertEquals(1, retried)
+        assertEquals(1, restored)
+        assertEquals(listOf(false, true, true, false), handledResults)
+    }
+
     private fun sampleRule(id: String) = CandyRule(
         id = id,
         action = CandyRuleAction.Block,

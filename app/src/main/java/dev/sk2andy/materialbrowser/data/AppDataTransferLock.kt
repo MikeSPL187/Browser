@@ -158,6 +158,8 @@ internal object AppDataTransferLock {
                 command == packageName || command == "$packageName:dataTransfer"
             } == true
 
+    internal val processInspector: AppDataTransferProcessInspector = ProcFsProcessInspector
+
     private object ProcFsProcessInspector : AppDataTransferProcessInspector {
         override fun processStartTicks(processId: Int): Long? = runCatching {
             File("/proc/$processId/stat").readText()

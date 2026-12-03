@@ -694,4 +694,68 @@ class BrowserUriPolicyTest {
         assertTrue(LinkPeekPreviewNavigationPolicy.shouldBlock("file:///data/local/private"))
         assertTrue(LinkPeekPreviewNavigationPolicy.shouldBlock(null))
     }
+
+    @Test
+    fun externalAppPromptRulesPreferMeaningfulDestinationOverLiteralIntentScheme() {
+        assertEquals(
+            "upi",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = "upi",
+                parsedDataString = "upi://pay?pa=merchant@bank",
+                parsedPackage = "com.example.wallet",
+                fallbackUrl = "https://shop.example/checkout",
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+        assertEquals(
+            "tg",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = "TG",
+                parsedDataString = "tg://resolve?domain=channel",
+                parsedPackage = null,
+                fallbackUrl = null,
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+        assertEquals(
+            "com.example.wallet",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = null,
+                parsedDataString = null,
+                parsedPackage = "com.example.wallet",
+                fallbackUrl = null,
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+        assertEquals(
+            "shop.example",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = "intent",
+                parsedDataString = null,
+                parsedPackage = "dev.sk2andy.materialbrowser",
+                fallbackUrl = "https://www.shop.example/fallback",
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+        assertEquals(
+            "",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = "javascript",
+                parsedDataString = "javascript:alert(1)",
+                parsedPackage = "dev.sk2andy.materialbrowser",
+                fallbackUrl = null,
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+        assertEquals(
+            "shop.example",
+            ExternalAppPromptRules.intentDestination(
+                parsedScheme = "tg\u202Espoof",
+                parsedDataString = null,
+                parsedPackage = "com.example.\u202Ewallet",
+                fallbackUrl = "https://shop.example/pay",
+                ownPackageName = "dev.sk2andy.materialbrowser",
+            ),
+        )
+    }
 }

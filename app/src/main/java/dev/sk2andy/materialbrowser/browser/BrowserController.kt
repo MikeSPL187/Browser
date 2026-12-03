@@ -98,6 +98,7 @@ import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineContentKind
 import dev.sk2andy.materialbrowser.browser.engine.BrowserWebContentColorScheme
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
+import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineProcessRestart
 import dev.sk2andy.materialbrowser.browser.engine.GeckoProfileStorageRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingData
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowsingDataReloadRules
@@ -917,6 +918,7 @@ class BrowserController(
     private var isActivityResumed = false
     private var isActivityStarted = false
     private var browsingDataClearPending = false
+    private var engineRestartPending = false
     @Volatile
     private var destroyed = false
     internal val isDestroyed: Boolean
@@ -1052,9 +1054,11 @@ class BrowserController(
     )
     private val snoozeRestoreCallback: (Long, (Boolean) -> Unit) -> Unit = { nowMillis, onHandled ->
         mainHandler.post {
-            if (!destroyed && browsingDataClearPending) snoozeScheduler.retryLater(nowMillis)
-            else if (!destroyed) restoreDueSnoozedTabs(nowMillis)
-            onHandled(!destroyed)
+            SnoozeCallbackRules.dispatch(
+                destroyed, browsingDataClearPending,
+                startupCoordinator.shouldRunResumeSnoozeMaintenance(deferredStaleTabPrunePending),
+                { snoozeScheduler.retryLater(nowMillis) }, { restoreDueSnoozedTabs(nowMillis) }, onHandled,
+            )
         }
     }
     private val mutedDomains = ProfileSiteDomains(store::loadMutedDomains, store::saveMutedDomains)
@@ -4812,8 +4816,7 @@ class BrowserController(
             !externalApps.canOpenWebUrlExternally(safeHttpUrl)
         ) return ExternalAppNavigationHandling.Unavailable
         if (handling == ExternalAppLinkHandling.Automatic) return ExternalAppNavigationHandling.Automatic
-        val destination = BrowserUriPolicy.displayHttpHost(webTargetUrl)
-            .ifBlank { runCatching { Uri.parse(requestUrl).scheme }.getOrNull().orEmpty() }
+        val destination = externalApps.promptDestination(requestUrl, webTargetUrl)
             .ifBlank { activity.getString(R.string.external_app_prompt_fallback_destination) }
         val prompt = ExternalAppPrompt(
             id = ++externalAppPromptSequence,
@@ -6626,32 +6629,27 @@ class BrowserController(
     }
 
     fun updateBrowserEngineKind(kind: AndroidBrowserEngineKind) {
-        if (kind == browserEngineKind) return
-        // The restart kills this process, which owns streamed downloads.
+        if (kind == browserEngineKind || engineRestartPending) return
         if (DownloadRuntimeRegistry.activeTransferIds().isNotEmpty()) {
-            Toast.makeText(
-                activity,
-                R.string.settings_browser_engine_change_blocked_by_downloads,
-                Toast.LENGTH_LONG,
-            ).show()
+            Toast.makeText(activity, R.string.settings_browser_engine_change_blocked_by_downloads, Toast.LENGTH_LONG).show()
             return
         }
-        // Tabs must be on disk before the engine flips and the process is killed.
-        persist()
-        val tabsSaved = store.saveTabsImmediately(persistableTabs(tabs), selectedTabId)
-        if (!tabsSaved || !store.flush()) {
-            Toast.makeText(
-                activity,
-                R.string.settings_browser_engine_change_save_failed,
-                Toast.LENGTH_LONG,
-            ).show()
-            return
+        engineRestartPending = true
+        flushRepositoriesBeforeProcessStop(
+            extraFlush = { tabsSnapshot, selected ->
+                BrowserEngineProcessRestart.commitSwitchBeforeRestart(store, historyRepository, tabsSnapshot, selected, kind)
+            },
+        ) { ready ->
+            engineRestartPending = false
+            if (destroyed) return@flushRepositoriesBeforeProcessStop
+            if (!ready) {
+                historyMutationExecutor.executeIfRunning { historyRepository.markForegroundSessionActive() }
+                Toast.makeText(activity, R.string.settings_browser_engine_change_save_failed, Toast.LENGTH_LONG).show()
+                return@flushRepositoriesBeforeProcessStop
+            }
+            if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) engineFlavor.webPush.onBrowserEngineChanged(activity.applicationContext, kind)
+            onBrowserEngineChangeRequested(kind)
         }
-        if (!store.saveAndroidBrowserEngineKind(kind)) return
-        if (!BuildConfig.SYSTEM_WEBVIEW_ONLY) {
-            engineFlavor.webPush.onBrowserEngineChanged(activity.applicationContext, kind)
-        }
-        onBrowserEngineChangeRequested(kind)
     }
 
     fun updateAppearanceSettings(settings: AppearanceSettings) {
@@ -7131,41 +7129,41 @@ class BrowserController(
         persist()
     }
 
-    fun prepareForAppDataTransfer(onReady: (Boolean) -> Unit) {
-        ReaderLibraryRepository.get(activity.applicationContext).awaitIdle {
-            if (destroyed) {
-                onReady(false)
-                return@awaitIdle
-            }
-            externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
-            browserEngineSessions.forEach(::persistBrowserEngineSessionState)
-            persist()
-            historyMutationExecutor.executeOrCancel(
-                task = {
-                    val ready = listOf(
-                        previewRepository.flush(), faviconRepository.flush(),
-                        favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity.applicationContext).flush(),
-                        candyRuleRepository.flush(), userScriptRepository.flush(), protectionReport.flushAndAwait(),
-                        store.flush(), downloadsCoordinator.flushPermissionStore(),
-                        splitSessionCoordinator.flushWebViewStates(), splitSessionCoordinator.flushGeckoStates(), historyRepository.flush(),
-                    ).all { it }
-                    mainHandler.post { if (!ready) resumeEngineSessionsAfterTransferPreparationFailure(); onReady(ready) }
-                },
-                onCancelled = {
-                    mainHandler.post { resumeEngineSessionsAfterTransferPreparationFailure(); onReady(false) }
-                },
-            )
-        }
+    fun prepareForAppDataTransfer(onReady: (Boolean) -> Unit) = flushRepositoriesBeforeProcessStop(onReady = onReady)
+
+    private fun flushRepositoriesBeforeProcessStop(
+        extraFlush: (List<BrowserTab>, String) -> Boolean = { _, _ -> true },
+        onReady: (Boolean) -> Unit,
+    ) {
+        var tabsSnapshot: List<BrowserTab> = emptyList()
+        var selectedTabSnapshot = ""
+        val appContext = activity.applicationContext
+        historyMutationExecutor.awaitReaderAndFlushRepositories(
+            context = appContext, mainHandler = mainHandler, isDestroyed = { destroyed },
+            prepareOnMain = {
+                externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
+                browserEngineSessions.forEach(::persistBrowserEngineSessionState)
+                persist()
+                tabsSnapshot = persistableTabs(tabs)
+                selectedTabSnapshot = selectedTabId
+            },
+            flushes = {
+                listOf(
+                    previewRepository.flush(), faviconRepository.flush(), favoriteFaviconRepository.flush(),
+                    FavoriteFaviconRepository.essentials(appContext).flush(), candyRuleRepository.flush(),
+                    userScriptRepository.flush(), protectionReport.flushAndAwait(), store.flush(),
+                    downloadsCoordinator.flushPermissionStore(), splitSessionCoordinator.flushWebViewStates(),
+                    splitSessionCoordinator.flushGeckoStates(), historyRepository.flush(),
+                )
+            },
+            extraFlush = { extraFlush(tabsSnapshot, selectedTabSnapshot) },
+            onFailureOnMain = ::resumeEngineSessionsAfterTransferPreparationFailure, onReady = onReady,
+        )
     }
 
     private fun resumeEngineSessionsAfterTransferPreparationFailure() {
-        if (externalLinkPreviewState == null && isActivityResumed) {
-            browserEngineSessions[selectedTabId]?.setActive(true)
-        }
-        externalLinkPreviewRuntime?.geckoBinding
-            ?.takeIf { binding -> isActivityResumed && binding.view.isAttachedToWindow }
-            ?.session
-            ?.setActive(true)
+        if (externalLinkPreviewState == null && isActivityResumed) browserEngineSessions[selectedTabId]?.setActive(true)
+        externalLinkPreviewRuntime?.geckoBinding?.takeIf { isActivityResumed && it.view.isAttachedToWindow }?.session?.setActive(true)
     }
 
     fun onResume() {

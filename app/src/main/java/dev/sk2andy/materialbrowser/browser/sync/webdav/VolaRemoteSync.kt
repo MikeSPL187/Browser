@@ -197,64 +197,95 @@ internal object VolaRemoteSync {
             controllerReference.get() === controller
     }
 
+    private fun readStoreLocal(
+        store: BrowserSessionStore,
+        deviceName: () -> String,
+        scope: String,
+        tabsOverride: List<BrowserTab>? = null,
+    ): WebDavLocalState? {
+        val (profiles, _) = store.loadProfiles()
+        if (profiles.none { it.id == scope }) return null
+        val profileTabs = tabsOverride ?: store.loadTabs().first.filter { it.profileId == scope }
+        val bookmarks = LocalTransferLibraryRules.bookmarks(store.loadFavoriteLibrary(scope))
+        return WebDavLocalState(
+            deviceName = deviceName(),
+            tabs = LocalTransferLibraryRules.tabs(profileTabs),
+            bookmarks = bookmarks,
+        )
+    }
+
+    private fun applyStoreChanges(
+        store: BrowserSessionStore,
+        scope: String,
+        changes: WebDavBookmarkChanges,
+        expectedSnapshot: List<LocalTransferBookmark>?,
+        onCommitted: () -> Unit,
+    ): List<LocalTransferBookmark> {
+        val current = store.loadFavoriteLibrary(scope)
+        val before = LocalTransferLibraryRules.bookmarks(current)
+        val read = expectedSnapshot ?: before
+        if (before != read) return read
+        if (changes.isEmpty) return before
+        val next = runCatching {
+            WebDavFavoriteRules.apply(current, changes, System.currentTimeMillis()) { UUID.randomUUID().toString() }
+        }.getOrNull() ?: return before
+        if (!store.saveFavoriteLibraryCommitted(next, current, scope)) return before
+        onCommitted()
+        return LocalTransferLibraryRules.bookmarks(next)
+    }
+
     /**
      * Headless [WebDavSyncLibrary] backed directly by [BrowserSessionStore] for cold-start
      * WorkManager background execution when no UI [BrowserController] is attached.
      */
     private class HeadlessStoreLibrary(private val context: Context) : WebDavSyncLibrary {
         private val store = BrowserSessionStore.getInstance(context.applicationContext)
+        @Volatile
         private var snapshot: List<LocalTransferBookmark>? = null
 
         override fun currentScope(): String = store.loadActiveProfileId()
 
         override fun local(scope: String): WebDavLocalState? {
-            val (profiles, _) = store.loadProfiles()
-            if (profiles.none { it.id == scope }) return null
-            val (tabs, _) = store.loadTabs()
-            val profileTabs = tabs.filter { it.profileId == scope }
-            val bookmarks = LocalTransferLibraryRules.bookmarks(store.loadFavoriteLibrary(scope))
-            snapshot = bookmarks
-            return WebDavLocalState(
-                deviceName = localTransferDeviceName(context),
-                tabs = LocalTransferLibraryRules.tabs(profileTabs),
-                bookmarks = bookmarks,
-            )
+            val state = readStoreLocal(
+                store = store,
+                deviceName = { localTransferDeviceName(context) },
+                scope = scope,
+            ) ?: return null
+            snapshot = state.bookmarks
+            return state
         }
 
-        override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
-            val current = store.loadFavoriteLibrary(scope)
-            val before = LocalTransferLibraryRules.bookmarks(current)
-            val read = snapshot ?: before
-            if (before != read) return read
-            if (changes.isEmpty) return before
-            val next = runCatching {
-                WebDavFavoriteRules.apply(current, changes, System.currentTimeMillis()) { UUID.randomUUID().toString() }
-            }.getOrNull() ?: return before
-            if (!store.saveFavoriteLibraryCommitted(next, current, scope)) return before
-            synchronized(headlessReloadLock) {
-                pendingHeadlessReloadScopes.add(scope)
-            }
-            mainHandler.post {
-                val active = attachedLibrary
-                if (active != null && active.reloadIfActive(scope)) {
-                    synchronized(headlessReloadLock) {
-                        pendingHeadlessReloadScopes.remove(scope)
+        override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> =
+            applyStoreChanges(
+                store = store,
+                scope = scope,
+                changes = changes,
+                expectedSnapshot = snapshot,
+            ) {
+                synchronized(headlessReloadLock) {
+                    pendingHeadlessReloadScopes.add(scope)
+                }
+                mainHandler.post {
+                    val active = attachedLibrary
+                    if (active != null && active.reloadIfActive(scope)) {
+                        synchronized(headlessReloadLock) {
+                            pendingHeadlessReloadScopes.remove(scope)
+                        }
                     }
                 }
             }
-            return LocalTransferLibraryRules.bookmarks(next)
-        }
     }
 
     /**
-     * The active profile's open web tabs and favorites. The sync belongs to the profile that was
-     * active when it connected; while another profile is active it waits, so that profile's
-     * favorites are never taken for deletions of the synced ones.
+     * The synced profile's tabs and favorites. When [scope] matches the active UI profile, tabs
+     * are read from [LibraryHost.activeTabs]; when the user switched to another profile while WebDAV
+     * remains bound to [scope], reads and writes delegate directly to [BrowserSessionStore].
      */
     internal class ControllerLibrary(
         private val host: LibraryHost,
         private val context: Context,
         private val postMain: (() -> Unit) -> Unit,
+        private val deviceName: () -> String = { localTransferDeviceName(context) },
     ) : WebDavSyncLibrary {
         /** The bookmarks the last [local] handed out, to notice an edit made while the sync ran. */
         @Volatile
@@ -272,10 +303,15 @@ internal object VolaRemoteSync {
 
         override fun local(scope: String): WebDavLocalState? {
             val store = host.store ?: return null
-            if (scope != host.activeProfileId) return null
-            val bookmarks = LocalTransferLibraryRules.bookmarks(store.loadFavoriteLibrary(scope))
-            snapshot = bookmarks
-            return WebDavLocalState(localTransferDeviceName(context), LocalTransferLibraryRules.tabs(host.activeTabs), bookmarks)
+            val tabsOverride = if (scope == host.activeProfileId) host.activeTabs else null
+            val state = readStoreLocal(
+                store = store,
+                deviceName = deviceName,
+                scope = scope,
+                tabsOverride = tabsOverride,
+            ) ?: return null
+            snapshot = state.bookmarks
+            return state
         }
 
         /**
@@ -286,19 +322,16 @@ internal object VolaRemoteSync {
          */
         override fun apply(scope: String, changes: WebDavBookmarkChanges): List<LocalTransferBookmark> {
             val store = host.store ?: return snapshot.orEmpty()
-            val current = store.loadFavoriteLibrary(scope)
-            val before = LocalTransferLibraryRules.bookmarks(current)
-            val read = snapshot ?: before
-            if (before != read) return read
-            if (changes.isEmpty) return before
-            val next = runCatching {
-                WebDavFavoriteRules.apply(current, changes, System.currentTimeMillis()) { UUID.randomUUID().toString() }
-            }.getOrNull() ?: return before
-            if (!store.saveFavoriteLibraryCommitted(next, current, scope)) return before
-            postMain {
-                if (host.store != null && scope == host.activeProfileId) host.reloadFavorites()
+            return applyStoreChanges(
+                store = store,
+                scope = scope,
+                changes = changes,
+                expectedSnapshot = snapshot,
+            ) {
+                postMain {
+                    if (host.store != null && scope == host.activeProfileId) host.reloadFavorites()
+                }
             }
-            return LocalTransferLibraryRules.bookmarks(next)
         }
     }
 }

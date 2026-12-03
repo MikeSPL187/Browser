@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.DownloadsController
@@ -333,7 +334,7 @@ private suspend fun openDownload(context: Context, id: Long) {
         return
     }
     val (uri, mime) = target
-    runCatching {
+    BrowsingHistoryLifecycle.launchTransientExternalActivity(context) {
         context.startActivity(
             Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, mime ?: "*/*")

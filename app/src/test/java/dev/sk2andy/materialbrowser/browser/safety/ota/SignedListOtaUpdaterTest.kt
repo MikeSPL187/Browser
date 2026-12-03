@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.safety.ota
 import dev.sk2andy.materialbrowser.blocking.SortedHostIndex
 import dev.sk2andy.materialbrowser.blocking.SsrfSafeDns
 import dev.sk2andy.materialbrowser.blocking.SsrfSafeOkHttp
+import java.io.File
 import java.net.InetAddress
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -134,7 +135,7 @@ class SignedListOtaUpdaterTest {
             listId = "threat_hosts",
             version = 200L,
             payload = payload,
-            payloadUrl = "https://updates.example.com/threat_hosts.txt",
+            payloadUrl = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/threat_hosts.txt",
         )
         val payloadCalls = AtomicInteger(0)
         val updater = SignedListOtaUpdater(
@@ -171,7 +172,7 @@ class SignedListOtaUpdaterTest {
         val pub = rawPublicKey(kp)
         val payload = "a.example\nevil.example\n".toByteArray()
         val manifestUrl = "https://updates.example.com/threat_hosts.manifest.json"
-        val payloadUrl = "https://updates.example.com/threat_hosts.txt"
+        val payloadUrl = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/threat_hosts.txt"
         val manifestJson = signedManifestJson(
             keyPair = kp,
             listId = "threat_hosts",
@@ -214,6 +215,169 @@ class SignedListOtaUpdaterTest {
         assertEquals(listOf("threat_hosts"), updatedIds)
     }
 
+    @Test
+    fun `trusted-signed manifest with untrusted payloadUrl host is rejected before payload fetch`() {
+        val store = SignedListOtaStore(tempFolder.newFolder("ota"))
+        val kp = generateKeyPair()
+        val pub = rawPublicKey(kp)
+        val payload = "evil.example\n".toByteArray()
+        val manifestUrl = "https://updates.example.com/threat_hosts.manifest.json"
+        val payloadUrl = "https://updates.example.com/threat_hosts.txt"
+        val manifestJson = signedManifestJson(
+            keyPair = kp,
+            listId = "threat_hosts",
+            version = 2026120200L,
+            payload = payload,
+            payloadUrl = payloadUrl,
+        )
+        val payloadFetches = AtomicInteger(0)
+        val updater = SignedListOtaUpdater(
+            store = store,
+            callFactory = mockClient { request ->
+                when (request.url.toString()) {
+                    manifestUrl -> okResponse(request, manifestJson.toByteArray(), "application/json")
+                    else -> {
+                        payloadFetches.incrementAndGet()
+                        okResponse(request, payload, "text/plain")
+                    }
+                }
+            },
+        )
+        val spec = SignedListOtaFeedSpec(
+            listId = "threat_hosts",
+            manifestUrl = manifestUrl,
+            minVersion = 2026120100L,
+            publicKeys = listOf(pub),
+            payloadValidator = { bytes -> runCatching { SortedHostIndex.from(bytes) }.isSuccess },
+        )
+
+        val outcome = updater.updateFeed(spec)
+        assertTrue(outcome is OtaUpdateOutcome.InvalidResponse)
+        assertEquals(0, payloadFetches.get())
+    }
+
+    @Test
+    fun `rewriting payloadUrl across trusted hosts breaks signature before payload fetch`() {
+        val store = SignedListOtaStore(tempFolder.newFolder("ota"))
+        val kp = generateKeyPair()
+        val pub = rawPublicKey(kp)
+        val payload = "evil.example\n".toByteArray()
+        val manifestUrl = "https://updates.example.com/threat_hosts.manifest.json"
+        val signedPayloadUrl = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/threat_hosts.txt"
+        val swappedPayloadUrl = "https://github.com/MikeSPL187/Browser/raw/main/ota/lists/threat_hosts.txt"
+        val tamperedManifestJson = signedManifestJson(
+            keyPair = kp,
+            listId = "threat_hosts",
+            version = 2026120200L,
+            payload = payload,
+            payloadUrl = signedPayloadUrl,
+        ).replace(signedPayloadUrl, swappedPayloadUrl)
+        val payloadFetches = AtomicInteger(0)
+        val updater = SignedListOtaUpdater(
+            store = store,
+            callFactory = mockClient { request ->
+                when (request.url.toString()) {
+                    manifestUrl -> okResponse(request, tamperedManifestJson.toByteArray(), "application/json")
+                    else -> {
+                        payloadFetches.incrementAndGet()
+                        okResponse(request, payload, "text/plain")
+                    }
+                }
+            },
+        )
+        val spec = SignedListOtaFeedSpec(
+            listId = "threat_hosts",
+            manifestUrl = manifestUrl,
+            minVersion = 2026120100L,
+            publicKeys = listOf(pub),
+            payloadValidator = { true },
+        )
+
+        assertEquals(
+            OtaUpdateOutcome.VerificationFailed("threat_hosts", "invalid-signature"),
+            updater.updateFeed(spec),
+        )
+        assertEquals(0, payloadFetches.get())
+    }
+
+    @Test
+    fun `orphaned high-version metadata and rotated signing key do not stick UpToDate`() {
+        val otaDir = tempFolder.newFolder("ota")
+        val store = SignedListOtaStore(otaDir)
+        val k1 = generateKeyPair()
+        val k2 = generateKeyPair()
+        val pubK1 = rawPublicKey(k1)
+        val pubK2 = rawPublicKey(k2)
+        val manifestUrl = "https://updates.example.com/threat_hosts.manifest.json"
+        val payloadUrl = "https://raw.githubusercontent.com/MikeSPL187/Browser/main/ota/lists/threat_hosts.txt"
+        val v1Payload = "old.example\n".toByteArray()
+        val v2Payload = "new.example\n".toByteArray()
+
+        // Plant orphaned metadata claiming Long.MAX_VALUE without any .dat file.
+        val orphanMeta = File(otaDir, "threat_hosts.meta.json")
+        orphanMeta.writeText(
+            signedManifestJson(
+                keyPair = k1,
+                listId = "threat_hosts",
+                version = Long.MAX_VALUE,
+                payload = v1Payload,
+                payloadUrl = payloadUrl,
+            ),
+            Charsets.UTF_8,
+        )
+
+        val k1ManifestJson = signedManifestJson(
+            keyPair = k1,
+            listId = "threat_hosts",
+            version = 2026120200L,
+            payload = v1Payload,
+            payloadUrl = payloadUrl,
+        )
+        val k1Updater = SignedListOtaUpdater(
+            store = store,
+            callFactory = mockClient { request ->
+                when (request.url.toString()) {
+                    manifestUrl -> okResponse(request, k1ManifestJson.toByteArray(), "application/json")
+                    payloadUrl -> okResponse(request, v1Payload, "text/plain")
+                    else -> error("unexpected url ${request.url}")
+                }
+            },
+        )
+        val k1Spec = SignedListOtaFeedSpec(
+            listId = "threat_hosts",
+            manifestUrl = manifestUrl,
+            minVersion = 2026120100L,
+            publicKeys = listOf(pubK1),
+            payloadValidator = { bytes -> runCatching { SortedHostIndex.from(bytes) }.isSuccess },
+        )
+
+        assertEquals(OtaUpdateOutcome.Updated("threat_hosts", 2026120200L), k1Updater.updateFeed(k1Spec))
+        assertArrayEquals(v1Payload, store.readVerified("threat_hosts", listOf(pubK1), 2026120100L))
+
+        // Key rotation K1 -> K2 at the same version must purge K1 snapshot and install K2 snapshot.
+        val k2ManifestJson = signedManifestJson(
+            keyPair = k2,
+            listId = "threat_hosts",
+            version = 2026120200L,
+            payload = v2Payload,
+            payloadUrl = payloadUrl,
+        )
+        val k2Updater = SignedListOtaUpdater(
+            store = store,
+            callFactory = mockClient { request ->
+                when (request.url.toString()) {
+                    manifestUrl -> okResponse(request, k2ManifestJson.toByteArray(), "application/json")
+                    payloadUrl -> okResponse(request, v2Payload, "text/plain")
+                    else -> error("unexpected url ${request.url}")
+                }
+            },
+        )
+        val k2Spec = k1Spec.copy(publicKeys = listOf(pubK2))
+
+        assertEquals(OtaUpdateOutcome.Updated("threat_hosts", 2026120200L), k2Updater.updateFeed(k2Spec))
+        assertArrayEquals(v2Payload, store.readVerified("threat_hosts", listOf(pubK2), 2026120100L))
+    }
+
     private fun okResponse(request: okhttp3.Request, bytes: ByteArray, mimeType: String): Response =
         Response.Builder()
             .request(request)
@@ -243,7 +407,8 @@ class SignedListOtaUpdaterTest {
         payloadUrl: String,
     ): String {
         val sha256 = SignedListOtaStore.sha256Hex(payload)
-        val signingMessage = "vola-ota-v1\n$listId\n$version\n$sha256\n${payload.size}".toByteArray(Charsets.US_ASCII)
+        val signingMessage = "vola-ota-v1\n$listId\n$version\n$sha256\n${payload.size}\n$payloadUrl"
+            .toByteArray(Charsets.UTF_8)
         val sigBytes = Signature.getInstance("Ed25519").run {
             initSign(keyPair.private)
             update(signingMessage)

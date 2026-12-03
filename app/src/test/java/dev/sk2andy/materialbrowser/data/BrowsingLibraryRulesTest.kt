@@ -646,6 +646,23 @@ class BrowsingLibraryRulesTest {
         assertEquals(90L, suggestions.first().lastVisitedAt)
     }
 
+    @Test
+    fun `retainEntriesFrom preserves visits at or after cutoff and clears older ones`() {
+        val oldVisit = HistoryEntry("https://old.example/", "Old", 999L)
+        val boundaryVisit = HistoryEntry("https://boundary.example/", "Boundary", 1_000L)
+        val newVisit = HistoryEntry("https://new.example/", "New", 1_050L)
+        val entries = listOf(oldVisit, boundaryVisit, newVisit)
+
+        assertEquals(
+            listOf(boundaryVisit, newVisit),
+            BrowsingHistoryRules.retainEntriesFrom(entries, untilExclusiveMillis = 1_000L),
+        )
+        assertEquals(
+            emptyList<HistoryEntry>(),
+            BrowsingHistoryRules.retainEntriesFrom(entries, untilExclusiveMillis = Long.MAX_VALUE),
+        )
+    }
+
     private fun browserTab(
         id: String,
         url: String,

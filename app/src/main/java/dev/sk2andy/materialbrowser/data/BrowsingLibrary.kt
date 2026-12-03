@@ -403,6 +403,16 @@ internal object BrowsingHistoryRules {
         }
     }
 
+    fun retainEntriesFrom(
+        history: List<HistoryEntry>,
+        untilExclusiveMillis: Long,
+    ): List<HistoryEntry> =
+        if (untilExclusiveMillis == Long.MAX_VALUE) {
+            emptyList()
+        } else {
+            history.filter { entry -> entry.lastVisitedAt >= untilExclusiveMillis }
+        }
+
     fun entryKey(entry: HistoryEntry): String = buildString {
         if (entry.visitId.isNotBlank()) {
             append(entry.visitId)

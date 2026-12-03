@@ -19,6 +19,7 @@ import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferPort
 import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferProtocol
 import dev.sk2andy.materialbrowser.shared.transfer.LocalTransferReceiveResult
 import java.io.IOException
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -28,7 +29,9 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -52,6 +55,10 @@ internal class AndroidLocalTransferPort(
     private val clientSocket: () -> Socket? = ::Socket,
     /** How long one connection may take to send its request, in all; tests shorten it. */
     private val requestBudgetMillis: Int = REQUEST_BUDGET_MILLIS,
+    /** How long one connection may take to write/read its response, in all; tests shorten it. */
+    private val responseBudgetMillis: Int = RESPONSE_BUDGET_MILLIS,
+    /** Writes the HTTP response body; tests inject a stalling writer to exercise budget timeout. */
+    private val writeHttpResponse: (OutputStream, Int, String) -> Unit = LocalTransferHttp::writeResponse,
 ) : LocalTransferPort {
     private val scope = CoroutineScope(
         SupervisorJob() + BrowserDispatchers.io + BrowserDispatchers.exceptionHandler("AndroidLocalTransferPort"),
@@ -60,6 +67,7 @@ internal class AndroidLocalTransferPort(
     override fun offer(payload: LocalTransferPayload, onState: (LocalTransferOfferState) -> Unit): LocalTransferHandle {
         val cancelled = AtomicBoolean(false)
         val serverRef = AtomicReference<ServerSocket?>(null)
+        val clientRef = AtomicReference<Socket?>(null)
         val deliver = { state: LocalTransferOfferState -> postToMain { if (!cancelled.get()) onState(state) } }
         val job = scope.launch {
             val address = localAddress()?.hostAddress?.takeIf(LocalTransferPairingRules::isLocalHost)
@@ -92,13 +100,14 @@ internal class AndroidLocalTransferPort(
             )
             deliver(LocalTransferOfferState.Waiting(LocalTransferPairingRules.format(pairing), expires))
             val offer = LocalTransferOffer(pairing, payload, crypto)
-            runCatching { serve(server, offer, expires, cancelled, deliver) }
+            runCatching { serve(server, offer, expires, cancelled, clientRef, deliver) }
                 .onFailure { deliver(LocalTransferOfferState.Failed(LocalTransferFailure.Unavailable)) }
         }
         return LocalTransferHandle {
             cancelled.set(true)
             job.cancel()
-            runCatching { serverRef.get()?.close() }
+            runCatching { clientRef.getAndSet(null)?.close() }
+            runCatching { serverRef.getAndSet(null)?.close() }
         }
     }
 
@@ -138,6 +147,7 @@ internal class AndroidLocalTransferPort(
         offer: LocalTransferOffer,
         expires: Long,
         cancelled: AtomicBoolean,
+        clientRef: AtomicReference<Socket?>,
         deliver: (LocalTransferOfferState) -> Unit,
     ) {
         server.use {
@@ -151,15 +161,27 @@ internal class AndroidLocalTransferPort(
                 } catch (_: IOException) {
                     return
                 }
-                val reply = connection.use { client ->
-                    runCatching {
-                        client.soTimeout = IO_TIMEOUT_MILLIS
-                        val request = LocalTransferHttp.readRequest(
-                            DeadlineSocketInput(client, requestBudgetMillis),
-                            LocalTransferProtocol.MAX_REQUEST_CHARS,
-                        )
-                        offer.answer(request).also { LocalTransferHttp.writeResponse(client.getOutputStream(), it.status, it.body) }
-                    }.getOrNull()
+                clientRef.set(connection)
+                if (cancelled.get()) {
+                    clientRef.compareAndSet(connection, null)
+                    runCatching { connection.close() }
+                    return
+                }
+                val reply = try {
+                    connection.use { client ->
+                        runCatching {
+                            client.soTimeout = IO_TIMEOUT_MILLIS
+                            val request = LocalTransferHttp.readRequest(
+                                DeadlineSocketInput(client, requestBudgetMillis),
+                                LocalTransferProtocol.MAX_REQUEST_CHARS,
+                            )
+                            offer.answer(request).also { response ->
+                                writeResponseWithBudget(client, response.status, response.body, cancelled)
+                            }
+                        }.getOrNull()
+                    }
+                } finally {
+                    clientRef.compareAndSet(connection, null)
                 } ?: when (offer.outcome) {
                     LocalTransferOffer.Outcome.Open -> continue
                     // The payload was sealed but the answer could not be written: the offer is spent.
@@ -177,6 +199,30 @@ internal class AndroidLocalTransferPort(
         }
     }
 
+    private fun writeResponseWithBudget(
+        client: Socket,
+        status: Int,
+        body: String,
+        cancelled: AtomicBoolean,
+    ) {
+        val writingDone = AtomicBoolean(false)
+        val watchdog = scope.launch(Dispatchers.Default) {
+            delay(responseBudgetMillis.toLong())
+            if (writingDone.compareAndSet(false, true)) {
+                runCatching { client.close() }
+            }
+        }
+        try {
+            writeHttpResponse(client.getOutputStream(), status, body)
+        } finally {
+            writingDone.set(true)
+            watchdog.cancel()
+        }
+        if (cancelled.get() || client.isClosed) {
+            throw IOException("Transfer response closed")
+        }
+    }
+
     private fun fetch(socket: Socket, pairing: LocalTransferPairing): LocalTransferReceiveResult {
         val request = LocalTransferProtocol.request(pairing, crypto)
         val response = try {
@@ -184,7 +230,7 @@ internal class AndroidLocalTransferPort(
                 socket.connect(InetSocketAddress(socketAddress(pairing.host), pairing.port), IO_TIMEOUT_MILLIS)
                 socket.soTimeout = IO_TIMEOUT_MILLIS
                 LocalTransferHttp.writeRequest(socket.getOutputStream(), pairing.host, pairing.port, LocalTransferProtocol.path(pairing), request.body)
-                LocalTransferHttp.readResponse(DeadlineSocketInput(socket, RESPONSE_BUDGET_MILLIS), LocalTransferProtocol.MAX_RESPONSE_CHARS)
+                LocalTransferHttp.readResponse(DeadlineSocketInput(socket, responseBudgetMillis), LocalTransferProtocol.MAX_RESPONSE_CHARS)
             }
         } catch (_: IOException) {
             return LocalTransferReceiveResult.Failed(LocalTransferFailure.Unreachable)

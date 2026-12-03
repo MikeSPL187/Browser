@@ -1,11 +1,23 @@
 package dev.sk2andy.materialbrowser.browser
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileChooserRulesTest {
+    @After
+    fun tearDown() {
+        BrowserDispatchers.resetForTesting()
+    }
     private val identity = FileChooserIdentity("tab-a", 4)
 
     @Test
@@ -110,5 +122,57 @@ class FileChooserRulesTest {
         assertFalse(FileCaptureStore.isOwnedCaptureName("IMG_20261201.jpg"))
         assertFalse(FileCaptureStore.isOwnedCaptureName("candy-capture-1700000000000.txt"))
         assertFalse(FileCaptureStore.isOwnedCaptureName(null))
+    }
+
+    @Test
+    fun settleAsyncFallsBackToIoExecutorWhenScopedExecutorCancelsInQueueOrBeforeStart() {
+        val lane = Executors.newSingleThreadExecutor { Thread(it, "capture-lane") }
+        val fallbackPool = Executors.newSingleThreadExecutor { Thread(it, "capture-fallback") }
+        val gate = CountDownLatch(1)
+        try {
+            BrowserDispatchers.setOverridesForTesting(
+                io = lane.asCoroutineDispatcher(),
+                mainImmediate = Dispatchers.Unconfined,
+            )
+            val scope = BrowserDispatchers.newControllerScope()
+            val scoped = BrowserDispatchers.scopedExecutor(scope, BrowserDispatchers.singleLane())
+            val fallbackThreads = mutableListOf<String>()
+            val calls = AtomicInteger(0)
+            val fallbackDone = CountDownLatch(2)
+            val fallbackExecutor = java.util.concurrent.Executor { task ->
+                fallbackPool.execute {
+                    fallbackThreads += Thread.currentThread().name
+                    task.run()
+                    fallbackDone.countDown()
+                }
+            }
+
+            // Hold singleLane with a blocker while enqueuing settle, then cancel scope before it runs.
+            val blockerEntered = CountDownLatch(1)
+            scoped.execute {
+                blockerEntered.countDown()
+                gate.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS))
+
+            FileCaptureSettleRules.dispatch(scoped, fallbackExecutor) {
+                calls.incrementAndGet()
+            }
+            scope.cancel()
+            gate.countDown()
+
+            // A second settle after scope cancellation must also dispatch onto fallbackExecutor once.
+            FileCaptureSettleRules.dispatch(scoped, fallbackExecutor) {
+                calls.incrementAndGet()
+            }
+
+            assertTrue(fallbackDone.await(5, TimeUnit.SECONDS))
+            assertEquals(2, calls.get())
+            assertEquals(listOf("capture-fallback", "capture-fallback"), fallbackThreads)
+        } finally {
+            gate.countDown()
+            lane.shutdownNow()
+            fallbackPool.shutdownNow()
+        }
     }
 }

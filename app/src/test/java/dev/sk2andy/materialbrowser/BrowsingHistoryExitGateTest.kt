@@ -104,6 +104,37 @@ class BrowsingHistoryExitGateTest {
     }
 
     @Test
+    fun `resume-scoped flow releases only after pause then resume and never clobbers replacement flow`() {
+        val gate = BrowsingHistoryExitGate()
+        val store = TransientExternalFlowStore()
+        assertTrue(gate.onActivityStarted())
+
+        // Simulate launching external Settings inside ActivityResultCallback (before onResume):
+        // an immediate onHostResumed before onHostPaused must NOT prematurely release the flow.
+        val (_, firstId) = store.beginUntilResume(gate::beginTransientExternalFlow)
+        store.onHostResumed()
+        assertNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+
+        // Settings opens (host pauses), then user returns (host resumes) -> flow releases.
+        assertTrue(gate.onActivityStarted())
+        store.onHostPaused()
+        store.onHostResumed()
+        assertNotNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+
+        // A stale flow id must never release a newer replacement flow with the same key.
+        assertTrue(gate.onActivityStarted())
+        val staleId = store.begin("role_key", gate::beginTransientExternalFlow)
+        val activeId = store.begin("role_key", gate::beginTransientExternalFlow)
+        store.releaseIfId("role_key", staleId)
+        assertNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+
+        store.releaseIfId("role_key", activeId)
+        assertTrue(gate.onActivityStarted())
+        assertNotNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+        assertTrue(firstId > 0L)
+    }
+
+    @Test
     fun `vault external flow gate defers background lock during SAF picker`() {
         val gate = dev.sk2andy.materialbrowser.browser.credentials.vault.VaultExternalFlowGate()
         var deferredLocks = 0

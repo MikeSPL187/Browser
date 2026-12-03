@@ -7,12 +7,46 @@ import android.net.Uri
 import android.provider.MediaStore
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A photo or video the camera takes for a site's file field: a pending MediaStore row. */
 internal data class FileCaptureOutput(
     val uri: Uri,
     val mimeType: String,
 )
+
+/** Dispatches capture settlement off the UI thread with fallback on cancel/shutdown. */
+internal object FileCaptureSettleRules {
+    fun dispatch(
+        executor: Executor,
+        fallbackExecutor: Executor,
+        settle: () -> Unit,
+    ) {
+        val settled = AtomicBoolean(false)
+        val settleOnce = {
+            if (settled.compareAndSet(false, true)) {
+                settle()
+            }
+        }
+        val dispatchFallback = {
+            if (!settled.get()) {
+                runCatching { fallbackExecutor.execute(settleOnce) }
+            }
+        }
+        if ((executor as? ExecutorService)?.isShutdown == true) {
+            dispatchFallback()
+            return
+        }
+        runCatching {
+            executor.executeOrCancel(
+                task = settleOnce,
+                onCancelled = { dispatchFallback() },
+            )
+        }.onFailure {
+            dispatchFallback()
+        }
+    }
+}
 
 /** Creates the camera's output row and settles it once the site's file prompt is answered. */
 internal class FileCaptureStore(context: Context) {
@@ -46,13 +80,18 @@ internal class FileCaptureStore(context: Context) {
         }
     }
 
-    /** Runs [settle] on [executor], falling back synchronously if the executor is already shut down. */
-    fun settleAsync(executor: Executor, output: FileCaptureOutput?, keep: Boolean) {
+    /**
+     * Runs [settle] on [executor], falling back to process-wide [BrowserDispatchers.io] (never the
+     * UI thread) if [executor] is shut down or its backing scope is cancelled before execution.
+     */
+    fun settleAsync(
+        executor: Executor,
+        output: FileCaptureOutput?,
+        keep: Boolean,
+        fallbackExecutor: Executor = BrowserDispatchers.asExecutor(BrowserDispatchers.io),
+    ) {
         output ?: return
-        val isShutdown = (executor as? ExecutorService)?.isShutdown == true
-        if (isShutdown || runCatching { executor.execute { settle(output, keep) } }.isFailure) {
-            settle(output, keep)
-        }
+        FileCaptureSettleRules.dispatch(executor, fallbackExecutor) { settle(output, keep) }
     }
 
     /** Deletes orphaned pending capture rows left behind if the app was killed mid-capture. */

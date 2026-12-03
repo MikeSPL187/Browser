@@ -181,6 +181,42 @@ class BrowsingHistoryRepositoryInstrumentedTest {
     }
 
     @Test
+    fun beginSessionWithStartedAtRetainsNewSessionVisitsAndRecall() {
+        val store = BrowserSessionStore(context)
+        val preStart = HistoryEntry("https://pre.example/", "Pre", 100L)
+        val newSession = HistoryEntry("https://new-session.example/", "NewSession", 200L)
+        store.saveHistory(listOf(preStart, newSession))
+        store.saveHistorySessionActive(true)
+        RecallRepository.get(context).index(
+            RecallDocument(preStart.profileId, preStart.url, preStart.title, "prestart unique phrase", 100L),
+        )
+        RecallRepository.get(context).index(
+            RecallDocument(newSession.profileId, newSession.url, newSession.title, "newsession unique phrase", 200L),
+        )
+        assertTrue(RecallRepository.get(context).awaitIdleForTesting())
+        repository.setRecordingMode(HistoryRecordingMode.ClearOnExit)
+
+        repository.beginSession(untilExclusiveMillis = 200L)
+
+        assertEquals(listOf(newSession), repository.snapshot())
+        assertTrue(searchRecall(preStart.profileId, "prestart unique").isEmpty())
+        assertEquals(1, searchRecall(newSession.profileId, "newsession unique").size)
+    }
+
+    @Test
+    fun prepareForProcessRestartClearsActiveFlagWithoutDroppingHistory() {
+        val entry = HistoryEntry("https://restart.example/", "Restart", 300L)
+        repository.setRecordingMode(HistoryRecordingMode.ClearOnExit)
+        repository.markForegroundSessionActive()
+        assertTrue(repository.record(entry).recorded)
+
+        assertTrue(repository.prepareForProcessRestart())
+        repository.beginSession(untilExclusiveMillis = 400L)
+
+        assertEquals(listOf(entry), repository.snapshot())
+    }
+
+    @Test
     fun individualHistoryDeletionAlsoDeletesRecallContent() {
         val entry = HistoryEntry("https://example.com/", "Example", 1L, "personal")
         BrowserSessionStore(context).saveHistory(listOf(entry))

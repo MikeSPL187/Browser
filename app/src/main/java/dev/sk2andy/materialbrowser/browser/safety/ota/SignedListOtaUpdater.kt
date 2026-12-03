@@ -47,7 +47,7 @@ internal class SignedListOtaUpdater(
             return OtaUpdateOutcome.VerificationFailed(spec.listId, "list-id-mismatch")
         }
 
-        val currentVersion = store.currentVersion(spec.listId) ?: 0L
+        val currentVersion = store.currentVersion(spec.listId, spec.publicKeys, spec.minVersion) ?: 0L
         if (manifest.version <= currentVersion) {
             return OtaUpdateOutcome.UpToDate(spec.listId, currentVersion)
         }
@@ -63,7 +63,7 @@ internal class SignedListOtaUpdater(
             return OtaUpdateOutcome.VerificationFailed(spec.listId, "invalid-signature")
         }
 
-        if (!CandyRuleValidator.isSafeHttpsUrl(manifest.payloadUrl)) {
+        if (!SignedListOtaConfig.isTrustedPayloadUrl(manifest.payloadUrl)) {
             return OtaUpdateOutcome.InvalidResponse(spec.listId, "unsafe-payload-url")
         }
 
@@ -87,7 +87,10 @@ internal class SignedListOtaUpdater(
                 OtaUpdateOutcome.Updated(spec.listId, manifest.version)
             }
             OtaInstallResult.RollbackOrStale -> {
-                OtaUpdateOutcome.UpToDate(spec.listId, store.currentVersion(spec.listId) ?: spec.minVersion)
+                OtaUpdateOutcome.UpToDate(
+                    spec.listId,
+                    store.currentVersion(spec.listId, spec.publicKeys, spec.minVersion) ?: spec.minVersion,
+                )
             }
             OtaInstallResult.NoTrustedKeys -> OtaUpdateOutcome.SkippedNoTrustedKeys(spec.listId)
             OtaInstallResult.IoError -> OtaUpdateOutcome.NetworkError(spec.listId, "store-io")

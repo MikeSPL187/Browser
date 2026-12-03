@@ -12,6 +12,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 
 object DefaultBrowserRole {
     private const val REQUEST_KEY = "vola_default_browser_role"
@@ -46,7 +47,12 @@ object DefaultBrowserRole {
             if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
-            context.startActivity(intent)
+            BrowsingHistoryLifecycle.launchTransientExternalActivityOrThrow(
+                context = context,
+                includeVaultFlow = true,
+            ) {
+                context.startActivity(intent)
+            }
             true
         } catch (_: ActivityNotFoundException) {
             false
@@ -60,6 +66,12 @@ object DefaultBrowserRole {
         val startedAt = SystemClock.elapsedRealtime()
         pending?.unregister()
         pending = null
+        val releaseFlow = BrowsingHistoryLifecycle.beginTransientExternalActivityFlow(
+            activity = activity,
+            includeVaultFlow = true,
+            key = REQUEST_KEY,
+            releaseOnResumeAfterPause = true,
+        )
         var launcher: ActivityResultLauncher<Intent>? = null
         var destroyObserver: DefaultLifecycleObserver? = null
         val cleanup = {
@@ -74,16 +86,23 @@ object DefaultBrowserRole {
             ActivityResultContracts.StartActivityForResult(),
         ) {
             cleanup()
-            if (activity.isFinishing || activity.isDestroyed) return@register
+            if (activity.isFinishing || activity.isDestroyed) {
+                releaseFlow()
+                return@register
+            }
             val fallBack = DefaultBrowserRoleRules.openSettingsAfterAnswer(
                 roleHeld = isHeld(activity),
                 answeredAfterMillis = SystemClock.elapsedRealtime() - startedAt,
             )
+            // Start Settings before releasing the role-dialog token so ClearOnExit / vault lock
+            // never observe a zero-flow gap between the two system dialogs.
             if (fallBack) openSettings(activity)
+            releaseFlow()
         }
         destroyObserver = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 cleanup()
+                if (!activity.isChangingConfigurations) releaseFlow()
             }
         }
         activity.lifecycle.addObserver(destroyObserver!!)
@@ -93,12 +112,15 @@ object DefaultBrowserRole {
             true
         } catch (_: ActivityNotFoundException) {
             cleanup()
+            releaseFlow()
             false
         } catch (_: SecurityException) {
             cleanup()
+            releaseFlow()
             false
         } catch (_: IllegalStateException) {
             cleanup()
+            releaseFlow()
             false
         }
     }

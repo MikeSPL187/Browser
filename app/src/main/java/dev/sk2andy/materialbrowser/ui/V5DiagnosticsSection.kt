@@ -38,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.sk2andy.materialbrowser.AppUpdateDialog
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.actions.BrowserDownloadManager
@@ -318,9 +319,13 @@ private fun shareDiagnosticsText(context: Context, text: String) {
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.crash_report_title))
         .putExtra(Intent.EXTRA_TEXT, text)
-    try {
+    BrowsingHistoryLifecycle.launchTransientExternalActivity(context) {
         context.startActivity(Intent.createChooser(target, null))
-    } catch (_: ActivityNotFoundException) {
-        copyDiagnosticsText(context, text)
+    }.onFailure {
+        if (it is ActivityNotFoundException || it is SecurityException) {
+            copyDiagnosticsText(context, text)
+        } else {
+            throw it
+        }
     }
 }

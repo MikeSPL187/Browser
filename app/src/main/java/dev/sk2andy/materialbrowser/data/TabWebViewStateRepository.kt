@@ -49,6 +49,13 @@ internal class TabWebViewStateAsyncCoordinator<T : Any>(
 
     fun prune(validTabIds: Set<String>) {
         val retainedIds = validTabIds.toSet()
+        synchronized(revisionLock) {
+            for (entry in tabRevisions.entries) {
+                if (entry.key !in retainedIds) {
+                    entry.setValue(entry.value + 1L)
+                }
+            }
+        }
         executor.execute { pruneStates(retainedIds) }
     }
 
@@ -63,7 +70,7 @@ internal class TabWebViewStateAsyncCoordinator<T : Any>(
     fun flush(): Boolean = executor.awaitIdle()
 
     private fun currentRevision(tabId: String): Pair<Long, Long> = synchronized(revisionLock) {
-        epoch to tabRevisions.getOrDefault(tabId, 0L)
+        epoch to tabRevisions.getOrPut(tabId) { 0L }
     }
 
     private fun nextRevision(tabId: String): Pair<Long, Long> = synchronized(revisionLock) {
