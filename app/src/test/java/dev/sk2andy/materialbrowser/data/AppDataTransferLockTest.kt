@@ -1,5 +1,9 @@
 package dev.sk2andy.materialbrowser.data
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -51,6 +55,44 @@ class AppDataTransferLockTest {
         assertFalse(missingDir.exists())
         assertFalse(AppDataTransferLock.isActive(missingDir, "io.github.mikespl187.vola"))
         assertFalse(missingDir.exists())
+    }
+
+    @Test
+    fun `concurrent intra-process activate isActive and release never fail with OverlappingFileLockException`() {
+        val stateDir = temporaryFolder.newFolder("concurrent-transfer-state")
+        val packageName = "io.github.mikespl187.vola"
+        val mainPid = 2001
+        val inspector = FakeProcessInspector(
+            ticks = mutableMapOf(mainPid to 55L),
+            commands = mutableMapOf(mainPid to packageName),
+        )
+        val pool = Executors.newFixedThreadPool(4)
+        val start = CountDownLatch(1)
+        val failed = AtomicBoolean(false)
+        try {
+            val futures = (0 until 4).map {
+                pool.submit {
+                    start.await(5, TimeUnit.SECONDS)
+                    repeat(25) {
+                        val token = AppDataTransferLock.activate(stateDir, packageName, mainPid, inspector)
+                        if (token != null) {
+                            if (!AppDataTransferLock.isActive(stateDir, packageName, inspector)) {
+                                failed.set(true)
+                            }
+                            AppDataTransferLock.release(stateDir, token)
+                        } else {
+                            AppDataTransferLock.isActive(stateDir, packageName, inspector)
+                        }
+                    }
+                }
+            }
+            start.countDown()
+            futures.forEach { it.get(15, TimeUnit.SECONDS) }
+            assertFalse(failed.get())
+            assertFalse(AppDataTransferLock.isActive(stateDir, packageName, inspector))
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private class FakeProcessInspector(

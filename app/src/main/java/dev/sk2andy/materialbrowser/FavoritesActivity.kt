@@ -65,11 +65,11 @@ class FavoritesActivity : ComponentActivity() {
     private val bookmarksImporter by lazy {
         FavoriteBookmarksImporter(this, lifecycleScope, ::mergeImportedFavorites)
     }
-    private val chooseBookmarks = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private val chooseBookmarks = registerTransientExternalLauncher(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) bookmarksImporter.import(uri)
     }
     private var favoritesSort by mutableStateOf(FavoritesSort.Manual)
-    private val chooseFolderIcon = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val chooseFolderIcon = registerTransientExternalLauncher(ActivityResultContracts.GetContent()) { uri ->
         val folderId = pendingIconFolderId
         pendingIconFolderId = null
         if (uri != null && folderId != null) whenIdle { importFolderIcon(folderId, uri) }
@@ -339,7 +339,10 @@ class FavoritesActivity : ComponentActivity() {
                 onComplete(null)
             } else {
                 undoLibrary = before
-                favoriteFaviconRepository.prune(keptFavoriteUrls(updated))
+                lifecycleScope.launch {
+                    val kept = withContext(Dispatchers.IO) { keptFavoriteUrls(updated) }
+                    favoriteFaviconRepository.prune(kept)
+                }
                 onComplete(FavoriteMutation(before.favorites, updated.favorites, added = false, revision = ++favoriteRevision))
             }
         }

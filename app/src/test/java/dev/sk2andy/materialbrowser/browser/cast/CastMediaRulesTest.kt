@@ -34,6 +34,20 @@ class CastMediaRulesTest {
     }
 
     @Test
+    fun `file extension inference handles whatwg valid unencoded query characters`() {
+        val source = CastMediaRules.source(
+            state = videoState().copy(
+                contentType = null,
+                sourceUrl = "https://cdn.example/video.mp4?sig=[1]|{2}",
+            ),
+            isPrivate = false,
+            isSelectedTab = true,
+        )
+
+        assertEquals("video/mp4", requireNotNull(source).contentType)
+    }
+
+    @Test
     fun `private stale blob and unsupported media never become cast source`() {
         assertNull(
             CastMediaRules.source(

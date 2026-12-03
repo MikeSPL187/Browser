@@ -65,4 +65,13 @@ class ClosedTabUndoTest {
         assertNull(undo.snapshotFor(token))
         assertTrue(scheduled.isEmpty())
     }
+
+    @Test
+    fun consecutiveKeepCancelsPreviousExpiryBeforeRescheduling() {
+        undo.keep(token("a"), snapshot)
+        undo.keep(token("b"), snapshot)
+
+        assertEquals(1, scheduled.size)
+        assertEquals("b", undo.offer?.tab?.id)
+    }
 }

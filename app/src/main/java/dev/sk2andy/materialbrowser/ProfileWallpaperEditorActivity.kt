@@ -43,13 +43,13 @@ class ProfileWallpaperEditorActivity : ComponentActivity() {
     private var bitmapNeedsPersistence = false
     private var isFullImmersiveModeEnabled = false
 
-    private val imagePicker = registerForActivityResult(
+    private val imagePicker = registerTransientExternalLauncher(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        if (uri == null) return@registerTransientExternalLauncher
         if (!isProfileAccessible()) {
             finish()
-            return@registerForActivityResult
+            return@registerTransientExternalLauncher
         }
         loading = true
         errorMessage = null

@@ -164,7 +164,10 @@ internal class ProfileFavorites(
             applied = updated,
             added = !wasFavorite,
             revision = ++revision,
-        ).also { mutation -> undoSnapshots[mutation.revision] = libraryBefore }
+        ).also { mutation ->
+            undoSnapshots.clear()
+            undoSnapshots[mutation.revision] = libraryBefore
+        }
     }
 
     /** Reverts [mutation] when it is still the latest change of this profile's favorites. */
@@ -200,6 +203,9 @@ internal class ProfileFavorites(
         runInBackground { storage.delete(profileId) }
         if (profileId == this.profileId) {
             this.profileId = null
+            revision++
+            undoSnapshots.clear()
+            apply(FavoriteLibrary())
             post { if (!isDestroyed()) requested?.let(::select) }
         }
         pruneUnusedIcons()

@@ -4,11 +4,16 @@
 
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.data.awaitIdle
+import dev.sk2andy.materialbrowser.data.executeBlocking
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -189,6 +194,38 @@ class BrowserDispatchersTest {
 
         BrowserDispatchers.resetForTesting()
         assertSame(Dispatchers.IO, BrowserDispatchers.io)
+    }
+
+    @Test
+    fun `awaitIdle and executeOrCancel do not deadlock when scopedExecutor cancels before task starts`() {
+        val queued = mutableListOf<Runnable>()
+        val manualDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queued += block
+            }
+        }
+        val scope = BrowserDispatchers.newControllerScope()
+        val scoped = BrowserDispatchers.scopedExecutor(scope, manualDispatcher)
+
+        val cancelledCallback = AtomicBoolean(false)
+        scoped.executeOrCancel(
+            task = { error("Task should not run after scope cancellation") },
+            onCancelled = { cancelledCallback.set(true) },
+        )
+        scope.cancel()
+
+        assertTrue(cancelledCallback.get())
+        assertFalse(scoped.awaitIdle(timeoutMillis = 500L))
+        val blockingFailure = runCatching { scoped.executeBlocking(500L) { 42 } }.exceptionOrNull()
+        assertTrue(blockingFailure is java.util.concurrent.CancellationException)
+    }
+
+    @Test
+    fun `awaitIdle and executeBlocking honor bounded timeout on stalled executor`() {
+        val stalled = Executor { /* intentionally never runs */ }
+        assertFalse(stalled.awaitIdle(timeoutMillis = 50L))
+        val failure = runCatching { stalled.executeBlocking(50L) { "never" } }.exceptionOrNull()
+        assertTrue(failure is TimeoutException)
     }
 
     private class RecordingDispatcher : CoroutineDispatcher() {

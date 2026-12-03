@@ -2,7 +2,6 @@ package dev.sk2andy.materialbrowser.browser
 
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import dev.sk2andy.materialbrowser.browser.safety.IdnDisplayRules
-import java.net.URI
 
 internal enum class SiteConnectionKind {
     Https,
@@ -17,9 +16,9 @@ internal object SiteConnectionRules {
         isLoading: Boolean = false,
         hasError: Boolean = false,
     ): SiteConnectionKind {
-        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(pageUrl) ?: return SiteConnectionKind.Other
+        val parts = BrowserUriPolicy.parseHttpParts(pageUrl) ?: return SiteConnectionKind.Other
         if (isLoading || hasError) return SiteConnectionKind.Unavailable
-        return if (URI(safeUrl).scheme.equals("https", ignoreCase = true)) {
+        return if (parts.scheme == "https") {
             SiteConnectionKind.Https
         } else {
             SiteConnectionKind.Http
@@ -27,8 +26,7 @@ internal object SiteConnectionRules {
     }
 
     fun host(pageUrl: String): String {
-        val safeUrl = BrowserUriPolicy.normalizeHttpUrl(pageUrl) ?: return ""
-        val host = runCatching { URI(safeUrl).toURL().host }.getOrNull().orEmpty()
-        return IdnDisplayRules.displayHost(host)
+        val parts = BrowserUriPolicy.parseHttpParts(pageUrl) ?: return ""
+        return IdnDisplayRules.displayHost(parts.asciiHost)
     }
 }

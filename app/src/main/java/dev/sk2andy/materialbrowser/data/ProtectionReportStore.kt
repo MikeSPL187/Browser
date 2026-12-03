@@ -15,6 +15,7 @@ interface ProtectionReportPersistence {
     fun saveDays(days: List<ProtectionDay>)
     fun loadCardVisible(): Boolean
     fun saveCardVisible(visible: Boolean)
+    fun flush(): Boolean = true
 }
 
 /**
@@ -35,7 +36,7 @@ internal class ProtectionReportStore(context: Context) : ProtectionReportPersist
         preferences.edit()
             .putString(KEY_DAYS, ProtectionReportCodec.encode(days))
             .putString(KEY_TRACKERS, ProtectionReportCodec.encodeTrackers(days))
-            .apply()
+            .commit()
     }
 
     override fun loadCardVisible(): Boolean = preferences.getBoolean(KEY_CARD_VISIBLE, true)
@@ -43,6 +44,8 @@ internal class ProtectionReportStore(context: Context) : ProtectionReportPersist
     override fun saveCardVisible(visible: Boolean) {
         preferences.edit().putBoolean(KEY_CARD_VISIBLE, visible).apply()
     }
+
+    override fun flush(): Boolean = preferences.edit().commit()
 
     private companion object {
         const val PREFERENCES_NAME = "vola_protection_report"

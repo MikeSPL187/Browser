@@ -54,16 +54,16 @@ internal object PopupNavigationRules {
         if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || targetHost == null) {
             return PopupNavigationDecision.KeepPending
         }
-        if (!pending.hadUserGesture || !blockerEnabled || pending.sitePaused) {
+        if (!blockerEnabled || pending.sitePaused) {
             return PopupNavigationDecision.Allow
         }
         return when (filterDecision(targetUrl, pending.openerUrl)) {
             PopupFilterDecision.Block -> PopupNavigationDecision.BlockListed
             PopupFilterDecision.Allow -> PopupNavigationDecision.AllowListed
-            PopupFilterDecision.NoMatch -> if (isCrossSite(targetHost, pending.openerUrl)) {
-                PopupNavigationDecision.Allow
-            } else {
-                PopupNavigationDecision.AllowSameSite
+            PopupFilterDecision.NoMatch -> when {
+                !pending.hadUserGesture -> PopupNavigationDecision.BlockCrossSite
+                isCrossSite(targetHost, pending.openerUrl) -> PopupNavigationDecision.Allow
+                else -> PopupNavigationDecision.AllowSameSite
             }
         }
     }

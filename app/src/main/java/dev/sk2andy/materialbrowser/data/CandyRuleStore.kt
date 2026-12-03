@@ -7,10 +7,12 @@ import dev.sk2andy.materialbrowser.blocking.CandyRuleAction
 import dev.sk2andy.materialbrowser.blocking.CandyRuleKind
 import dev.sk2andy.materialbrowser.blocking.CandyRuleOrigin
 import dev.sk2andy.materialbrowser.blocking.CandyRuleValidator
+import dev.sk2andy.materialbrowser.readUpTo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 
 class CandyRuleStore(context: Context) {
     private val atomicFile = BackedUpAtomicFileMigration.fromNoBackupDirectory(
@@ -22,11 +24,12 @@ class CandyRuleStore(context: Context) {
     @Synchronized
     fun load(): List<CandyRule> {
         return try {
-            if (atomicFile.baseFile.length() !in 1..MAX_FILE_BYTES) {
+            val bytes = atomicFile.openRead().use { input -> input.readUpTo(MAX_FILE_BYTES + 1) }
+            if (bytes.size !in 1..MAX_FILE_BYTES) {
                 atomicFile.delete()
                 return emptyList()
             }
-            val root = atomicFile.openRead().bufferedReader().use { JSONObject(it.readText()) }
+            val root = JSONObject(bytes.toString(StandardCharsets.UTF_8))
             if (root.optInt("version", -1) != CANDY_RULE_FORMAT_VERSION) {
                 atomicFile.delete()
                 return emptyList()

@@ -108,6 +108,9 @@ internal class BrowserStartupCoordinator(
     val isHistoryApplied: Boolean
         get() = historyApplied
 
+    val isSnoozedTabsSettled: Boolean
+        get() = snoozedTabsSettled
+
     val isEngineAttached: Boolean
         get() = engineTarget != null
 

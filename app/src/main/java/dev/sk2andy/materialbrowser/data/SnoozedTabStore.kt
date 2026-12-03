@@ -14,12 +14,15 @@ class SnoozedTabStore(context: Context) {
         Context.MODE_PRIVATE,
     )
 
-    @Synchronized
-    fun load(): List<SnoozedTab> =
+    fun load(): List<SnoozedTab> = synchronized(BrowserSessionStore.STORE_LOCK) {
         preferences.getString(KEY_TABS, null)?.let(::decodeTabs).orEmpty()
+    }
 
-    @Synchronized
-    fun save(tabs: List<SnoozedTab>): Boolean = save(preferences, tabs)
+    fun save(tabs: List<SnoozedTab>): Boolean = synchronized(BrowserSessionStore.COMMIT_LOCK) {
+        synchronized(BrowserSessionStore.STORE_LOCK) {
+            save(preferences, tabs)
+        }
+    }
 
     internal companion object {
         const val KEY_TABS = "snoozed_tabs"

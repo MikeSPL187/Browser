@@ -63,6 +63,7 @@ internal class ProfileWallpaperLoader<T : Any>(
             wallpaper,
             isCurrent = { generation == tabSwitcherGeneration },
             onMissing = onReady,
+            onCancelled = onReady,
         ) {
             tabSwitcher = it
             onReady()
@@ -75,25 +76,40 @@ internal class ProfileWallpaperLoader<T : Any>(
         wallpaper: ProfileWallpaper,
         isCurrent: () -> Boolean,
         onMissing: () -> Unit = {},
+        onCancelled: () -> Unit = {},
         show: (T) -> Unit,
     ) {
-        background.executeIfRunning {
-            val loaded = load(profileId, target)
-            postToMainThread(
-                Runnable {
-                    if (host.isDestroyed || !isCurrent() || host.activeProfileId != profileId) {
-                        loaded?.let(recycle)
-                        return@Runnable
-                    }
-                    if (loaded != null) {
-                        show(loaded)
-                        return@Runnable
-                    }
-                    host.forgetMissing(profileId, target, wallpaper)
-                    onMissing()
-                },
-            )
-        }
+        background.executeOrCancel(
+            task = {
+                val loaded = runCatching { load(profileId, target) }.getOrNull()
+                postToMainThread(
+                    Runnable {
+                        if (host.isDestroyed) {
+                            loaded?.let(recycle)
+                            return@Runnable
+                        }
+                        if (!isCurrent() || host.activeProfileId != profileId) {
+                            loaded?.let(recycle)
+                            onCancelled()
+                            return@Runnable
+                        }
+                        if (loaded != null) {
+                            show(loaded)
+                            return@Runnable
+                        }
+                        host.forgetMissing(profileId, target, wallpaper)
+                        onMissing()
+                    },
+                )
+            },
+            onCancelled = {
+                postToMainThread(
+                    Runnable {
+                        if (!host.isDestroyed) onCancelled()
+                    },
+                )
+            },
+        )
     }
 
     /** The wallpaper editor takes [profileId]'s images over; nothing loaded earlier may land. */

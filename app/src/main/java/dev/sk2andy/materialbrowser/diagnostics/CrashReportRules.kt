@@ -176,7 +176,7 @@ internal object CrashReportRules {
         body: String,
     ): String {
         val text = buildString {
-            appendLine(title)
+            appendLine(redact(title))
             appendLine("Time: ${Instant.ofEpochMilli(timeMillis)}")
             appendLine(
                 "Vola ${header.versionName} (${header.versionCode}, ${header.flavor} ${header.buildType}) · " +

@@ -164,8 +164,7 @@ internal object TextInputOcclusionScript {
                 visitedCandidates += 1;
                 if (overlaps(element)) return 2;
               }
-              if (element.shadowRoot) roots.push(element.shadowRoot);
-              if (roots.length >= 64) break;
+              if (element.shadowRoot && roots.length < 64) roots.push(element.shadowRoot);
             }
           }
           const points = [

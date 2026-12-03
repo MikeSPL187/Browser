@@ -263,7 +263,14 @@ class MediaPipCastCoordinatorTest {
         harness.coordinator.onGeckoMediaState(
             "t1",
             session,
-            GeckoMediaSessionState(isActive = true, isPlaying = true, isFullscreen = true, videoTrackCount = 1),
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = true,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
         )
         harness.selectedTabId = "t1"
         harness.coordinator.prepareForPictureInPicture()
@@ -330,6 +337,88 @@ class MediaPipCastCoordinatorTest {
 
         harness.coordinator.onDestroy()
         assertNull(harness.coordinator.castMediaCandidate)
+    }
+
+    @Test
+    fun `clearTabMediaState resets PiP state and SystemWebView tab switches update Cast and Media3`() {
+        val harness = Harness()
+        harness.usesGeckoEngine = false
+        val tab1 = BrowserTab(id = "t1", lastAccessedAt = 1L, url = "https://video.example/1")
+        val tab2 = BrowserTab(id = "t2", lastAccessedAt = 2L, url = "https://video.example/2")
+        val session1 = FakeSessionPort("t1")
+        val container = allocateStub(StubFrameLayout::class.java)
+        val view = allocateStub(StubView::class.java)
+        harness.tabs += listOf(tab1, tab2)
+        harness.sessions["t1"] = session1
+        harness.geckoViewBindings[container] = GeckoViewBinding("t1", session1, view)
+        harness.selectedTabId = "t1"
+        harness.coordinator.onGeckoMediaState(
+            "t1",
+            session1,
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = true,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                sourceUrl = "https://cdn.example/clip.mp4",
+            ),
+        )
+        assertNotNull(harness.coordinator.castMediaCandidate)
+
+        val notificationsBefore = harness.mediaStateNotifications
+        harness.selectedTabId = "t2"
+        harness.coordinator.onSelectedTabChanged("t2")
+        assertNull(harness.coordinator.castMediaCandidate)
+        assertTrue(harness.mediaStateNotifications > notificationsBefore)
+
+        // Closing the PiP owner tab resets all PiP transition/mode flags.
+        harness.usesGeckoEngine = true
+        harness.selectedTabId = "t1"
+        harness.coordinator.prepareForPictureInPicture()
+        harness.coordinator.onPictureInPictureModeChanged(true)
+        assertTrue(harness.coordinator.isInPictureInPicture)
+
+        harness.coordinator.clearTabMediaState("t1")
+        assertFalse(harness.coordinator.isInPictureInPicture)
+        assertFalse(harness.coordinator.isPictureInPictureTransitionPending)
+        assertFalse(harness.coordinator.hasActivePictureInPictureOrTransition)
+    }
+
+    @Test
+    fun `completePictureInPictureReturn finishes synchronously under synchronous frames`() {
+        val harness = Harness()
+        val tab = BrowserTab(id = "t1", lastAccessedAt = 1L, url = "https://video.example/")
+        val session = FakeSessionPort("t1")
+        val container = allocateStub(StubFrameLayout::class.java)
+        val view = allocateStub(StubView::class.java)
+        harness.tabs += tab
+        harness.sessions["t1"] = session
+        harness.geckoViewBindings[container] = GeckoViewBinding("t1", session, view)
+        harness.selectedTabId = "t1"
+        harness.coordinator.onGeckoMediaState(
+            "t1",
+            session,
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = true,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
+        )
+        harness.coordinator.prepareForPictureInPicture()
+        harness.coordinator.onPictureInPictureModeChanged(true)
+        harness.coordinator.onPictureInPictureModeChanged(false)
+        assertTrue(harness.coordinator.isPictureInPictureTransitionPending)
+
+        var restoredCallback = 0
+        harness.coordinator.completePictureInPictureReturn { restoredCallback++ }
+        assertEquals(1, restoredCallback)
+        assertEquals(1, session.restorePictureInPicturePresentationCalls)
+        assertFalse(harness.coordinator.isPictureInPictureTransitionPending)
     }
 
     private class Harness {
@@ -416,6 +505,8 @@ class MediaPipCastCoordinatorTest {
         val pipModeChangedCalls = mutableListOf<Boolean>()
         val inlinePresentationCalls = mutableListOf<Triple<GeckoInlineVideoIdentity?, Boolean, (Boolean) -> Unit>>()
         var exitFullscreenCalls = 0
+        var restorePictureInPicturePresentationResult = true
+        var restorePictureInPicturePresentationCalls = 0
 
         override fun execute(command: BrowserEngineCommand) = Unit
         override fun setActive(active: Boolean) {
@@ -438,6 +529,10 @@ class MediaPipCastCoordinatorTest {
         }
         override fun setPictureInPicturePlaybackExpected(expected: Boolean) {
             pipPlaybackExpectedCalls += expected
+        }
+        override fun restorePictureInPicturePresentation(onResult: (Boolean) -> Unit) {
+            restorePictureInPicturePresentationCalls++
+            onResult(restorePictureInPicturePresentationResult)
         }
         override fun setInlineVideoPresentation(
             identity: GeckoInlineVideoIdentity?,

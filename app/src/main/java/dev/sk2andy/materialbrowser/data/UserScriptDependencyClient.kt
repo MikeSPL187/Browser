@@ -60,14 +60,53 @@ internal class UserScriptDependencyClient : UserScriptDependencyFetcher {
 
     private fun hasOnlyPublicAddresses(host: String): Boolean = runCatching {
         val addresses = InetAddress.getAllByName(host)
-        addresses.isNotEmpty() && addresses.all { address ->
-            !address.isAnyLocalAddress &&
-                !address.isLoopbackAddress &&
-                !address.isLinkLocalAddress &&
-                !address.isSiteLocalAddress &&
-                !address.isMulticastAddress
-        }
+        addresses.isNotEmpty() && addresses.all(::isPublicAddress)
     }.getOrDefault(false)
+
+    internal fun isPublicAddress(address: InetAddress): Boolean {
+        if (
+            address.isAnyLocalAddress ||
+            address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isSiteLocalAddress ||
+            address.isMulticastAddress
+        ) return false
+        val bytes = address.address
+        return when (bytes.size) {
+            4 -> isPublicIpv4(bytes)
+            16 -> isPublicIpv6(bytes)
+            else -> false
+        }
+    }
+
+    private fun isPublicIpv4(bytes: ByteArray): Boolean {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        if (b0 == 0 || b0 == 10 || b0 == 127) return false
+        if (b0 == 100 && b1 in 64..127) return false // RFC 6598 CGNAT 100.64.0.0/10
+        if (b0 == 169 && b1 == 254) return false // Link-local
+        if (b0 == 172 && b1 in 16..31) return false // RFC 1918
+        if (b0 == 192 && b1 == 168) return false // RFC 1918
+        if (b0 == 192 && b1 == 0 && b2 == 0) return false // IETF protocol assignments
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return false // Benchmarking
+        if (b0 >= 224) return false // Multicast / reserved
+        return true
+    }
+
+    private fun isPublicIpv6(bytes: ByteArray): Boolean {
+        val b0 = bytes[0].toInt() and 0xFF
+        // fc00::/7 Unique Local Addresses (ULA)
+        if ((b0 and 0xFE) == 0xFC) return false
+        // IPv4-mapped ::ffff:0:0/96
+        val isIpv4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+            (bytes[10].toInt() and 0xFF) == 0xFF &&
+            (bytes[11].toInt() and 0xFF) == 0xFF
+        if (isIpv4Mapped) {
+            return isPublicIpv4(byteArrayOf(bytes[12], bytes[13], bytes[14], bytes[15]))
+        }
+        return true
+    }
 
     private companion object {
         const val CONNECT_TIMEOUT_MILLIS = 8_000

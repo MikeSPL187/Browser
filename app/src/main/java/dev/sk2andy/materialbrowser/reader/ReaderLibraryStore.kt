@@ -49,7 +49,7 @@ class ReaderLibraryStore(context: Context) {
         val snapshot = ReaderSnapshot(
             id = UUID.randomUUID().toString(),
             document = document,
-            progress = progress.coerceIn(0f, 1f),
+            progress = sanitizeFinite(progress, 0f, 0f, 1f),
             savedAtMillis = nowMillis,
         )
         mutate(isPrivate = false) {
@@ -247,8 +247,12 @@ class ReaderLibraryStore(context: Context) {
             if (root.optInt("version") != CURRENT_VERSION) return null
             val settingsJson = root.optJSONObject("settings") ?: JSONObject()
             val settings = ReaderSettings(
-                fontScale = settingsJson.optDouble("fontScale", 1.0).toFloat()
-                    .coerceIn(ReaderLibraryRules.MIN_FONT_SCALE, ReaderLibraryRules.MAX_FONT_SCALE),
+                fontScale = sanitizeFinite(
+                    settingsJson.optDouble("fontScale", 1.0).toFloat(),
+                    1f,
+                    ReaderLibraryRules.MIN_FONT_SCALE,
+                    ReaderLibraryRules.MAX_FONT_SCALE,
+                ),
                 theme = ReaderTheme.fromStoredName(settingsJson.optString("theme")),
                 font = ReaderFont.fromStored(
                     settingsJson.optString("font").takeIf(String::isNotEmpty),
@@ -268,7 +272,7 @@ class ReaderLibraryStore(context: Context) {
             val progress = buildMap {
                 progressJson.keys().forEach { url ->
                     if (ReaderExtractionContract.safeHttpUrl(url) != null) {
-                        put(url, progressJson.optDouble(url, 0.0).toFloat().coerceIn(0f, 1f))
+                        put(url, sanitizeFinite(progressJson.optDouble(url, 0.0).toFloat(), 0f, 0f, 1f))
                     }
                 }
             }
@@ -289,10 +293,13 @@ class ReaderLibraryStore(context: Context) {
                     .takeIf { UUID.fromString(it).toString() == it }
                     ?: return null,
                 document = document,
-                progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
+                progress = sanitizeFinite(json.optDouble("progress", 0.0).toFloat(), 0f, 0f, 1f),
                 savedAtMillis = json.optLong("savedAt", 0L),
             )
         }.getOrNull()
+
+        private fun sanitizeFinite(value: Float, fallback: Float, min: Float, max: Float): Float =
+            (if (value.isFinite()) value else fallback).coerceIn(min, max)
 
         private fun decodeDocument(json: JSONObject): ReaderDocument? {
             val blocksJson = json.optJSONArray("blocks") ?: JSONArray()

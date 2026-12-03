@@ -167,6 +167,7 @@ internal class PrivacyProtectionCoordinator(
     @Volatile
     var permanentSiteExceptions: Map<String, Set<String>> = initialPermanentSiteExceptions
 
+    @Volatile
     private var permanentSitePrivacyOverrides: Map<String, Map<String, SitePrivacyOverrides>> =
         initialPermanentSitePrivacyOverrides
         set(value) {
@@ -233,6 +234,10 @@ internal class PrivacyProtectionCoordinator(
     private val blockerCountFlush = Runnable { flushBlockerCounts() }
 
     fun flushBlockerCounts() {
+        if (host.isDestroyed) {
+            blockerFlushScheduled.set(false)
+            return
+        }
         pendingBlockedCounts.forEach { (tabId, count) ->
             val delta = count.getAndSet(0)
             val tab = host.tab(tabId)
@@ -367,11 +372,19 @@ internal class PrivacyProtectionCoordinator(
         if (thirdPartyCookieSettingChanged) {
             host.updateStartupBlockThirdPartyCookies(settings.blockThirdPartyCookies)
         }
-        host.activeEngineSessions().forEach { (tabId, session) ->
+        host.activeEngineSessions().toMap().forEach { (tabId, session) ->
             updateProtectionRequestContext(tabId, host.pageUrl(tabId))
+            val navigationGeneration = host.navigationGeneration(tabId)
             buildPrivacyPolicy(tabId)?.let { policy ->
                 session.updatePrivacyPolicy(policy) {
-                    session.execute(BrowserEngineCommands.reload())
+                    if (
+                        !host.isDestroyed &&
+                        host.engineSession(tabId) === session &&
+                        host.navigationGeneration(tabId) == navigationGeneration &&
+                        BrowserUriPolicy.normalizeHttpUrl(host.pageUrl(tabId) ?: host.tab(tabId)?.url) != null
+                    ) {
+                        session.execute(BrowserEngineCommands.reload())
+                    }
                 }
             }
         }
@@ -841,9 +854,17 @@ internal class PrivacyProtectionCoordinator(
     fun reloadTabWithProtection(tabId: String) {
         updateProtectionRequestContext(tabId, host.pageUrl(tabId))
         val session = host.ensureEngineSession(tabId)
+        val navigationGeneration = host.navigationGeneration(tabId)
         buildPrivacyPolicy(tabId)?.let { policy ->
             session.updatePrivacyPolicy(policy) {
-                session.execute(BrowserEngineCommands.reload())
+                if (
+                    !host.isDestroyed &&
+                    host.engineSession(tabId) === session &&
+                    host.navigationGeneration(tabId) == navigationGeneration &&
+                    BrowserUriPolicy.normalizeHttpUrl(host.pageUrl(tabId) ?: host.tab(tabId)?.url) != null
+                ) {
+                    session.execute(BrowserEngineCommands.reload())
+                }
             }
         }
     }
@@ -862,6 +883,9 @@ internal class PrivacyProtectionCoordinator(
     }
 
     fun clearAllForBrowsingData() {
+        popupPromptOffers.clear()
+        federatedLoginOffers.clear()
+        captchaOffers.clear()
         host.removeCallbacks(blockerCountFlush)
         synchronized(privacyEventLock) {
             pendingBlockedCounts.clear()
@@ -888,6 +912,7 @@ internal class PrivacyProtectionCoordinator(
         synchronized(privacyEventLock) {
             pendingBlockedCounts.clear()
             pendingPrivacyTabs.clear()
+            reportedAllowedDecisions.clear()
             blockerFlushScheduled.set(false)
             privacyXRayRepository.clear()
             protectionRequestContexts.clear()

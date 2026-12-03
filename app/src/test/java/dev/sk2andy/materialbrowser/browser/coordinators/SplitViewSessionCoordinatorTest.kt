@@ -27,6 +27,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateRepository
 import dev.sk2andy.materialbrowser.data.GeckoSessionStateStore
 import dev.sk2andy.materialbrowser.data.SessionStateRevisionCache
+import dev.sk2andy.materialbrowser.data.TabWebViewStateAsyncCoordinator
 import dev.sk2andy.materialbrowser.data.TabWebViewStateRepository
 import dev.sk2andy.materialbrowser.data.TabWebViewStateStore
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineCommand
@@ -425,12 +426,23 @@ class SplitViewSessionCoordinatorTest {
 
         fun createWebViewRepo(executor: Executor): TabWebViewStateRepository {
             val repo = allocateStub(TabWebViewStateRepository::class.java)
-            setField(repo, "executor", executor)
-            setField(repo, "store", allocateStub(TabWebViewStateStore::class.java))
-            setField(repo, "mainHandler", allocateStub(StubHandler::class.java))
-            setField(repo, "revisionLock", Any())
-            setField(repo, "tabRevisions", mutableMapOf<String, Long>())
-            setField(repo, "epoch", 0L)
+            val store = allocateStub(TabWebViewStateStore::class.java)
+            val mainHandler = allocateStub(StubHandler::class.java)
+            setField(repo, "store", store)
+            setField(repo, "mainHandler", mainHandler)
+            setField(
+                repo,
+                "coordinator",
+                TabWebViewStateAsyncCoordinator<Bundle>(
+                    loadState = store::load,
+                    saveState = { tabId, state -> store.save(tabId, state) },
+                    deleteState = store::delete,
+                    pruneStates = store::prune,
+                    clearStates = store::clear,
+                    executor = executor,
+                    postToMain = { action -> mainHandler.post(action) },
+                ),
+            )
             return repo
         }
     }

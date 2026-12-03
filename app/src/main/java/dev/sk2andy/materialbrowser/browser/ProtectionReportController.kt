@@ -40,6 +40,12 @@ class ProtectionReportController internal constructor(
         /** Runs [action] on the main thread. */
         fun post(action: () -> Unit) = action()
 
+        /** Runs [action] on the main thread and waits until it finishes (for off-main flush). */
+        fun flushOnMain(action: () -> Unit): Boolean {
+            action()
+            return true
+        }
+
         /** Waits until queued background store writes finish. */
         fun awaitIdle(): Boolean = true
     }
@@ -168,15 +174,17 @@ class ProtectionReportController internal constructor(
 
     /** Writes pending counts and waits for the background store writer to finish. */
     fun flushAndAwait(): Boolean {
-        flush()
-        return host.awaitIdle()
+        val flushedOnMain = host.flushOnMain(::flush)
+        val idle = host.awaitIdle()
+        val committed = store.flush()
+        return flushedOnMain && idle && committed
     }
 
     /** Writes the days off the main thread; the list does not change once made, so it can be shared. */
     private fun save() {
         host.removeCallbacks(saveDays)
         dirty = false
-        savePending = !trackersRestored
+        savePending = !trackersRestored && !savedTrackersCleared
         if (savePending) return
         val snapshot = days
         host.runInBackground { store.saveDays(snapshot) }

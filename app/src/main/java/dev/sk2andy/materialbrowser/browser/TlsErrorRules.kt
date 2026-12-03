@@ -1,7 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
 import java.net.IDN
-import java.net.URI
 import java.util.Locale
 
 internal object TlsErrorRules {
@@ -16,35 +16,27 @@ internal object TlsErrorRules {
     }
 
     private fun normalizedTarget(rawUrl: String?): Target? {
-        val uri = runCatching { URI(rawUrl ?: return null) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-            ?.takeIf { it == "http" || it == "https" }
-            ?: return null
-        if (uri.rawUserInfo != null) return null
-        val rawHost = runCatching { uri.toURL().host }.getOrNull()
-            ?.takeIf(String::isNotEmpty)
-            ?: return null
-        val host = if (':' in rawHost) {
-            rawHost.lowercase(Locale.ROOT)
+        val parts = BrowserUriPolicy.parseHttpParts(rawUrl) ?: return null
+        val host = if (':' in parts.asciiHost) {
+            parts.asciiHost.lowercase(Locale.ROOT)
         } else {
-            runCatching { IDN.toASCII(rawHost, IDN.USE_STD3_ASCII_RULES) }
+            runCatching { IDN.toASCII(parts.host, IDN.USE_STD3_ASCII_RULES) }
                 .getOrNull()
                 ?.lowercase(Locale.ROOT)
                 ?.removeSuffix(".")
                 ?.takeIf(String::isNotEmpty)
                 ?: return null
         }
-        val port = when {
-            uri.port >= 0 -> uri.port
-            scheme == "https" -> 443
-            else -> 80
-        }
+        val withoutFragment = parts.pathAndSuffix.substringBefore('#')
+        val queryIndex = withoutFragment.indexOf('?')
+        val rawPath = if (queryIndex >= 0) withoutFragment.substring(0, queryIndex) else withoutFragment
+        val rawQuery = if (queryIndex >= 0) withoutFragment.substring(queryIndex + 1) else null
         return Target(
-            scheme = scheme,
+            scheme = parts.scheme,
             host = host,
-            port = port,
-            path = uri.rawPath?.takeIf(String::isNotEmpty) ?: "/",
-            query = uri.rawQuery,
+            port = parts.effectivePort,
+            path = rawPath.takeIf(String::isNotEmpty) ?: "/",
+            query = rawQuery,
         )
     }
 

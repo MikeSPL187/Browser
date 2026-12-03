@@ -154,6 +154,7 @@ class AppDataTransferActivity : ComponentActivity() {
                 }
             }
             if (attempt.isFailure && request is TransferRequest.Recover) {
+                AppDataTransferLock.release(this, lockToken)
                 transferRunning = false
                 runOnUiThread {
                     status = status.copy(message = R.string.data_archive_recovery_failed, failed = true)

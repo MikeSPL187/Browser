@@ -141,12 +141,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileBiometricAuthenticator: ProfileBiometricAuthenticator
     private val profileProcessLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
-            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockIfExpired(); dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(applicationContext)
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.onAppForegrounded()
+            dev.sk2andy.materialbrowser.ui.passwords.SensitiveClipboard.clearIfExpired(applicationContext)
             if (::browserController.isInitialized) browserController.onAppForegrounded()
         }
 
         override fun onStop(owner: LifecycleOwner) {
-            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.lockNow(); if (::browserController.isInitialized) browserController.onAppBackgrounded()
+            dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession.onAppBackgrounded()
+            if (::browserController.isInitialized) browserController.onAppBackgrounded()
         }
     }
     private val launcherShortcutPublisher by lazy {
@@ -170,7 +172,8 @@ class MainActivity : AppCompatActivity() {
     private var firefoxExtensionsVisible by mutableStateOf(false)
     private var firefoxExtensionManager: GeckoExtensionManager? = null
     private var appDataImportLoading = false
-    private var appDataTransferActive = false
+    private val appDataTransferHandover = AppDataTransferHandoverState()
+    private val appDataTransferActive: Boolean get() = appDataTransferHandover.active
     private val consumedHardwareShortcutKeys = mutableSetOf<Int>()
     private val replayedHardwareInputKeys = mutableSetOf<Int>()
     private val consumedMouseNavigationButtons = mutableSetOf<MouseNavigationButtonToken>()
@@ -261,7 +264,7 @@ class MainActivity : AppCompatActivity() {
         LaunchScreen.installExit(this, launchStore, launchAppearance)
         appliedNightConfiguration = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK
-        if (AppDataTransferHandover.yieldsTo(this, appDataRestoreRecoveryMarker()) { appDataTransferActive = true }) {
+        if (AppDataTransferHandover.yieldsTo(this, appDataRestoreRecoveryMarker()) { appDataTransferHandover.markYieldedHandover() }) {
             finish()
             return
         }
@@ -1113,7 +1116,6 @@ class MainActivity : AppCompatActivity() {
             ) {
                 return
             }
-            prepareForPictureInPictureTransition()
         }
         super.onUserLeaveHint()
     }
@@ -1199,7 +1201,7 @@ class MainActivity : AppCompatActivity() {
         geckoActivityIntegration?.close()
         geckoActivityIntegration = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(profileProcessLifecycleObserver)
-        if (appDataTransferActive) {
+        if (appDataTransferHandover.onHostDestroy { AppDataTransferLock.release(this, it) }) {
             super.onDestroy()
             return
         }
@@ -1312,7 +1314,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, failureMessage, Toast.LENGTH_SHORT).show()
             return
         }
-        appDataTransferActive = true
+        appDataTransferHandover.beginHandover(lockToken)
         if (::browserMediaSystemSession.isInitialized) {
             browserMediaSystemSession.clearForAppDataTransfer()
         } else {
@@ -1320,24 +1322,24 @@ class MainActivity : AppCompatActivity() {
         }
         val preparing = runCatching {
             browserController.prepareForAppDataTransfer { ready ->
-                val canStartNow = ready && canStart()
-                val started = canStartNow && runCatching {
-                    startActivity(intent(lockToken))
-                }.isSuccess
-                if (!started) {
-                    appDataTransferActive = false
-                    AppDataTransferLock.release(this, lockToken)
-                    Toast.makeText(
-                        this,
-                        if (ready && !canStartNow) canStartFailureMessage else failureMessage,
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                val canStartNow = !activityDestroyed && ready && canStart()
+                val started = canStartNow && runCatching { startActivity(intent(lockToken)) }.isSuccess
+                if (started) {
+                    appDataTransferHandover.markHandedOff()
+                } else {
+                    appDataTransferHandover.cancelHandover { AppDataTransferLock.release(this, it) }
+                    if (!activityDestroyed) {
+                        Toast.makeText(
+                            this,
+                            if (ready && !canStartNow) canStartFailureMessage else failureMessage,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 }
             }
         }.isSuccess
         if (!preparing) {
-            appDataTransferActive = false
-            AppDataTransferLock.release(this, lockToken)
+            appDataTransferHandover.cancelHandover { AppDataTransferLock.release(this, it) }
             Toast.makeText(this, failureMessage, Toast.LENGTH_SHORT).show()
         }
     }
@@ -1602,12 +1604,6 @@ class MainActivity : AppCompatActivity() {
         pictureInPictureController.onFullscreenVideoBoundsChanged(bounds)
     }
 
-    private fun prepareForPictureInPictureTransition() {
-        if (::pictureInPictureController.isInitialized) {
-            pictureInPictureController.prepareForTransition()
-        }
-    }
-
     private fun cancelPictureInPictureTransition() {
         if (::pictureInPictureController.isInitialized) {
             pictureInPictureController.cancelTransition()
@@ -1683,7 +1679,7 @@ class MainActivity : AppCompatActivity() {
         val state = BrowserWindowStateRules.resolve(
             isWebContentFullscreen = hideBrowserChrome,
             isLandscapeVideoFullscreen =
-                browserController.isSelectedLandscapeWebContentVideo,
+                ::browserController.isInitialized && browserController.isSelectedLandscapeWebContentVideo,
             isBrowserFullscreen = browserImmersive,
             isTabOverviewPortraitLocked = isTabOverviewPortraitLocked,
             supportsTabOverviewPortraitLock =

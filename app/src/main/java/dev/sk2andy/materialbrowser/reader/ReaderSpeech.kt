@@ -42,6 +42,7 @@ class ReaderSpeechController(
     /** Whether playback was paused by transient audio focus loss and should auto-resume. */
     private var resumeOnFocusGain = false
     private var hasAudioFocus = false
+    private var focusRequested = false
 
     /** Read on the TTS binder thread. */
     @Volatile
@@ -57,11 +58,13 @@ class ReaderSpeechController(
             AudioManager.AUDIOFOCUS_LOSS -> {
                 resumeOnFocusGain = false
                 hasAudioFocus = false
+                focusRequested = false
                 if (state.status == ReaderSpeechStatus.Speaking) pauseInternal(abandonFocus = false)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
             -> {
+                hasAudioFocus = false
                 if (state.status == ReaderSpeechStatus.Speaking) {
                     resumeOnFocusGain = true
                     pauseInternal(abandonFocus = false)
@@ -69,6 +72,7 @@ class ReaderSpeechController(
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
+                focusRequested = true
                 if (resumeOnFocusGain && state.status == ReaderSpeechStatus.Paused && text.isNotBlank()) {
                     resumeOnFocusGain = false
                     play(text)
@@ -148,6 +152,9 @@ class ReaderSpeechController(
                 id,
             )
             if (result == TextToSpeech.ERROR) {
+                generation++
+                chunkStarts = emptyMap()
+                tts.stop()
                 abandonAudioFocus()
                 dispatch(ReaderSpeechEvent.InitializationFailed)
                 return
@@ -222,12 +229,14 @@ class ReaderSpeechController(
         val manager = audioManager ?: return true
         val granted = manager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         hasAudioFocus = granted
+        if (granted) focusRequested = true
         return granted
     }
 
     private fun abandonAudioFocus() {
-        if (!hasAudioFocus) return
+        if (!hasAudioFocus && !focusRequested) return
         hasAudioFocus = false
+        focusRequested = false
         audioManager?.abandonAudioFocusRequest(audioFocusRequest)
     }
 

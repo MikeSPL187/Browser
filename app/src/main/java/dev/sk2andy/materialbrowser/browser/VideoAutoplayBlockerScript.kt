@@ -7,8 +7,6 @@ internal object VideoAutoplayBlockerScript {
           const videoType = window.HTMLVideoElement;
           if (!mediaPrototype || !videoType) return;
 
-          const originalPlayDescriptor = Object.getOwnPropertyDescriptor(mediaPrototype, 'play');
-          const originalPlay = mediaPrototype.play;
           const originalPause = mediaPrototype.pause;
           const playbackGrants = new WeakMap();
           let activationGeneration = 0;
@@ -48,13 +46,88 @@ internal object VideoAutoplayBlockerScript {
             });
           };
 
-          const blockAutoplayAttribute = (root) => {
-            const videos = root instanceof videoType
-              ? [root]
-              : root.querySelectorAll?.('video[autoplay]') ?? [];
+          const observedShadowRoots = new WeakSet();
+          const guardedPrototypes = new WeakSet();
+          const stopAutomaticPlayback = (event) => {
+            const video = event.target;
+            if (!video || typeof video.tagName !== 'string' || video.tagName.toUpperCase() !== 'VIDEO') return;
+            if (consumePlaybackGrant(video) || hasCurrentTrustedActivation()) return;
+            originalPause.call(video);
+          };
+          const observeShadowRoot = (shadowRoot) => {
+            if (!shadowRoot || observedShadowRoots.has(shadowRoot)) return;
+            observedShadowRoots.add(shadowRoot);
+            mutationObserver.observe(shadowRoot, {
+              attributes: true,
+              attributeFilter: ['autoplay'],
+              childList: true,
+              subtree: true
+            });
+            shadowRoot.addEventListener('play', stopAutomaticPlayback, true);
+            blockAutoplayAttribute(shadowRoot, true);
+          };
+          const patchMediaPrototypeForWindow = (targetWin) => {
+            try {
+              if (!targetWin) return;
+              const targetProto = targetWin.HTMLMediaElement?.prototype;
+              const targetVideoType = targetWin.HTMLVideoElement;
+              if (!targetProto || !targetVideoType || guardedPrototypes.has(targetProto)) return;
+              guardedPrototypes.add(targetProto);
+              const playDescriptor = Object.getOwnPropertyDescriptor(targetProto, 'play');
+              const originalPlay = targetProto.play;
+              const blockedPlay = function(...args) {
+                const isVideo = this instanceof videoType || this instanceof targetVideoType;
+                if (!isVideo) return originalPlay.apply(this, args);
+                if (!hasCurrentTrustedActivation() && !consumePlaybackGrant(this)) {
+                  return Promise.reject(
+                    new DOMException('Video playback requires user interaction.', 'NotAllowedError')
+                  );
+                }
+                grantPlayback(this);
+                try {
+                  const result = originalPlay.apply(this, args);
+                  result?.then?.(undefined, () => playbackGrants.delete(this));
+                  return result;
+                } catch (error) {
+                  playbackGrants.delete(this);
+                  throw error;
+                }
+              };
+              if (playDescriptor) {
+                Object.defineProperty(targetProto, 'play', { ...playDescriptor, value: blockedPlay });
+              } else {
+                targetProto.play = blockedPlay;
+              }
+            } catch (_) {}
+          };
+          const guardFrameWindow = (frame) => {
+            try {
+              if (frame?.contentWindow) patchMediaPrototypeForWindow(frame.contentWindow);
+            } catch (_) {}
+          };
+          const blockAutoplayAttribute = (root, scanShadowHosts = false) => {
+            if (!root) return;
+            if (root instanceof videoType) {
+              if (root.autoplay) root.autoplay = false;
+              if (!root.paused) originalPause.call(root);
+              return;
+            }
+            if (root.shadowRoot) observeShadowRoot(root.shadowRoot);
+            if (root.tagName === 'IFRAME') guardFrameWindow(root);
+            const videos = root.querySelectorAll?.('video[autoplay]') ?? [];
             for (const video of videos) {
               if (video.autoplay) video.autoplay = false;
               if (!video.paused) originalPause.call(video);
+            }
+            const iframes = root.querySelectorAll?.('iframe') ?? [];
+            for (const frame of iframes) {
+              guardFrameWindow(frame);
+            }
+            if (scanShadowHosts) {
+              const elements = root.querySelectorAll?.('*') ?? [];
+              for (const el of elements) {
+                if (el.shadowRoot) observeShadowRoot(el.shadowRoot);
+              }
             }
           };
           const mutationObserver = new MutationObserver((records) => {
@@ -74,43 +147,34 @@ internal object VideoAutoplayBlockerScript {
             childList: true,
             subtree: true
           });
-          blockAutoplayAttribute(document);
-
-          const blockedPlay = function(...args) {
-            if (!(this instanceof videoType)) {
-              return originalPlay.apply(this, args);
-            }
-            if (!hasCurrentTrustedActivation() && !consumePlaybackGrant(this)) {
-              return Promise.reject(
-                new DOMException('Video playback requires user interaction.', 'NotAllowedError')
-              );
-            }
-            grantPlayback(this);
-            try {
-              const result = originalPlay.apply(this, args);
-              result?.then?.(undefined, () => playbackGrants.delete(this));
-              return result;
-            } catch (error) {
-              playbackGrants.delete(this);
-              throw error;
-            }
-          };
-          if (originalPlayDescriptor) {
-            Object.defineProperty(
-              mediaPrototype,
-              'play',
-              { ...originalPlayDescriptor, value: blockedPlay }
-            );
-          } else {
-            mediaPrototype.play = blockedPlay;
+          const originalAttachShadow = Element.prototype.attachShadow;
+          if (typeof originalAttachShadow === 'function') {
+            Element.prototype.attachShadow = function(init) {
+              const shadow = originalAttachShadow.call(this, init);
+              observeShadowRoot(shadow);
+              return shadow;
+            };
           }
+          const iframeProto = window.HTMLIFrameElement?.prototype;
+          if (iframeProto) {
+            for (const prop of ['contentWindow', 'contentDocument']) {
+              const desc = Object.getOwnPropertyDescriptor(iframeProto, prop);
+              if (desc && typeof desc.get === 'function' && desc.configurable) {
+                Object.defineProperty(iframeProto, prop, {
+                  ...desc,
+                  get() {
+                    const value = desc.get.call(this);
+                    if (prop === 'contentWindow' && value) patchMediaPrototypeForWindow(value);
+                    else if (prop === 'contentDocument' && value?.defaultView) patchMediaPrototypeForWindow(value.defaultView);
+                    return value;
+                  }
+                });
+              }
+            }
+          }
+          patchMediaPrototypeForWindow(window);
+          blockAutoplayAttribute(document, true);
 
-          const stopAutomaticPlayback = (event) => {
-            const video = event.target;
-            if (!(video instanceof videoType)) return;
-            if (consumePlaybackGrant(video) || hasCurrentTrustedActivation()) return;
-            originalPause.call(video);
-          };
           window.addEventListener('play', stopAutomaticPlayback, true);
           window.addEventListener('pointerdown', beginTrustedActivation, true);
           window.addEventListener('click', beginTrustedActivation, true);

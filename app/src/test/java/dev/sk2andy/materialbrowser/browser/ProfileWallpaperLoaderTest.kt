@@ -147,4 +147,31 @@ class ProfileWallpaperLoaderTest {
         assertNull(loader.tabSwitcher)
         assertEquals(listOf("home-new-tab", "home-tabs"), recycled)
     }
+
+    @Test
+    fun cancelledOrRejectedTabSwitcherLoadStillInvokesOnReady() {
+        var ready = 0
+        loader.loadTabSwitcher { ready++ }
+        loader.releaseTabSwitcher()
+        runMainThread()
+        assertEquals(1, ready)
+        assertEquals(listOf("home-tabs"), recycled)
+
+        val rejectingLoader = ProfileWallpaperLoader<String>(
+            background = { throw java.util.concurrent.RejectedExecutionException("shut down") },
+            postToMainThread = { mainThread.addLast(it) },
+            load = { _, _ -> "never" },
+            recycle = { recycled += it },
+            host = object : ProfileWallpaperLoader.Host {
+                override val activeLocalProfile get() = profiles.firstOrNull { it.id == active }
+                override val activeProfileId get() = active
+                override val isDestroyed get() = destroyed
+                override fun forgetMissing(profileId: String, target: ProfileWallpaperTarget, wallpaper: ProfileWallpaper) = Unit
+            },
+        )
+        var rejectedReady = 0
+        rejectingLoader.loadTabSwitcher { rejectedReady++ }
+        runMainThread()
+        assertEquals(1, rejectedReady)
+    }
 }

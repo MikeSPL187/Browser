@@ -253,6 +253,31 @@ class ProtectionReportControllerTest {
         assertFalse(controller.flushAndAwait())
     }
 
+    @Test
+    fun `clear immediately persists empty report even before trackers finish restoring`() {
+        val store = FakeStore(
+            days = listOf(ProtectionDay(today, mapOf("a.com" to 4))),
+            trackers = mapOf(today to ProtectionDayTrackers(mapOf("tracker.io" to 4), mapOf("a.com" to setOf("tracker.io")))),
+        )
+        val background = mutableListOf<() -> Unit>()
+        val controller = controller(store, background = { background += it })
+
+        controller.restore()
+        // Trackers load is queued but has not completed yet.
+        assertEquals(1, background.size)
+
+        controller.clear()
+        // Clearing enqueues an immediate empty save instead of waiting for trackersRestored.
+        assertEquals(2, background.size)
+        background[1].invoke()
+        assertTrue(store.days.isEmpty())
+        assertEquals(1, store.saves)
+
+        // Late tracker restoration must not restore cleared days.
+        background[0].invoke()
+        assertEquals(0, controller.summary(30).total)
+    }
+
     private fun controller(
         store: FakeStore,
         background: ((() -> Unit) -> Unit)? = null,

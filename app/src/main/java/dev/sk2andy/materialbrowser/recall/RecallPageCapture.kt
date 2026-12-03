@@ -54,7 +54,7 @@ internal object RecallPageCapture {
             val blocks = root.optJSONArray("blocks")
             val article = buildString {
                 for (index in 0 until (blocks?.length() ?: 0)) {
-                    val text = blocks?.optJSONObject(index)?.optString("text").orEmpty()
+                    val text = blocks?.optJSONObject(index)?.optionalString("text").orEmpty()
                     if (text.isBlank()) continue
                     if (isNotEmpty()) append(' ')
                     append(text)
@@ -64,15 +64,18 @@ internal object RecallPageCapture {
             val document = RecallRules.sanitizeDocument(
                 RecallDocument(
                     profileId = identity.profileId,
-                    url = root.optString("sourceUrl"),
-                    title = root.optString("title"),
-                    text = article.ifBlank { root.optString("visibleText") },
+                    url = root.optionalString("sourceUrl"),
+                    title = root.optionalString("title"),
+                    text = article.ifBlank { root.optionalString("visibleText") },
                     visitedAt = visitedAt,
                 ),
             )
             document?.takeIf { it.url == identity.url }
         }.getOrNull()
     }
+
+    private fun JSONObject.optionalString(key: String): String =
+        if (has(key) && !isNull(key)) optString(key) else ""
 
     private const val MAX_JSON_CHARS = 2_000_000
 }

@@ -37,10 +37,14 @@ internal object CrashReportPromptRules {
  * Android's exit history runs once per launch, off the main thread.
  */
 @Composable
-internal fun CrashReportPrompt(visible: Boolean) {
+internal fun CrashReportPrompt(
+    visible: Boolean,
+    onActiveChanged: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     val journal = remember(context) { CrashJournal(context) }
     val scope = rememberCoroutineScope()
+    var checked by remember { mutableStateOf(false) }
     var reportText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(journal) {
@@ -48,10 +52,15 @@ internal fun CrashReportPrompt(visible: Boolean) {
             journal.recordProcessExits()
             if (journal.hasUnseenFatalReport()) journal.combinedText() else null
         }
+        checked = true
     }
 
     val text = reportText
-    if (!CrashReportPromptRules.shouldShow(visible, text) || text == null) return
+    val showing = CrashReportPromptRules.shouldShow(visible, text) && text != null
+    LaunchedEffect(checked, showing) {
+        onActiveChanged(!checked || showing)
+    }
+    if (!showing || text == null) return
     val close = {
         reportText = null
         scope.launch(Dispatchers.IO) { journal.markSeen() }

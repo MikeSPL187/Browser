@@ -8,12 +8,14 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -56,15 +58,59 @@ internal object BrowserDispatchers {
         dispatcher.dispatch(EmptyCoroutineContext, task)
     }
 
+    internal class ScopedExecutor(
+        private val scope: CoroutineScope,
+        private val dispatcher: CoroutineDispatcher,
+    ) : Executor {
+        override fun execute(task: Runnable) {
+            if (!scope.isActive) throw RejectedExecutionException("Controller scope is cancelled")
+            val job = scope.launch(dispatcher) {
+                task.run()
+            }
+            if (!scope.isActive && job.isCancelled) {
+                throw RejectedExecutionException("Controller scope is cancelled")
+            }
+        }
+
+        fun executeOrCancel(task: Runnable, onCancelled: () -> Unit) {
+            if (!scope.isActive) {
+                onCancelled()
+                return
+            }
+            val settled = AtomicBoolean(false)
+            val cancelGate = Job(scope.coroutineContext[Job])
+            cancelGate.invokeOnCompletion { cause ->
+                if (cause != null && settled.compareAndSet(false, true)) {
+                    onCancelled()
+                }
+            }
+            try {
+                val job = scope.launch(dispatcher) {
+                    if (settled.compareAndSet(false, true)) {
+                        cancelGate.complete()
+                        task.run()
+                    }
+                }
+                job.invokeOnCompletion {
+                    cancelGate.complete()
+                    if (settled.compareAndSet(false, true)) {
+                        onCancelled()
+                    }
+                }
+            } catch (error: Throwable) {
+                cancelGate.complete()
+                if (settled.compareAndSet(false, true)) {
+                    onCancelled()
+                }
+                throw error
+            }
+        }
+    }
+
     fun scopedExecutor(
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher = singleLane(),
-    ): Executor = Executor { task ->
-        if (!scope.isActive) throw RejectedExecutionException("Controller scope is cancelled")
-        scope.launch(dispatcher) {
-            task.run()
-        }
-    }
+    ): Executor = ScopedExecutor(scope, dispatcher)
 
     @VisibleForTesting
     fun setOverridesForTesting(

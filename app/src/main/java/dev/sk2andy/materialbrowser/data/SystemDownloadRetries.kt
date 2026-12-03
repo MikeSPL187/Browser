@@ -10,6 +10,7 @@ package dev.sk2andy.materialbrowser.data
 internal object SystemDownloadRetries {
     /** Enqueues the download again and answers the new row's id, or null when it could not. */
     private val restarts = linkedMapOf<Long, () -> Long?>()
+    private val inFlightIds = hashSetOf<Long>()
 
     @Synchronized
     fun remember(id: Long, restart: () -> Long?) {
@@ -23,17 +24,29 @@ internal object SystemDownloadRetries {
 
     /**
      * Enqueues row [id] again and answers the new row's id; the new row may start again the same
-     * way, and [id] no longer can. Null when nothing is remembered for [id] or enqueueing failed;
-     * then [id] keeps its retry.
+     * way, and [id] no longer can. Null when nothing is remembered for [id], another retry for
+     * [id] is already in flight, or enqueueing failed; on failure [id] keeps its retry.
      */
     fun retry(id: Long): Long? {
-        val restart = synchronized(this) { restarts[id] } ?: return null
-        val newId = runCatching(restart).getOrNull() ?: return null
-        synchronized(this) {
-            restarts.remove(id)
-            remember(newId, restart)
+        val restart = synchronized(this) {
+            if (!inFlightIds.add(id)) return null
+            val candidate = restarts[id]
+            if (candidate == null) {
+                inFlightIds.remove(id)
+                return null
+            }
+            candidate
         }
-        return newId
+        return try {
+            val newId = runCatching(restart).getOrNull() ?: return null
+            synchronized(this) {
+                restarts.remove(id)
+                remember(newId, restart)
+            }
+            newId
+        } finally {
+            synchronized(this) { inFlightIds.remove(id) }
+        }
     }
 
     /** Keeps only rows that may still fail: [ids] are the rows that are neither gone nor saved. */

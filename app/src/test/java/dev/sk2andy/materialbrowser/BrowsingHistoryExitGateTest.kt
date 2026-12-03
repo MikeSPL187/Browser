@@ -83,4 +83,66 @@ class BrowsingHistoryExitGateTest {
         )
         assertEquals(3L, exitGen)
     }
+
+    @Test
+    fun `transient external flow store releases flow across configuration change via stable key`() {
+        val gate = BrowsingHistoryExitGate()
+        val survivingStore = TransientExternalFlowStore()
+        assertTrue(gate.onActivityStarted())
+
+        // Original Activity launches picker with key "transient_external_launcher_0".
+        survivingStore.begin("transient_external_launcher_0", gate::beginTransientExternalFlow)
+        // External picker covers Activity: clear-on-exit is suppressed.
+        assertNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+
+        // Recreated Activity's callback resolves the same key on the surviving ViewModel store.
+        survivingStore.release("transient_external_launcher_0")
+
+        // Next real exit triggers clear-on-exit (counter was not leaked!).
+        assertTrue(gate.onActivityStarted())
+        assertNotNull(gate.onActivityStopped(isChangingConfigurations = false, transferActive = false))
+    }
+
+    @Test
+    fun `vault external flow gate defers background lock during SAF picker`() {
+        val gate = dev.sk2andy.materialbrowser.browser.credentials.vault.VaultExternalFlowGate()
+        var deferredLocks = 0
+        val endPicker = gate.beginExternalFlow { deferredLocks++ }
+
+        assertFalse(gate.onAppBackgrounded())
+        // Returning to app foreground clears deferred lock.
+        gate.onAppForegrounded()
+        endPicker()
+        assertEquals(0, deferredLocks)
+
+        // Backgrounding without an active external flow locks immediately.
+        assertTrue(gate.onAppBackgrounded())
+
+        // If external flow ends while still backgrounded, deferred lock check fires and locks once.
+        val endSecond = gate.beginExternalFlow { deferredLocks++ }
+        assertFalse(gate.onAppBackgrounded())
+        endSecond()
+        assertEquals(1, deferredLocks)
+        assertTrue(gate.consumeDeferredLockIfStillBackgrounded())
+        assertFalse(gate.consumeDeferredLockIfStillBackgrounded())
+
+        // If onActivityResult ends flow before onStart/onAppForegrounded runs, foregrounding cancels lock.
+        val endReturning = gate.beginExternalFlow { deferredLocks++ }
+        assertFalse(gate.onAppBackgrounded())
+        endReturning()
+        assertEquals(2, deferredLocks)
+        gate.onAppForegrounded()
+        assertFalse(gate.consumeDeferredLockIfStillBackgrounded())
+
+        // If a chained external flow begins before the posted check runs, lock waits until it finishes.
+        val endFirstChained = gate.beginExternalFlow { deferredLocks++ }
+        assertFalse(gate.onAppBackgrounded())
+        endFirstChained()
+        assertEquals(3, deferredLocks)
+        val endSecondChained = gate.beginExternalFlow { deferredLocks++ }
+        assertFalse(gate.consumeDeferredLockIfStillBackgrounded())
+        endSecondChained()
+        assertEquals(4, deferredLocks)
+        assertTrue(gate.consumeDeferredLockIfStillBackgrounded())
+    }
 }

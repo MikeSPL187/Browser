@@ -47,6 +47,8 @@ internal object VolaRemoteSync {
     private var instance: WebDavRemoteSync? = null
     @Volatile
     private var attachedLibrary: ControllerLibrary? = null
+    private val headlessReloadLock = Any()
+    private val pendingHeadlessReloadScopes = mutableSetOf<String>()
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var observing = false
@@ -70,6 +72,12 @@ internal object VolaRemoteSync {
                 postMain = { task -> mainHandler.post(task) },
             ).also { attachedLibrary = it }
         port.attach(library)
+        val reloadPending = synchronized(headlessReloadLock) {
+            pendingHeadlessReloadScopes.remove(library.currentScope())
+        }
+        if (reloadPending) {
+            controller.reloadFavorites()
+        }
         if (observing) return
         observing = true
         ProcessLifecycleOwner.get().lifecycle.addObserver(
@@ -223,6 +231,17 @@ internal object VolaRemoteSync {
                 WebDavFavoriteRules.apply(current, changes, System.currentTimeMillis()) { UUID.randomUUID().toString() }
             }.getOrNull() ?: return before
             if (!store.saveFavoriteLibraryCommitted(next, current, scope)) return before
+            synchronized(headlessReloadLock) {
+                pendingHeadlessReloadScopes.add(scope)
+            }
+            mainHandler.post {
+                val active = attachedLibrary
+                if (active != null && active.reloadIfActive(scope)) {
+                    synchronized(headlessReloadLock) {
+                        pendingHeadlessReloadScopes.remove(scope)
+                    }
+                }
+            }
             return LocalTransferLibraryRules.bookmarks(next)
         }
     }
@@ -242,6 +261,12 @@ internal object VolaRemoteSync {
         private var snapshot: List<LocalTransferBookmark>? = null
 
         fun matches(controller: BrowserController): Boolean = host.matches(controller)
+
+        fun reloadIfActive(scope: String): Boolean {
+            if (host.store == null || scope != host.activeProfileId) return false
+            host.reloadFavorites()
+            return true
+        }
 
         override fun currentScope(): String = host.activeProfileId
 

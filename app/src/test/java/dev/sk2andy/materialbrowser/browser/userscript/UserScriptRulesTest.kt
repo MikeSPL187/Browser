@@ -41,6 +41,25 @@ class UserScriptRulesTest {
     }
 
     @Test
+    fun `include and exclude match scheme and host case-insensitively while keeping path case-sensitive`() {
+        val script = script(
+            """
+            // @include HTTPS://Example.COM/App/*
+            // @exclude https://Accounts.Example.com/*
+            """,
+        )
+
+        assertTrue(UserScriptRules.matches(script, "https://example.com/App/page"))
+        assertFalse(UserScriptRules.matches(script, "https://example.com/app/page"))
+        assertFalse(UserScriptRules.matches(script, "https://accounts.example.com/login"))
+        assertTrue(
+            UserScriptRules.excludeJavascriptRegexes(script)
+                .single()
+                .contains("accounts\\.example\\.com"),
+        )
+    }
+
+    @Test
     fun `match ignores fragment but keeps query`() {
         val script = script("// @match https://example.com/page?mode=read")
 

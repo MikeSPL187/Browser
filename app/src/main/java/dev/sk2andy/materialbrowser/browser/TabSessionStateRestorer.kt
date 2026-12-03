@@ -40,7 +40,7 @@ internal class TabSessionStateRestorer(
                     snapshot = snapshot,
                     tabId = tabId,
                     profileId = profileId,
-                    isPrivate = false,
+                    isPrivate = isIncognito,
                 )
                 val restored = (decision as? GeckoSessionStateRestoreDecision.Restore)
                     ?.snapshot
@@ -59,7 +59,7 @@ internal class TabSessionStateRestorer(
         val restoredTransient = !replacesInitialAmpUrl &&
             normalizedTransientState?.let(session::restoreEngineSessionState) == true
         if (restoredTransient || !canRestorePersisted) {
-            if (!restoredTransient && url != BLANK_URL) webViewStateRepository.delete(tabId)
+            if (!restoredTransient && !isIncognito && url != BLANK_URL) webViewStateRepository.delete(tabId)
             onComplete(restoredTransient)
             return
         }

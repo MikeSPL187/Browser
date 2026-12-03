@@ -19,13 +19,14 @@ internal fun androidHiddenDistractionsController(
         host = object : HiddenDistractionsController.Host {
             override fun runInBackground(task: () -> Unit) {
                 if (closed.get()) return
-                storeLane.execute {
-                    if (!closed.get()) task()
-                }
+                storeLane.execute(task)
             }
 
             override fun post(action: () -> Unit) {
-                handler.post { action() }
+                if (closed.get()) return
+                handler.post {
+                    if (!closed.get()) action()
+                }
             }
 
             override fun close() {

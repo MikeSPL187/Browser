@@ -391,6 +391,81 @@ class DownloadsPermissionsCoordinatorTest {
         assertEquals(listOf("t1"), harness.dismissedPopupTabs)
     }
 
+    @Test
+    fun `onStop preserves pending Gecko Android runtime permission and prevents SitePermissionAccess collision`() {
+        val harness = Harness()
+        val tab = BrowserTab(id = "t1", lastAccessedAt = 1L, profileId = "default", url = "https://meet.example/")
+        val session = FakeSessionPort("t1")
+        harness.tabs += tab
+        harness.sessions["t1"] = session
+        harness.selectedTabId = "t1"
+
+        // Start a Gecko Android runtime permission request.
+        var geckoRuntimeResult: Boolean? = null
+        harness.coordinator.onGeckoAndroidPermissionRequest(
+            tabId = "t1",
+            session = session,
+            request = BrowserEngineAndroidPermissionRequest(
+                permissions = setOf("android.permission.CAMERA"),
+                response = BrowserEngineBooleanResponse { geckoRuntimeResult = it },
+            ),
+        )
+        assertNull(geckoRuntimeResult)
+
+        // While Gecko Android runtime permission is pending, a SitePermissionAccess prompt is denied rather than colliding.
+        var concurrentSiteResult: Boolean? = null
+        harness.coordinator.onGeckoContentPermissionRequest(
+            tabId = "t1",
+            session = session,
+            request = BrowserEngineContentPermissionRequest(
+                origin = "https://meet.example",
+                permission = SitePermission.Location,
+                response = BrowserEngineBooleanResponse { concurrentSiteResult = it },
+            ),
+        )
+        assertEquals(false, concurrentSiteResult)
+
+        // onStop (e.g. system GrantPermissionsActivity covering MainActivity) must NOT deny the pending Gecko request.
+        harness.coordinator.onStop()
+        assertNull(geckoRuntimeResult)
+
+        // Runtime result arrives after onStop and grants the pending Gecko request.
+        harness.coordinator.onRuntimePermissionResult(mapOf("android.permission.CAMERA" to true))
+        assertEquals(true, geckoRuntimeResult)
+
+        // Conversely, while SitePermissionAccess is awaiting runtime permission, Gecko Android permission is rejected.
+        var siteCameraResult: Boolean? = null
+        harness.coordinator.onGeckoContentPermissionRequest(
+            tabId = "t1",
+            session = session,
+            request = BrowserEngineContentPermissionRequest(
+                origin = "https://meet.example",
+                permission = SitePermission.Camera,
+                response = BrowserEngineBooleanResponse { siteCameraResult = it },
+            ),
+        )
+        val prompt = requireNotNull(harness.coordinator.permissionPrompt)
+        harness.coordinator.respondToPermissionPrompt(prompt.id, PermissionPromptChoice.AllowOnce)
+        assertNull(siteCameraResult)
+
+        var competingGeckoResult: Boolean? = null
+        harness.coordinator.onGeckoAndroidPermissionRequest(
+            tabId = "t1",
+            session = session,
+            request = BrowserEngineAndroidPermissionRequest(
+                permissions = setOf("android.permission.RECORD_AUDIO"),
+                response = BrowserEngineBooleanResponse { competingGeckoResult = it },
+            ),
+        )
+        assertEquals(false, competingGeckoResult)
+
+        // Runtime result reaches SitePermissionAccess cleanly and completes it.
+        harness.coordinator.onRuntimePermissionResult(
+            SitePermission.Camera.runtimePermissions.associateWith { true },
+        )
+        assertEquals(true, siteCameraResult)
+    }
+
     private class Harness {
         val tabs = mutableListOf<BrowserTab>()
         val sessions = mutableMapOf<String, FakeSessionPort>()

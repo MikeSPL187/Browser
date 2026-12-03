@@ -17,31 +17,37 @@ class SnoozeScheduler(context: Context) {
     private val alarmManager = appContext.getSystemService(AlarmManager::class.java)
 
     fun schedule(tabs: List<SnoozedTab>, nowMillis: Long = System.currentTimeMillis()) {
-        val operation = wakeOperation(appContext)
-        alarmManager.cancel(operation)
-        val nextWakeAt = SnoozeScheduleRules.nextTriggerAt(tabs, nowMillis)
-        if (nextWakeAt == null) {
-            Log.i(LOG_TAG, "Alarm cleared; pending=0")
-            return
+        synchronized(ALARM_LOCK) {
+            val operation = wakeOperation(appContext)
+            alarmManager.cancel(operation)
+            val nextWakeAt = SnoozeScheduleRules.nextTriggerAt(tabs, nowMillis)
+            if (nextWakeAt == null) {
+                Log.i(LOG_TAG, "Alarm cleared; pending=0")
+                return
+            }
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextWakeAt, operation)
+            Log.i(LOG_TAG, "Inexact alarm scheduled; pending=${tabs.size}; triggerAt=$nextWakeAt")
         }
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextWakeAt, operation)
-        Log.i(LOG_TAG, "Inexact alarm scheduled; pending=${tabs.size}; triggerAt=$nextWakeAt")
     }
 
     /**
-     * Comes back later without reading the stores: during a data transfer they are being replaced,
-     * and the alarm that fired is spent, so without this a due tab would wait for the next start (M-06).
+     * Comes back later without reading the stores: during a data transfer or browsing-data clear
+     * the stores/in-memory tabs are in flux and the fired alarm is spent, so without this a due
+     * tab would wait for the next start (M-06).
      */
     fun retryLater(nowMillis: Long = System.currentTimeMillis()) {
-        val triggerAt = SnoozeScheduleRules.retryAt(nowMillis)
-        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, wakeOperation(appContext))
-        Log.i(LOG_TAG, "Retry scheduled during a data transfer; triggerAt=$triggerAt")
+        synchronized(ALARM_LOCK) {
+            val triggerAt = SnoozeScheduleRules.retryAt(nowMillis)
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, wakeOperation(appContext))
+            Log.i(LOG_TAG, "Retry scheduled while deferred; triggerAt=$triggerAt")
+        }
     }
 
     companion object {
         internal const val ACTION_WAKE = "dev.sk2andy.materialbrowser.action.WAKE_SNOOZED_TABS"
         private const val REQUEST_CODE = 50_071
         internal const val LOG_TAG = "CandySnooze"
+        private val ALARM_LOCK = Any()
 
         private fun wakeOperation(context: Context): PendingIntent = PendingIntent.getBroadcast(
             context,
@@ -83,37 +89,47 @@ class SnoozeAlarmReceiver : BroadcastReceiver() {
             return
         }
         Log.i(SnoozeScheduler.LOG_TAG, "Receiver action=${intent.action}; now=$nowMillis")
-        // A running browser restores on its own thread, as for any tab change.
-        val restoredByApp = SnoozeRuntimeRegistry.restoreDue(nowMillis)
         // Reading and writing the session (tens of kilobytes) stays off the main thread (M-07).
         val appContext = context.applicationContext
         val result = goAsync()
-        BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()).execute {
-            try {
-                if (!restoredByApp) SnoozeRestoreCoordinator.restoreDue(appContext, nowMillis)
-                SnoozeScheduler(appContext).schedule(SnoozedTabStore(appContext).load(), nowMillis)
-            } finally {
-                result.finish()
+        val finishBackground: (Boolean) -> Unit = { handledByApp ->
+            receiverExecutor.execute {
+                try {
+                    if (!handledByApp) {
+                        SnoozeRestoreCoordinator.restoreDue(appContext, nowMillis)
+                        SnoozeScheduler(appContext).schedule(SnoozedTabStore(appContext).load(), nowMillis)
+                    }
+                } finally {
+                    result.finish()
+                }
             }
         }
+        // A running browser restores and reschedules on its own thread; fall back if destroyed.
+        if (!SnoozeRuntimeRegistry.restoreDue(nowMillis, finishBackground)) {
+            finishBackground(false)
+        }
+    }
+
+    private companion object {
+        val receiverExecutor = BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane())
     }
 }
 
 internal object SnoozeRuntimeRegistry {
     @Volatile
-    private var callback: ((Long) -> Unit)? = null
+    private var callback: ((Long, (Boolean) -> Unit) -> Unit)? = null
 
-    fun register(callback: (Long) -> Unit) {
+    fun register(callback: (Long, (Boolean) -> Unit) -> Unit) {
         this.callback = callback
     }
 
-    fun unregister(callback: (Long) -> Unit) {
+    fun unregister(callback: (Long, (Boolean) -> Unit) -> Unit) {
         if (this.callback === callback) this.callback = null
     }
 
-    fun restoreDue(nowMillis: Long): Boolean {
+    fun restoreDue(nowMillis: Long, onHandled: (Boolean) -> Unit): Boolean {
         val activeCallback = callback ?: return false
-        activeCallback(nowMillis)
+        activeCallback(nowMillis, onHandled)
         return true
     }
 }
@@ -125,7 +141,9 @@ internal object SnoozeRestoreCoordinator {
         val snoozed = snoozedStore.load()
         if (snoozed.none { it.wakeAtMillis <= nowMillis }) return
         val sessionStore = BrowserSessionStore.getInstance(context)
-        val (profiles, activeProfileId) = sessionStore.loadProfiles()
+        val storedProfiles = sessionStore.loadStoredProfiles()
+        val profiles = storedProfiles.profiles
+        val activeProfileId = storedProfiles.activeProfileId
         val (tabs, selectedTabId) = sessionStore.loadTabs(nowMillis)
         val result = SnoozeRestoreRules.restoreDue(
             tabs = tabs,
@@ -134,6 +152,7 @@ internal object SnoozeRestoreCoordinator {
             activeProfileId = activeProfileId,
             nowMillis = nowMillis,
             maxTabs = MAX_TABS,
+            storedProfilesUnreadable = storedProfiles.hasUnreadableEntries,
         )
         if (result.completedTabIds.isEmpty()) return
         val selection = selectedTabId?.takeIf { selected -> result.tabs.any { it.id == selected } }

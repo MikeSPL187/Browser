@@ -822,13 +822,12 @@ class BrowserController(
 
     private val browserEngineSessions = mutableMapOf<String, AndroidBrowserEngineSessionPort>()
     private val crashedTabs = TabCrashState()
-    private val pendingInitialBrowserEngineNavigations =
-        mutableMapOf<String, PendingInitialBrowserEngineNavigation>()
+    private val pendingInitialBrowserEngineNavigations = mutableMapOf<String, PendingInitialBrowserEngineNavigation>()
     private val geckoViewBindings = mutableMapOf<FrameLayout, GeckoViewBinding>()
     private val geckoViewMutationHosts = mutableSetOf<FrameLayout>()
     private val geckoViewSessionsBeingReleased = mutableSetOf<AndroidBrowserEngineSessionPort>()
-    private val pendingGeckoViewAttachRetries =
-        mutableMapOf<FrameLayout, PendingGeckoViewAttach>()
+    private val pendingGeckoViewAttachRetries = mutableMapOf<FrameLayout, PendingGeckoViewAttach>()
+    private val pendingGeckoViewDetachTokens = mutableMapOf<FrameLayout, Any>()
     private var isGeckoViewBindingMutationInProgress = false
     private val browserEngineSessionFactoryLazy = lazy<AndroidBrowserEngineFactory>(LazyThreadSafetyMode.NONE) {
         val factory = engineFlavor.createSessionFactory(activity, browserEngineKind)
@@ -1050,9 +1049,11 @@ class BrowserController(
         postDelayed = { task, delayMillis -> mainHandler.postDelayed(task, delayMillis) },
         removeCallbacks = { task -> mainHandler.removeCallbacks(task) },
     )
-    private val snoozeRestoreCallback: (Long) -> Unit = { nowMillis ->
+    private val snoozeRestoreCallback: (Long, (Boolean) -> Unit) -> Unit = { nowMillis, onHandled ->
         mainHandler.post {
-            if (!destroyed) restoreDueSnoozedTabs(nowMillis)
+            if (!destroyed && browsingDataClearPending) snoozeScheduler.retryLater(nowMillis)
+            else if (!destroyed) restoreDueSnoozedTabs(nowMillis)
+            onHandled(!destroyed)
         }
     }
     private val mutedDomains = ProfileSiteDomains(store::loadMutedDomains, store::saveMutedDomains)
@@ -1994,15 +1995,12 @@ class BrowserController(
         backdropCaptureEnabled: Boolean = false,
         onContentPresented: ((String) -> Unit)? = null,
     ): View? {
-        if (browsingDataClearPending || isActiveProfileLocked) {
+        if (browsingDataClearPending || isSelectedContentLocked) {
+            pendingGeckoViewAttachRetries.remove(container)
             container.removeAllViews()
             return null
         }
-        return attachSelectedGeckoView(
-            container = container,
-            onContentPresented = onContentPresented,
-            backdropCaptureEnabled = backdropCaptureEnabled,
-        )
+        return attachSelectedGeckoView(container, onContentPresented, backdropCaptureEnabled)
     }
 
     internal fun requestSelectedBrowserEngineFocus(): Boolean {
@@ -2043,21 +2041,23 @@ class BrowserController(
         backdropCaptureEnabled: Boolean,
         companion: Boolean = false,
     ): View? {
+        pendingGeckoViewDetachTokens.remove(container)
+        val blocked = browsingDataClearPending || if (companion) {
+            isActiveProfileLocked || splitSessionCoordinator.isSplitCompanionLocked
+        } else {
+            isSelectedContentLocked
+        }
+        if (blocked) return null.also { detachBrowserEngineView(container) }
         val tabId = if (companion) {
             splitView.companionTabId ?: return null.also { detachBrowserEngineView(container) }
         } else {
             selectedTabId
         }
         if (crashedTabs.isCrashed(tabId)) return null.also { detachBrowserEngineView(container) }
-        val selectedSessionIsBeingReleased =
-            browserEngineSessions[tabId] in geckoViewSessionsBeingReleased
+        val selectedSessionIsBeingReleased = browserEngineSessions[tabId] in geckoViewSessionsBeingReleased
         if (isGeckoViewBindingMutationInProgress || selectedSessionIsBeingReleased) {
             if (!isGeckoViewBindingMutationInProgress || container !in geckoViewMutationHosts) {
-                scheduleGeckoViewAttachRetry(
-                    container = container,
-                    onContentPresented = onContentPresented,
-                    backdropCaptureEnabled = backdropCaptureEnabled,
-                )
+                scheduleGeckoViewAttachRetry(container, onContentPresented, backdropCaptureEnabled)
             }
             val binding = geckoViewBindings[container]
             return binding?.view?.takeIf { view -> binding.tabId == tabId && view.parent === container }
@@ -2176,6 +2176,7 @@ class BrowserController(
                         geckoViewBindings.remove(container)
                         releaseGeckoView(currentBinding.session, currentBinding.view)
                     }
+                geckoViewMutationHosts += transferablePresentation.key
                 binding.view.removeFromParentWithoutFocusHandoff()
                 geckoViewBindings.remove(transferablePresentation.key)
                 container.removeAllViews()
@@ -2456,9 +2457,12 @@ class BrowserController(
 
     fun detachBrowserEngineView(container: FrameLayout) {
         pendingGeckoViewAttachRetries.remove(container)
+        pendingGeckoViewDetachTokens.remove(container)
         if (isGeckoViewBindingMutationInProgress) {
             if (container !in geckoViewMutationHosts) {
-                mainHandler.post { if (!destroyed) detachBrowserEngineView(container) }
+                val token = Any()
+                pendingGeckoViewDetachTokens[container] = token
+                mainHandler.post { if (!destroyed && pendingGeckoViewDetachTokens[container] === token) detachBrowserEngineView(container) }
             }
             return
         }
@@ -3074,30 +3078,31 @@ class BrowserController(
                 clearExternalLinkPreviewAppHandoff(sessionId)
             }
         }
+        val latestState = externalLinkPreviewState ?: state
         externalLinkPreviewState = when (event.type) {
-            BrowserEngineEventType.NavigationStarted -> state.copy(
-                currentUrl = safeUrl ?: state.currentUrl,
+            BrowserEngineEventType.NavigationStarted -> latestState.copy(
+                currentUrl = safeUrl ?: latestState.currentUrl,
                 progress = 0,
                 isLoading = true,
                 canGoBack = event.canGoBack,
             )
             BrowserEngineEventType.NavigationCommitted,
             BrowserEngineEventType.NavigationFailed,
-            -> state.copy(
-                currentUrl = safeUrl ?: state.currentUrl,
+            -> latestState.copy(
+                currentUrl = safeUrl ?: latestState.currentUrl,
                 progress = 100,
                 isLoading = false,
                 canGoBack = event.canGoBack,
             )
-            BrowserEngineEventType.StateChanged -> state.copy(
-                currentUrl = safeUrl ?: state.currentUrl,
+            BrowserEngineEventType.StateChanged -> latestState.copy(
+                currentUrl = safeUrl ?: latestState.currentUrl,
                 canGoBack = event.canGoBack,
             )
             BrowserEngineEventType.Crashed,
             BrowserEngineEventType.Closed,
             -> {
                 releaseExternalLinkPreviewRuntime(resumeSelectedTab = false, clearState = false)
-                state.copy(progress = 100, isLoading = false, isContentReady = false, canGoBack = false)
+                latestState.copy(progress = 100, isLoading = false, isContentReady = false, canGoBack = false)
             }
         }
         if (
@@ -3602,7 +3607,7 @@ class BrowserController(
                 return
             }
         }
-        if (tab?.url == page) return
+        if (tab?.url == page && !tab.isLoading && tab.error == null && tab.failureKind == null && tab.httpStatusCode == null) return
         // A typed address took the tab before the engine was asked; the engine never left [page].
         pageUrls[tabId] = page
         updateProtectionRequestContext(tabId, page)
@@ -3790,13 +3795,10 @@ class BrowserController(
         isIncognito: Boolean? = null,
         transientPopup: Boolean = false,
     ): String? {
+        if (browsingDataClearPending) return null
         pruneStaleTabs()
         if (tabs.size >= MAX_TABS) {
-            Toast.makeText(
-                activity,
-                activity.getString(R.string.toast_tab_limit_reached, MAX_TABS),
-                Toast.LENGTH_SHORT,
-            ).show()
+            showTabLimitReached()
             return null
         }
         val openerTab = openerTabId?.let { id -> tabs.firstOrNull { tab -> tab.id == id } }
@@ -3907,7 +3909,7 @@ class BrowserController(
         name: String = "",
         accent: WorkspaceAccent = WorkspaceAccent.Default,
     ): String? {
-        if (!profilesEnabled) return null
+        if (!profilesEnabled || browsingDataClearPending) return null
         if (localProfiles.size >= MAX_PROFILES) {
             Toast.makeText(
                 activity,
@@ -4240,7 +4242,8 @@ class BrowserController(
                 )
             }
             mainHandler.post {
-                val result = pushCleared && !destroyed &&
+                val result = pushCleared && !destroyed && !browsingDataClearPending &&
+                    profileId !in lockedProfileIds && profileId !in pendingRecallProfileDeletions &&
                     profiles.firstOrNull { it.id == profileId }?.isolationEnabled == true &&
                     applyProfileIsolation(profileId, enabled)
                 pendingProfileIsolationChanges.remove(profileId)
@@ -4365,9 +4368,8 @@ class BrowserController(
         if (profileIndex < 0) return false
         if (closedTabUndoOffer?.tab?.profileId == profileId) dismissClosedTabUndo()
         val fallbackProfile = deletionFallbackProfile(profileId) ?: return false
-        val removedProfileTabIds = (
-            tabs.asSequence() + snoozedTabs.asSequence().map { snoozed -> snoozed.tab }
-        )
+        if (!startupCoordinator.isSnoozedTabsSettled) snoozedTabs.replaceWith(snoozedTabStore.load())
+        val removedProfileTabIds = (tabs.asSequence() + snoozedTabs.asSequence().map { it.tab })
             .filter { tab -> tab.profileId == profileId && !tab.isIncognito }
             .mapTo(linkedSetOf(), BrowserTab::id)
         val previewToRecreate = externalLinkPreviewState
@@ -4457,7 +4459,7 @@ class BrowserController(
     }
 
     fun moveTabToProfile(tabId: String, profileId: String): Boolean {
-        if (!profilesEnabled) return false
+        if (!profilesEnabled || browsingDataClearPending) return false
         val sourceTab = tabs.firstOrNull { it.id == tabId } ?: return false
         if (isSessionEphemeralTab(tabId)) return false
         if (
@@ -6313,6 +6315,7 @@ class BrowserController(
             )
         }
         val duplicateTabIds = TabDuplicateRules.tabIdsToClose(activeTabs, selectedTabId)
+            .filterNot { it == splitView.companionTabId }
         val canCreateTab = hasTabCapacity()
         val canMoveSelectedTab = activeTabs.size > 1 || canCreateTab
         val definitions = BrowserCommandRegistry.commands(
@@ -6355,13 +6358,18 @@ class BrowserController(
         recall.searchFromAddress(query, onComplete)
 
     fun closeDuplicateTabs(confirmedTabIds: List<String>): Int {
-        val currentlyClosable = TabDuplicateRules.tabIdsToClose(activeTabs, selectedTabId).toSet()
+        if (browsingDataClearPending) return 0
+        val currentlyClosable = TabDuplicateRules.tabIdsToClose(activeTabs, selectedTabId)
+            .filterNot { it == splitView.companionTabId }.toSet()
         val closeIds = confirmedTabIds.filter(currentlyClosable::contains)
         if (closeIds.isEmpty()) return 0
+        dismissClosedTabUndo()
         val removedIncognitoTab = tabs.any { it.id in closeIds && it.isIncognito }
+        val closingLastIncognito = removedIncognitoTab && tabs.none { it.isIncognito && it.id !in closeIds }
+        if (closingLastIncognito) prepareIncognitoProfileForRemoval()
         closeIds.forEach(::removeTabResources)
         tabs.removeAll { it.id in closeIds }
-        if (removedIncognitoTab && tabs.none(BrowserTab::isIncognito)) clearIncognitoProfile()
+        if (closingLastIncognito) clearIncognitoProfile()
         persist()
         return closeIds.size
     }
@@ -7009,6 +7017,7 @@ class BrowserController(
         dismissClosedTabUndo(); closedTabsHistory.clearAll()
         if (browsingDataClearPending) return
         browsingDataClearPending = true
+        pendingGeckoViewAttachRetries.clear()
         downloadsCoordinator.cancelPendingForClearBrowsingData()
         extensionCoordinator.dismissFirefoxExtensionPopup()
         releaseExternalLinkPreviewRuntime(resumeSelectedTab = false)
@@ -7043,8 +7052,8 @@ class BrowserController(
 
     private fun finishClearingBrowsingData() {
         downloadsCoordinator.onBrowsingDataCleared()
-        tabs.forEach { tab -> privacyCoordinator.updateProtectionRequestContext(tab.id, pageUrls[tab.id] ?: tab.url) }
         privacyCoordinator.clearAllForBrowsingData()
+        tabs.forEach { tab -> privacyCoordinator.updateProtectionRequestContext(tab.id, pageUrls[tab.id] ?: tab.url) }
         filterBook.privateHits.clear()
         startupCoordinator.markFilterRulesMutated()
         if (filterRules.any { it.hitCount > 0 }) {
@@ -7131,21 +7140,21 @@ class BrowserController(
             externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
             browserEngineSessions.forEach(::persistBrowserEngineSessionState)
             persist()
-            historyMutationExecutor.executeIfRunning {
-                val ready = listOf(
-                    previewRepository.flush(), faviconRepository.flush(),
-                    favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity.applicationContext).flush(),
-                    candyRuleRepository.flush(),
-                    userScriptRepository.flush(), protectionReport.flushAndAwait(),
-                    store.flush(), downloadsCoordinator.flushPermissionStore(),
-                    splitSessionCoordinator.flushWebViewStates(),
-                    splitSessionCoordinator.flushGeckoStates(), historyRepository.flush(),
-                ).all { it }
-                mainHandler.post {
-                    if (!ready) resumeEngineSessionsAfterTransferPreparationFailure()
-                    onReady(ready)
-                }
-            }
+            historyMutationExecutor.executeOrCancel(
+                task = {
+                    val ready = listOf(
+                        previewRepository.flush(), faviconRepository.flush(),
+                        favoriteFaviconRepository.flush(), FavoriteFaviconRepository.essentials(activity.applicationContext).flush(),
+                        candyRuleRepository.flush(), userScriptRepository.flush(), protectionReport.flushAndAwait(),
+                        store.flush(), downloadsCoordinator.flushPermissionStore(),
+                        splitSessionCoordinator.flushWebViewStates(), splitSessionCoordinator.flushGeckoStates(), historyRepository.flush(),
+                    ).all { it }
+                    mainHandler.post { if (!ready) resumeEngineSessionsAfterTransferPreparationFailure(); onReady(ready) }
+                },
+                onCancelled = {
+                    mainHandler.post { resumeEngineSessionsAfterTransferPreparationFailure(); onReady(false) }
+                },
+            )
         }
     }
 
@@ -8540,6 +8549,7 @@ class BrowserController(
             (binding.view.parent as? ViewGroup)?.removeView(binding.view)
         }
         removeBrowserEngineSession(tabId)?.let { session ->
+            mediaCoordinator.cancelPendingInlineMediaPlayerOpen(session)
             persistBrowserEngineSessionState(tabId, session)
             session.execute(BrowserEngineCommands.close())
         }
@@ -9170,11 +9180,8 @@ class BrowserController(
             ?.takeIf { presentation -> presentation.tabId in tabIds }
             ?.let { mediaCoordinator.clearGeckoMediaPresentation() }
         if (hidesSelectedTab) {
-            geckoViewBindings
-                .filterValues { binding -> binding.tabId == selectedTabId }
-                .keys
-                .toList()
-                .forEach(::detachBrowserEngineView)
+            pendingGeckoViewAttachRetries.clear()
+            geckoViewBindings.filterValues { it.tabId == selectedTabId }.keys.toList().forEach(::detachBrowserEngineView)
             browserEngineSessions[selectedTabId]?.setActive(false)
             externalLinkPreviewRuntime?.geckoBinding?.session?.setActive(false)
             engineViewRevision++
@@ -9407,12 +9414,8 @@ class BrowserController(
 
     private fun restoreDueSnoozedTabs(nowMillis: Long): Int {
         val result = SnoozeRestoreRules.restoreDue(
-            tabs = tabs,
-            snoozedTabs = snoozedTabs,
-            profiles = profiles,
-            activeProfileId = activeProfileId,
-            nowMillis = nowMillis,
-            maxTabs = MAX_TABS,
+            tabs = tabs, snoozedTabs = snoozedTabs, profiles = profiles, activeProfileId = activeProfileId,
+            nowMillis = nowMillis, maxTabs = MAX_TABS, storedProfilesUnreadable = store.loadStoredProfiles().hasUnreadableEntries,
         )
         if (result.completedTabIds.isEmpty()) {
             snoozeScheduler.schedule(snoozedTabs, nowMillis)
@@ -9423,12 +9426,10 @@ class BrowserController(
         } ?: result.tabs.firstOrNull { it.profileId == activeProfileId }?.id
             ?: result.tabs.first().id
         val remaining = snoozedTabs.filterNot { it.tab.id in result.completedTabIds }
-        if (!store.saveTabsAndSnoozedImmediately(
-                tabs = persistableTabs(result.tabs),
-                selectedTabId = validSelection,
-                snoozedTabs = remaining,
-            )
-        ) return 0
+        if (!store.saveTabsAndSnoozedImmediately(persistableTabs(result.tabs), validSelection, remaining)) {
+            snoozeScheduler.schedule(snoozedTabs, nowMillis)
+            return 0
+        }
         tabs.clear()
         tabs += result.tabs
         updateSelectedTabId(validSelection)
@@ -9446,15 +9447,11 @@ class BrowserController(
 
     private fun showTabLimitReached() {
         Toast.makeText(
-            activity,
-            activity.getString(R.string.toast_tab_limit_reached, MAX_TABS),
-            Toast.LENGTH_SHORT,
+            activity, activity.getString(R.string.toast_tab_limit_reached, MAX_TABS), Toast.LENGTH_SHORT,
         ).show()
     }
 
-
-    private fun referrerFor(tabId: String): String? = pageUrls[tabId]
-        ?: tabs.firstOrNull { it.id == tabId }?.url
+    private fun referrerFor(tabId: String): String? = pageUrls[tabId] ?: tabs.firstOrNull { it.id == tabId }?.url
 
     private fun clearPrivacyDataForTab(
         tabId: String,
@@ -9548,7 +9545,10 @@ class BrowserController(
     }
 
     private fun updateSelectedTabId(tabId: String) {
-        if (selectedTabId != tabId) downloadsCoordinator.cancelPendingHttpAuthChallenge()
+        if (selectedTabId != tabId) {
+            downloadsCoordinator.cancelPendingHttpAuthChallenge()
+            clearPermissionActivity(selectedTabId)
+        }
         if (contentActions.sourceTabId != null && contentActions.sourceTabId != tabId) {
             contentActions.dismiss()
         }

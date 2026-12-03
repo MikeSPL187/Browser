@@ -179,7 +179,12 @@ class ListenSession private constructor(private val context: Context) {
     fun listen(next: ListenItem) {
         preparation = null
         val current = speech
-        if (current != null && item == next) {
+        if (
+            current != null &&
+            item == next &&
+            current.state.status != ReaderSpeechStatus.Unavailable &&
+            current.state.status != ReaderSpeechStatus.Closed
+        ) {
             current.setLanguage(next.lang)
             current.play(next.text)
             syncMediaSession()
@@ -290,14 +295,28 @@ class ListenSession private constructor(private val context: Context) {
      * player is there to stop it) the article goes on after the reader closes; otherwise closing
      * the reader stops it, as before V19b.
      */
-    fun speechFor(document: ReaderDocument, isPrivate: Boolean, keepsSpeaking: Boolean): ReaderSpeech = object : ReaderSpeech {
+    fun speechFor(
+        document: ReaderDocument,
+        isPrivate: Boolean,
+        keepsSpeaking: Boolean,
+        profileId: String? = null,
+    ): ReaderSpeech = object : ReaderSpeech {
         private fun isCurrent() = item?.sourceUrl == document.sourceUrl
 
         override val state: ReaderSpeechState
             get() = if (isCurrent()) this@ListenSession.state else ReaderSpeechState(ReaderSpeechStatus.Ready)
 
         override fun play(content: String) =
-            listen(ListenItem(document.title, document.sourceUrl, content, isPrivate, lang = document.lang))
+            listen(
+                ListenItem(
+                    title = document.title,
+                    sourceUrl = document.sourceUrl,
+                    text = content,
+                    isPrivate = isPrivate,
+                    profileId = profileId,
+                    lang = document.lang,
+                ),
+            )
 
         override fun pause() {
             if (isCurrent()) this@ListenSession.pause()
