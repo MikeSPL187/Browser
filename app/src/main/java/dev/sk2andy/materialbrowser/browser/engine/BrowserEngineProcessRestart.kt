@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Process
 import dev.sk2andy.materialbrowser.BrowserEngineRestartActivity
 import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
+import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository

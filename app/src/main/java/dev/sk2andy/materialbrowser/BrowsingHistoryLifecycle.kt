@@ -277,7 +277,7 @@ internal object BrowsingHistoryLifecycle {
                     activeResumeFlowHosts.incrementAndGet()
                 }
                 val tokenEnded = AtomicBoolean(false)
-                {
+                val release: () -> Unit = {
                     if (tokenEnded.compareAndSet(false, true)) {
                         if (releaseOnResumeAfterPause) {
                             activeResumeFlowHosts.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
@@ -285,6 +285,7 @@ internal object BrowsingHistoryLifecycle {
                         endFlow()
                     }
                 }
+                release
             }
             val (assignedKey, flowId) = if (key != null) {
                 key to store.begin(
