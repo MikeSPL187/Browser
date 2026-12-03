@@ -26,9 +26,18 @@ internal object AntiFingerprintingScript {
                 for (let index = 0; index + 3 < pixels.length; index += 4) {
                   if (pixels[index + 3] === 0) continue;
                   noise = nextNoise(noise + index);
-                  pixels[index + (noise % 3)] ^= 1;
+                  const channel = index + (noise % 3);
+                  const current = pixels[channel];
+                  const delta = current >= 255 ? -1 : current <= 0 ? 1 : ((noise & 8) ? 1 : -1);
+                  const next = current + delta;
+                  pixels[channel] = next > 255 ? 255 : next < 0 ? 0 : next;
                 }
                 return pixels;
+              };
+              const reduceVersion = (value) => {
+                if (typeof value !== "string") return "";
+                const match = value.match(/^(\d+)/);
+                return match ? match[1] + ".0.0.0" : "";
               };
               const perturbedAudioBuffers = new WeakMap();
               const patched = new WeakSet();
@@ -48,9 +57,22 @@ internal object AntiFingerprintingScript {
                     const descriptor = Object.getOwnPropertyDescriptor(owner, name);
                     if (descriptor && !descriptor.configurable) return;
                     Object.defineProperty(owner, name, {
-                      configurable: true,
+                      configurable: false,
                       enumerable: descriptor?.enumerable ?? true,
                       get: getter,
+                    });
+                  } catch (_) {}
+                };
+                const defineMethod = (owner, name, fn) => {
+                  if (!owner) return;
+                  try {
+                    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+                    if (descriptor && !descriptor.configurable) return;
+                    Object.defineProperty(owner, name, {
+                      configurable: false,
+                      enumerable: descriptor?.enumerable ?? false,
+                      writable: false,
+                      value: fn,
                     });
                   } catch (_) {}
                 };
@@ -70,39 +92,43 @@ internal object AntiFingerprintingScript {
                 const uaDataPrototype = target.NavigatorUAData?.prototype;
                 const originalHighEntropyValues = uaDataPrototype?.getHighEntropyValues;
                 if (originalHighEntropyValues) {
-                  try {
-                    Object.defineProperty(uaDataPrototype, "getHighEntropyValues", {
-                      configurable: true,
-                      value: async function(hints) {
-                        const values = await originalHighEntropyValues.call(this, hints);
-                        const reduced = { ...values };
-                        for (const name of ["architecture", "bitness", "model", "platformVersion", "wow64"]) {
-                          if (Object.prototype.hasOwnProperty.call(reduced, name)) {
-                            reduced[name] = name === "wow64" ? false : "";
-                          }
-                        }
-                        return reduced;
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(uaDataPrototype, "getHighEntropyValues", async function(hints) {
+                    const values = await originalHighEntropyValues.call(this, hints);
+                    const reduced = { ...values };
+                    for (const name of ["architecture", "bitness", "model", "platformVersion", "wow64"]) {
+                      if (Object.prototype.hasOwnProperty.call(reduced, name)) {
+                        reduced[name] = name === "wow64" ? false : "";
+                      }
+                    }
+                    if (Object.prototype.hasOwnProperty.call(reduced, "uaFullVersion")) {
+                      reduced.uaFullVersion = reduceVersion(reduced.uaFullVersion);
+                    }
+                    if (
+                      Object.prototype.hasOwnProperty.call(reduced, "fullVersionList") &&
+                      Array.isArray(reduced.fullVersionList)
+                    ) {
+                      reduced.fullVersionList = reduced.fullVersionList.map((entry) =>
+                        entry && typeof entry === "object"
+                          ? { ...entry, version: reduceVersion(entry.version) }
+                          : entry
+                      );
+                    }
+                    if (Object.prototype.hasOwnProperty.call(reduced, "formFactors")) {
+                      reduced.formFactors = [];
+                    }
+                    return reduced;
+                  });
                 }
 
                 const canvas2d = target.CanvasRenderingContext2D?.prototype;
                 const originalGetImageData = canvas2d?.getImageData;
                 const originalPutImageData = canvas2d?.putImageData;
                 if (originalGetImageData) {
-                  try {
-                    Object.defineProperty(canvas2d, "getImageData", {
-                      configurable: true,
-                      value: function(...args) {
-                        const image = originalGetImageData.apply(this, args);
-                        perturbPixels(image.data);
-                        return image;
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(canvas2d, "getImageData", function(...args) {
+                    const image = originalGetImageData.apply(this, args);
+                    perturbPixels(image.data);
+                    return image;
+                  });
                 }
 
                 const canvas = target.HTMLCanvasElement?.prototype;
@@ -131,43 +157,25 @@ internal object AntiFingerprintingScript {
                   }
                 };
                 if (originalToDataUrl && originalGetImageData && originalPutImageData) {
-                  try {
-                    Object.defineProperty(canvas, "toDataURL", {
-                      configurable: true,
-                      value: function(...args) {
-                        return originalToDataUrl.apply(protectedCanvas(this), args);
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(canvas, "toDataURL", function(...args) {
+                    return originalToDataUrl.apply(protectedCanvas(this), args);
+                  });
                 }
                 if (originalToBlob && originalGetImageData && originalPutImageData) {
-                  try {
-                    Object.defineProperty(canvas, "toBlob", {
-                      configurable: true,
-                      value: function(callback, ...args) {
-                        return originalToBlob.call(protectedCanvas(this), callback, ...args);
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(canvas, "toBlob", function(callback, ...args) {
+                    return originalToBlob.call(protectedCanvas(this), callback, ...args);
+                  });
                 }
 
                 const offscreen2d = target.OffscreenCanvasRenderingContext2D?.prototype;
                 const originalOffscreenGetImageData = offscreen2d?.getImageData;
                 const originalOffscreenPutImageData = offscreen2d?.putImageData;
                 if (originalOffscreenGetImageData) {
-                  try {
-                    Object.defineProperty(offscreen2d, "getImageData", {
-                      configurable: true,
-                      value: function(...args) {
-                        const image = originalOffscreenGetImageData.apply(this, args);
-                        perturbPixels(image.data);
-                        return image;
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(offscreen2d, "getImageData", function(...args) {
+                    const image = originalOffscreenGetImageData.apply(this, args);
+                    perturbPixels(image.data);
+                    return image;
+                  });
                 }
 
                 const offscreenCanvas = target.OffscreenCanvas?.prototype;
@@ -193,79 +201,86 @@ internal object AntiFingerprintingScript {
                   }
                 };
                 if (originalConvertToBlob && originalOffscreenGetImageData && originalOffscreenPutImageData) {
-                  try {
-                    Object.defineProperty(offscreenCanvas, "convertToBlob", {
-                      configurable: true,
-                      value: function(...args) {
-                        return originalConvertToBlob.apply(protectedOffscreenCanvas(this), args);
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(offscreenCanvas, "convertToBlob", function(...args) {
+                    return originalConvertToBlob.apply(protectedOffscreenCanvas(this), args);
+                  });
                 }
 
                 const protectWebGl = (prototype) => {
                   const originalGetParameter = prototype?.getParameter;
                   if (!originalGetParameter) return;
-                  try {
-                    Object.defineProperty(prototype, "getParameter", {
-                      configurable: true,
-                      value: function(parameter) {
-                        if (parameter === 37445) return "Google Inc. (Google)";
-                        if (parameter === 37446) return "ANGLE (Google, Vulkan)";
-                        return originalGetParameter.call(this, parameter);
-                      },
-                      writable: true,
-                    });
-                  } catch (_) {}
+                  defineMethod(prototype, "getParameter", function(parameter) {
+                    if (parameter === 37445) return "Google Inc. (Google)";
+                    if (parameter === 37446) return "ANGLE (Google, Vulkan)";
+                    return originalGetParameter.call(this, parameter);
+                  });
                 };
                 protectWebGl(target.WebGLRenderingContext?.prototype);
                 protectWebGl(target.WebGL2RenderingContext?.prototype);
 
                 const audioBufferProto = target.AudioBuffer?.prototype;
                 const originalGetChannelData = audioBufferProto?.getChannelData;
+                const originalCopyFromChannel = audioBufferProto?.copyFromChannel;
+                const perturbAudioSamples = (data, channelIndex, startOffset) => {
+                  if (!data || typeof data.length !== "number") return;
+                  const length = data.length;
+                  const stride = length > 262144 ? Math.ceil(length / 262144) : 1;
+                  let noise = (siteSeed ^ Math.imul(channelIndex + 1, 2654435761)) >>> 0;
+                  for (let index = 0; index < length; index += stride) {
+                    const sample = data[index];
+                    if (sample === 0 || !Number.isFinite(sample)) continue;
+                    noise = nextNoise(noise + startOffset + index);
+                    const sign = (noise & 1) ? 1 : -1;
+                    const magnitude = ((noise >>> 1) % 999 + 1) * 1e-9;
+                    const next = sample + sign * magnitude;
+                    data[index] = next > 1 ? 1 : next < -1 ? -1 : next;
+                  }
+                };
+                const perturbAudioChannelOnce = (buffer, channelIndex, data) => {
+                  if (!data || typeof data.length !== "number") return data;
+                  let channels = perturbedAudioBuffers.get(buffer);
+                  if (!channels) {
+                    channels = new Set();
+                    perturbedAudioBuffers.set(buffer, channels);
+                  }
+                  if (channels.has(channelIndex)) return data;
+                  channels.add(channelIndex);
+                  perturbAudioSamples(data, channelIndex, 0);
+                  return data;
+                };
                 if (originalGetChannelData) {
-                  try {
-                    Object.defineProperty(audioBufferProto, "getChannelData", {
-                      configurable: true,
-                      writable: true,
-                      value: function(channel) {
-                        const data = originalGetChannelData.apply(this, arguments);
-                        if (!data || typeof data.length !== "number") return data;
-                        const channelIndex = Number(channel) | 0;
-                        let channels = perturbedAudioBuffers.get(this);
-                        if (!channels) {
-                          channels = new Set();
-                          perturbedAudioBuffers.set(this, channels);
-                        }
-                        if (channels.has(channelIndex)) return data;
-                        channels.add(channelIndex);
-                        const length = data.length;
-                        const stride = length > 262144 ? Math.ceil(length / 262144) : 1;
-                        let noise = (siteSeed ^ Math.imul(channelIndex + 1, 2654435761)) >>> 0;
-                        for (let index = 0; index < length; index += stride) {
-                          const sample = data[index];
-                          if (sample === 0 || !Number.isFinite(sample)) continue;
-                          noise = nextNoise(noise + index);
-                          const sign = (noise & 1) ? 1 : -1;
-                          const magnitude = ((noise >>> 1) % 999 + 1) * 1e-9;
-                          const next = sample + sign * magnitude;
-                          data[index] = next > 1 ? 1 : next < -1 ? -1 : next;
-                        }
-                        return data;
-                      },
-                    });
-                  } catch (_) {}
+                  defineMethod(audioBufferProto, "getChannelData", function(channel) {
+                    const data = originalGetChannelData.apply(this, arguments);
+                    const channelIndex = Number(channel) | 0;
+                    return perturbAudioChannelOnce(this, channelIndex, data);
+                  });
+                }
+                if (originalCopyFromChannel) {
+                  defineMethod(audioBufferProto, "copyFromChannel", function(destination, channelNumber, bufferOffset) {
+                    const channelIndex = Number(channelNumber) | 0;
+                    if (originalGetChannelData) {
+                      try {
+                        const backing = originalGetChannelData.call(this, channelIndex);
+                        perturbAudioChannelOnce(this, channelIndex, backing);
+                      } catch (_) {}
+                      return originalCopyFromChannel.apply(this, arguments);
+                    }
+                    const result = originalCopyFromChannel.apply(this, arguments);
+                    const offset = Number(bufferOffset || 0) | 0;
+                    perturbAudioSamples(destination, channelIndex, offset);
+                    return result;
+                  });
                 }
 
-                // Prevent same-origin / about:blank / srcdoc iframes from exposing unpatched surfaces.
-                try {
-                  const iframeProto = target.HTMLIFrameElement && target.HTMLIFrameElement.prototype;
-                  if (iframeProto) {
-                    const cwDesc = Object.getOwnPropertyDescriptor(iframeProto, "contentWindow");
+                // Prevent same-origin / about:blank / srcdoc iframes, frames, and objects from
+                // exposing unpatched surfaces.
+                const patchFrameContainer = (proto) => {
+                  if (!proto) return;
+                  try {
+                    const cwDesc = Object.getOwnPropertyDescriptor(proto, "contentWindow");
                     if (cwDesc && typeof cwDesc.get === "function" && cwDesc.configurable) {
-                      Object.defineProperty(iframeProto, "contentWindow", {
-                        configurable: false,
+                      Object.defineProperty(proto, "contentWindow", {
+                        configurable: true,
                         enumerable: cwDesc.enumerable,
                         get() {
                           const win = cwDesc.get.call(this);
@@ -274,10 +289,10 @@ internal object AntiFingerprintingScript {
                         },
                       });
                     }
-                    const cdDesc = Object.getOwnPropertyDescriptor(iframeProto, "contentDocument");
+                    const cdDesc = Object.getOwnPropertyDescriptor(proto, "contentDocument");
                     if (cdDesc && typeof cdDesc.get === "function" && cdDesc.configurable) {
-                      Object.defineProperty(iframeProto, "contentDocument", {
-                        configurable: false,
+                      Object.defineProperty(proto, "contentDocument", {
+                        configurable: true,
                         enumerable: cdDesc.enumerable,
                         get() {
                           const doc = cdDesc.get.call(this);
@@ -286,8 +301,11 @@ internal object AntiFingerprintingScript {
                         },
                       });
                     }
-                  }
-                } catch (_) {}
+                  } catch (_) {}
+                };
+                patchFrameContainer(target.HTMLIFrameElement && target.HTMLIFrameElement.prototype);
+                patchFrameContainer(target.HTMLFrameElement && target.HTMLFrameElement.prototype);
+                patchFrameContainer(target.HTMLObjectElement && target.HTMLObjectElement.prototype);
               };
 
               applyTo(globalThis);

@@ -51,7 +51,7 @@ object BrowserUriPolicy {
         "site",
     )
 
-    internal fun parseHttpParts(value: String?): ParsedHttpUrl? {
+    internal fun parseHttpParts(value: String?, allowUserInfo: Boolean = false): ParsedHttpUrl? {
         val candidate = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
         if (candidate.any { it.code <= 0x20 || it.code == 0x7f }) return null
         val schemeSeparator = candidate.indexOf("://")
@@ -63,12 +63,18 @@ object BrowserUriPolicy {
         val authorityEnd = candidate.indexOfAny(charArrayOf('/', '?', '#', '\\'), authorityStart)
             .let { if (it >= 0) it else candidate.length }
         val rawAuthority = candidate.substring(authorityStart, authorityEnd)
-        if (rawAuthority.isEmpty() || '@' in rawAuthority) return null
+        if (rawAuthority.isEmpty()) return null
+        val hostAuthority = if ('@' in rawAuthority) {
+            if (!allowUserInfo) return null
+            rawAuthority.substringAfterLast('@').takeIf(String::isNotEmpty) ?: return null
+        } else {
+            rawAuthority
+        }
 
-        val (host, asciiHost, port) = parseAuthority(rawAuthority) ?: return null
+        val (host, asciiHost, port) = parseAuthority(hostAuthority) ?: return null
         return ParsedHttpUrl(
             scheme = scheme,
-            rawAuthority = rawAuthority,
+            rawAuthority = hostAuthority,
             host = host,
             asciiHost = asciiHost,
             port = port,

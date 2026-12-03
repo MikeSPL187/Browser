@@ -89,7 +89,7 @@ class DangerousSiteGuard(
 
     /** The host as the user reads it; Unicode IDN is kept readable for threat and allow matching. */
     private fun readableHost(url: String): String? {
-        val parts = BrowserUriPolicy.parseHttpParts(url) ?: return null
+        val parts = BrowserUriPolicy.parseHttpParts(url, allowUserInfo = true) ?: return null
         return runCatching { IDN.toUnicode(parts.asciiHost, IDN.ALLOW_UNASSIGNED) }
             .getOrDefault(parts.asciiHost)
             .lowercase(Locale.ROOT)

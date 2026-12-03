@@ -438,7 +438,7 @@ internal object CandyUrlPattern {
         var starPatternIndex = -1
         var starValueIndex = -1
         while (valueIndex < value.length) {
-            if (patternIndex == pattern.length) return !anchoredEnd
+            if (patternIndex == pattern.length && !anchoredEnd) return true
             if (patternIndex < pattern.length && pattern[patternIndex] == '*') {
                 starPatternIndex = patternIndex++
                 starValueIndex = valueIndex

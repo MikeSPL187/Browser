@@ -7,8 +7,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -218,5 +221,117 @@ class VaultUnlockCoordinatorTest {
             fakeMainExecutor.shutdownNow()
             fakeIoExecutor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `cancelling scope during unlock while isClosed is still false still locks vault and never opens`() = runBlocking {
+        val unlockStarted = CountDownLatch(1)
+        val allowUnlockReturn = CountDownLatch(1)
+        val lockedSessionCount = AtomicInteger(0)
+        val touchedCount = AtomicInteger(0)
+        val openedCount = AtomicInteger(0)
+        val failedCount = AtomicInteger(0)
+        val finished = AtomicBoolean(false)
+
+        val job = launch(Dispatchers.Default) {
+            VaultUnlockCoordinator.executeUnlock(
+                isClosed = { false },
+                ioDispatcher = Dispatchers.IO,
+                unlock = {
+                    unlockStarted.countDown()
+                    allowUnlockReturn.await(5, TimeUnit.SECONDS)
+                    VaultOpenResult.Opened
+                },
+                lockVaultOnly = {},
+                lockSessionOnMain = { lockedSessionCount.incrementAndGet() },
+                touchSession = { touchedCount.incrementAndGet() },
+                finished = finished,
+                onOpened = { openedCount.incrementAndGet() },
+                onFailed = { failedCount.incrementAndGet() },
+            )
+        }
+
+        assertTrue(unlockStarted.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        allowUnlockReturn.countDown()
+        job.join()
+
+        assertEquals(1, lockedSessionCount.get())
+        assertEquals(0, touchedCount.get())
+        assertEquals(0, openedCount.get())
+        assertEquals(1, failedCount.get())
+    }
+
+    @Test
+    fun `launchUnlock on an already cancelled scope delivers onFailed once without touching vault`() {
+        val cancelledScope = CoroutineScope(Job().apply { cancel() } + Dispatchers.Default)
+        val unlockCalls = AtomicInteger(0)
+        val openedCount = AtomicInteger(0)
+        val failedCount = AtomicInteger(0)
+        val finished = AtomicBoolean(false)
+
+        VaultUnlockCoordinator.launchUnlock(
+            scope = cancelledScope,
+            isClosed = { false },
+            unlock = {
+                unlockCalls.incrementAndGet()
+                VaultOpenResult.Opened
+            },
+            lockVaultOnly = {},
+            lockSessionOnMain = {},
+            touchSession = {},
+            finished = finished,
+            onOpened = { openedCount.incrementAndGet() },
+            onFailed = { failedCount.incrementAndGet() },
+        )
+
+        assertEquals(0, unlockCalls.get())
+        assertEquals(0, openedCount.get())
+        assertEquals(1, failedCount.get())
+    }
+
+    @Test
+    fun `launchPrepare invokes onFailed once if scope cancels before or during IO load`() = runBlocking {
+        // Case 1: Already-cancelled scope
+        val cancelledScope = CoroutineScope(Job().apply { cancel() } + Dispatchers.Default)
+        val failedAlreadyCancelled = AtomicInteger(0)
+        val readyAlreadyCancelled = AtomicInteger(0)
+        VaultUnlockCoordinator.launchPrepare(
+            scope = cancelledScope,
+            isClosed = { false },
+            load = { "data" },
+            finished = AtomicBoolean(false),
+            onReady = { readyAlreadyCancelled.incrementAndGet() },
+            onFailed = { failedAlreadyCancelled.incrementAndGet() },
+        )
+        assertEquals(0, readyAlreadyCancelled.get())
+        assertEquals(1, failedAlreadyCancelled.get())
+
+        // Case 2: Cancelled mid-IO before reaching onReady
+        val loadStarted = CountDownLatch(1)
+        val allowLoadFinish = CountDownLatch(1)
+        val readyCount = AtomicInteger(0)
+        val failedCount = AtomicInteger(0)
+        val scope = CoroutineScope(Job() + Dispatchers.Default)
+        val job = VaultUnlockCoordinator.launchPrepare(
+            scope = scope,
+            isClosed = { false },
+            ioDispatcher = Dispatchers.IO,
+            load = {
+                loadStarted.countDown()
+                allowLoadFinish.await(5, TimeUnit.SECONDS)
+                "data"
+            },
+            finished = AtomicBoolean(false),
+            onReady = { readyCount.incrementAndGet() },
+            onFailed = { failedCount.incrementAndGet() },
+        )
+        assertTrue(loadStarted.await(5, TimeUnit.SECONDS))
+        scope.cancel()
+        allowLoadFinish.countDown()
+        job.join()
+
+        assertEquals(0, readyCount.get())
+        assertEquals(1, failedCount.get())
     }
 }

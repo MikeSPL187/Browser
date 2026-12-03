@@ -347,5 +347,15 @@ class VolaAutofillParserTest {
         assertEquals("bank.example.com", parsed.webDomain)
         assertNull(parsed.webScheme)
         assertNull(AutofillMatchRules.resolveTarget(parsed))
+        // Even when the calling package is a verified trusted browser, missing webScheme must fail closed.
+        val trustedParsed = parsed.copy(packageName = "org.mozilla.firefox")
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = trustedParsed,
+                callingSigningDigestsSha256 = setOf(
+                    "a78b62a5165b4494b2fead9e76a280d22d937fee6251aece599446b2ea319b04",
+                ),
+            ),
+        )
     }
 }
