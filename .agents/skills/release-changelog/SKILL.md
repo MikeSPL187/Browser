@@ -43,13 +43,10 @@ Run:
   -Pvola.releaseNotesFile=release-notes/<version>.md
 ```
 
-Before release dispatch, use the same path as the required workflow input:
+Before release dispatch on `main`, trigger the release build workflow:
 
 ```sh
-gh workflow run release.yml \
-  -f version=<version> \
-  -f changelog=release-notes/<version>.md \
-  -f prerelease=false
+gh workflow run build.yml --ref main -f release=true
 ```
 
 Do not publish, tag, push, or dispatch the workflow without explicit user authorization.

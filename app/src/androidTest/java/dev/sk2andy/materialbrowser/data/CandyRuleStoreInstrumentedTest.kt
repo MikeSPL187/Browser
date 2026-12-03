@@ -8,14 +8,26 @@ import dev.sk2andy.materialbrowser.blocking.CandyRuleKind
 import dev.sk2andy.materialbrowser.blocking.CandyRuleOrigin
 import dev.sk2andy.materialbrowser.blocking.CandyRuleValidator
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CandyRuleStoreInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Before
+    fun setUp() {
+        CandyRuleStore(context).clear()
+    }
+
+    @After
+    fun tearDown() {
+        CandyRuleStore(context).clear()
+    }
 
     @Test
     fun atomicallyRoundTripsRulesAndRejectsCorruptOversizeState() {

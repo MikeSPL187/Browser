@@ -70,6 +70,7 @@ class GeckoMedia3ActivityE2eInstrumentedTest {
 
     @After
     fun tearDown() {
+        runCatching { UiDevice.getInstance(instrumentation).wakeUp() }
         instrumentation.runOnMainSync { BrowserMediaPlaybackService.release(context) }
         context.getSharedPreferences(BrowserSessionStore.PREFERENCES_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -173,11 +174,14 @@ class GeckoMedia3ActivityE2eInstrumentedTest {
 
                     val beforeSleep = server.last("timeupdate").getDouble("currentTime")
                     val device = UiDevice.getInstance(instrumentation)
-                    device.sleep()
-                    assertFalse("Device did not enter the screen-off state", device.isScreenOn)
-                    SystemClock.sleep(500L)
-                    assertTrue("Media session was lost while the screen was off", hasRealMediaPublication())
-                    device.wakeUp()
+                    try {
+                        device.sleep()
+                        assertFalse("Device did not enter the screen-off state", device.isScreenOn)
+                        SystemClock.sleep(500L)
+                        assertTrue("Media session was lost while the screen was off", hasRealMediaPublication())
+                    } finally {
+                        device.wakeUp()
+                    }
                     assertTrue("Device did not wake", device.isScreenOn)
                     device.pressHome()
                     await("Gecko playback resumes after screen lock and unlock") {

@@ -81,6 +81,77 @@ class SyncTabRulesTest {
         )
     }
 
+    @Test
+    fun `apply rejects cross-device, private open, unsafe schemes, and oversized URLs`() {
+        assertEquals(
+            SyncMutationResult.InvalidTab,
+            SyncTabRules.apply(
+                profile,
+                SyncPendingMutation.Navigate("m-xdev", "other-device", "first", "X", "https://next.example/"),
+            ),
+        )
+        assertEquals(
+            SyncMutationResult.InvalidTab,
+            SyncTabRules.apply(
+                profile,
+                SyncPendingMutation.Open("m-priv", "device-1", tab("third", 2), isPrivate = true),
+            ),
+        )
+        val unsafeUrls = listOf(
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "content://dev.sk2andy.materialbrowser/secret",
+            "https://example.com/" + "a".repeat(SyncTabRules.MAX_URL_LENGTH),
+        )
+        unsafeUrls.forEachIndexed { idx, unsafeUrl ->
+            assertEquals(
+                "Navigate must reject $unsafeUrl",
+                SyncMutationResult.InvalidTab,
+                SyncTabRules.apply(
+                    profile,
+                    SyncPendingMutation.Navigate("m-nav-$idx", "device-1", "first", "Bad", unsafeUrl),
+                ),
+            )
+            assertEquals(
+                "Open must reject $unsafeUrl",
+                SyncMutationResult.InvalidTab,
+                SyncTabRules.apply(
+                    profile,
+                    SyncPendingMutation.Open("m-open-$idx", "device-1", tab("bad-$idx", 2).copy(url = unsafeUrl)),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `normalizeSnapshot rejects duplicate IDs, invalid candyId, and snapshots exceeding MAX_TABS`() {
+        assertNull(
+            SyncTabRules.normalizeSnapshot(
+                SyncTabSnapshot(
+                    capturedAt = "2026-09-02T10:00:00Z",
+                    tabs = listOf(tab("dup", 0), tab("dup", 1)),
+                ),
+            ),
+        )
+        assertNull(
+            SyncTabRules.normalizeSnapshot(
+                SyncTabSnapshot(
+                    capturedAt = "2026-09-02T10:00:00Z",
+                    tabs = listOf(tab("invalid id with spaces", 0)),
+                ),
+            ),
+        )
+        assertNull(
+            SyncTabRules.normalizeSnapshot(
+                SyncTabSnapshot(
+                    capturedAt = "2026-09-02T10:00:00Z",
+                    tabs = List(SyncTabRules.MAX_TABS + 1) { index -> tab("tab-$index", index) },
+                ),
+            ),
+        )
+    }
+
     private fun applied(result: SyncMutationResult): SyncProfile =
         (result as SyncMutationResult.Applied).profile
 

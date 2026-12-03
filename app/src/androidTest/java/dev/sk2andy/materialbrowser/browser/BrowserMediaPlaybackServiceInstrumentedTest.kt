@@ -14,11 +14,13 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.sk2andy.materialbrowser.grantNotificationPermissionForTests
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.TimeUnit
@@ -74,6 +76,7 @@ class BrowserMediaPlaybackServiceInstrumentedTest {
 
     @Test
     fun playingPublicationCreatesMediaNotificationAndForegroundServiceWhenAllowed() {
+        grantNotificationPermissionForTests()
         val commands = mutableListOf<Pair<GeckoMediaPlaybackOwner, GeckoMediaPlaybackCommand>>()
         publish(publication(owner()), commands)
 
@@ -92,12 +95,12 @@ class BrowserMediaPlaybackServiceInstrumentedTest {
             BrowserMediaPlaybackService.CHANNEL_ID,
             notificationManager.getNotificationChannel(BrowserMediaPlaybackService.CHANNEL_ID)?.id,
         )
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-        ) {
-            return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            assumeTrue(
+                "POST_NOTIFICATIONS permission was not granted",
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED,
+            )
         }
         val notificationDeadline = SystemClock.uptimeMillis() + 5_000L
         while (SystemClock.uptimeMillis() < notificationDeadline) {

@@ -70,29 +70,32 @@ class GeckoIoPromptsInstrumentedTest {
             seedSelectedTab("about:blank")
             launchMainActivity().use { scenario ->
                 deleteStoredDownload(DOWNLOAD_FILE_NAME)
-                navigateAndAwaitView(scenario, server.url("/download-start"))
-                tapAttachedGeckoView()
-                assertTrue(
-                    awaitValue("download request from Gecko") {
-                        true.takeIf { server.downloadRequested.get() }
-                    } == true,
-                )
-                // An APK waits for the safety sheet (DownloadSafetyGate) before anything is written.
-                val held = awaitValue("APK held for the safety sheet") {
-                    scenario.value { controller -> controller.downloadSafety.pending }
-                }
-                assertEquals(DOWNLOAD_FILE_NAME, held?.fileName)
-                assertTrue(held?.findings.orEmpty().isNotEmpty())
-                scenario.onActivity { activity ->
-                    activity.browserControllerForTesting().downloadSafety.save()
-                }
+                try {
+                    navigateAndAwaitView(scenario, server.url("/download-start"))
+                    tapAttachedGeckoView()
+                    assertTrue(
+                        awaitValue("download request from Gecko") {
+                            true.takeIf { server.downloadRequested.get() }
+                        } == true,
+                    )
+                    // An APK waits for the safety sheet (DownloadSafetyGate) before anything is written.
+                    val held = awaitValue("APK held for the safety sheet") {
+                        scenario.value { controller -> controller.downloadSafety.pending }
+                    }
+                    assertEquals(DOWNLOAD_FILE_NAME, held?.fileName)
+                    assertTrue(held?.findings.orEmpty().isNotEmpty())
+                    scenario.onActivity { activity ->
+                        activity.browserControllerForTesting().downloadSafety.save()
+                    }
 
-                val body = awaitValue("Gecko download body") {
-                    storedDownload(DOWNLOAD_FILE_NAME)
+                    val body = awaitValue("Gecko download body") {
+                        storedDownload(DOWNLOAD_FILE_NAME)
+                    }
+                    assertNotNull(body)
+                    assertEquals("candy-gecko-download", requireNotNull(body).decodeToString())
+                } finally {
+                    deleteStoredDownload(DOWNLOAD_FILE_NAME)
                 }
-                assertNotNull(body)
-                assertEquals("candy-gecko-download", requireNotNull(body).decodeToString())
-                deleteStoredDownload(DOWNLOAD_FILE_NAME)
             }
         }
     }
@@ -186,17 +189,20 @@ class GeckoIoPromptsInstrumentedTest {
                             "Candy test notification"
                     }
                 }
-                assertNotNull(posted)
-                requireNotNull(posted).notification.contentIntent.send()
-                assertEquals(
-                    "notification-clicked",
-                    awaitValue("website notification click") {
-                        scenario.value { controller ->
-                            controller.selectedTab.title.takeIf { it == "notification-clicked" }
-                        }
-                    },
-                )
-                manager.cancel(posted.tag, posted.id)
+                try {
+                    assertNotNull(posted)
+                    requireNotNull(posted).notification.contentIntent.send()
+                    assertEquals(
+                        "notification-clicked",
+                        awaitValue("website notification click") {
+                            scenario.value { controller ->
+                                controller.selectedTab.title.takeIf { it == "notification-clicked" }
+                            }
+                        },
+                    )
+                } finally {
+                    posted?.let { manager.cancel(it.tag, it.id) }
+                }
             }
         }
     }

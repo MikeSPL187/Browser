@@ -26,20 +26,39 @@ class CredentialPromptRulesTest {
 
     @Test
     fun `private inactive and insecure pages cannot create credential prompt identity`() {
-        val base = arrayOf(false, true)
-        base.forEach { privateMode ->
-            assertNull(
-                CredentialPromptRules.identity(
-                    tabId = "tab",
-                    profileId = "profile",
-                    isPrivate = privateMode,
-                    isActive = !privateMode,
-                    pageUrl = if (privateMode) "https://example.com" else "http://example.com",
-                    sessionGeneration = 1,
-                    navigationGeneration = 1,
-                ),
-            )
-        }
+        assertNull(
+            CredentialPromptRules.identity(
+                tabId = "tab",
+                profileId = "profile",
+                isPrivate = true,
+                isActive = true,
+                pageUrl = "https://example.com",
+                sessionGeneration = 1,
+                navigationGeneration = 1,
+            ),
+        )
+        assertNull(
+            CredentialPromptRules.identity(
+                tabId = "tab",
+                profileId = "profile",
+                isPrivate = false,
+                isActive = false,
+                pageUrl = "https://example.com",
+                sessionGeneration = 1,
+                navigationGeneration = 1,
+            ),
+        )
+        assertNull(
+            CredentialPromptRules.identity(
+                tabId = "tab",
+                profileId = "profile",
+                isPrivate = false,
+                isActive = true,
+                pageUrl = "http://example.com",
+                sessionGeneration = 1,
+                navigationGeneration = 1,
+            ),
+        )
     }
 
     @Test

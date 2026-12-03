@@ -26,6 +26,7 @@ import dev.sk2andy.materialbrowser.data.ReleaseNotesStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -99,9 +100,49 @@ class SystemWebViewEdgeToEdgeInstrumentedTest {
                 scenario.onActivity { activity -> assertWebViewGeometry(activity, webView) }
                 SystemClock.sleep(LAYOUT_STABILITY_WINDOW_MILLIS)
                 scenario.onActivity { activity -> assertWebViewGeometry(activity, webView) }
+                val delayedSelector = if (site.focusedSearch) "#focused-search" else "#header"
+                val delayedSnapshot = evaluate(
+                    scenario,
+                    """
+                        (() => {
+                          const el = document.querySelector('$delayedSelector');
+                          const header = document.querySelector('#header');
+                          const top = el ? el.getBoundingClientRect().top : -1;
+                          const nativeTop = new URLSearchParams(location.search).get('nativeTop') === '1';
+                          const candyTopInset = Number.parseFloat(
+                            document.documentElement.style.getPropertyValue('--candy-browser-content-top-inset')
+                          ) || 0;
+                          const usesNativeTopHeader = document.documentElement.getAttribute(
+                            'data-candy-browser-native-top-header'
+                          ) === 'true';
+                          const safeAreaPaddingTop = header
+                            ? (Number.parseFloat(getComputedStyle(header).paddingTop) || 0)
+                            : 0;
+                          const candyCompatibilityApplied = Boolean(
+                            document.querySelector('style[data-candy-browser-owned="true"]')
+                          );
+                          const usesEngineSafeArea = ${site.layout == EdgeToEdgeSiteMatrix.Layout.CoverWithSafeArea} &&
+                            !candyCompatibilityApplied && safeAreaPaddingTop > 0;
+                          const protectionModeValid = nativeTop
+                            ? candyTopInset === 0 && safeAreaPaddingTop === 0
+                            : usesNativeTopHeader || usesEngineSafeArea ||
+                              (candyCompatibilityApplied && candyTopInset > 0);
+                          const requiredTop = (nativeTop || usesNativeTopHeader || usesEngineSafeArea)
+                            ? 0
+                            : candyTopInset;
+                          return {
+                            top,
+                            requiredTop,
+                            candyTopInset,
+                            protectionModeValid,
+                            passed: Boolean(el) && protectionModeValid && top >= requiredTop - 0.5
+                          };
+                        })()
+                    """.trimIndent(),
+                )
                 assertTrue(
-                    "${site.name} became unsafe after delayed top-inset verification: $result",
-                    evaluateBoolean(scenario, "globalThis.__candySiteMatrix.passed"),
+                    "${site.name} became unsafe after delayed top-inset verification: $delayedSnapshot",
+                    JSONObject(delayedSnapshot).getBoolean("passed"),
                 )
                 assertEquals(
                     "Scrolling ${site.name} reloaded the current page",

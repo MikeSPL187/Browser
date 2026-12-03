@@ -1,9 +1,10 @@
 package dev.sk2andy.materialbrowser.browser.engine
 
 import dev.sk2andy.materialbrowser.BuildConfig
-import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,8 +38,18 @@ class SystemWebViewEngineFlavorTest {
 
     @Test
     fun `systemwebview flavor source delegates factory and capabilities without Gecko references`() {
-        val flavorKind = AndroidBrowserEngineKind.SystemWebView
-        assertEquals("system_webview", flavorKind.stableId)
+        val relativePath = "src/systemwebview/java/dev/sk2andy/materialbrowser/browser/engine/SystemWebViewEngineFlavor.kt"
+        val sourceFile = sequenceOf(File(relativePath), File("app/$relativePath")).firstOrNull(File::isFile)
+        assertNotNull("Could not locate SystemWebViewEngineFlavor.kt", sourceFile)
+        val source = requireNotNull(sourceFile).readText()
+
+        assertTrue(source.contains("SystemWebViewBrowserEngineFactory(context)"))
+        assertTrue(source.contains("AndroidBrowserEngineRules.capabilities("))
+        assertTrue(source.contains("kind = AndroidBrowserEngineKind.SystemWebView"))
+        assertTrue(source.contains("SystemWebViewBrowserEngineFactory.supportsMultiProfile()"))
+        assertFalse(source.contains("org.mozilla.geckoview"))
+        assertFalse(source.contains("browser.gecko"))
+        assertFalse(source.contains("GeckoBrowserEngineFactory"))
     }
 
     private fun uninitializedContext(): android.content.Context {

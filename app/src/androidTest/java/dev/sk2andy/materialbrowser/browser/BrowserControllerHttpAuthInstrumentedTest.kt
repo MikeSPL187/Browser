@@ -156,24 +156,33 @@ class BrowserControllerHttpAuthInstrumentedTest {
         password: String,
     ) : AutoCloseable {
         private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-        private val executor = Executors.newSingleThreadExecutor()
+        private val executor = Executors.newCachedThreadPool { task ->
+            Thread(task, "basic-auth-test-connection").apply { isDaemon = true }
+        }
         private val closed = AtomicBoolean()
         private val authorizedRequest = CountDownLatch(1)
         private val expectedAuthorization = "Basic " + Base64.getEncoder().encodeToString(
             "$username:$password".toByteArray(StandardCharsets.UTF_8),
         )
+        private val acceptThread = Thread(
+            {
+                while (!closed.get()) {
+                    val socket = runCatching(serverSocket::accept).getOrNull() ?: break
+                    runCatching {
+                        executor.execute {
+                            runCatching { respond(socket) }
+                        }
+                    }.onFailure { runCatching(socket::close) }
+                }
+            },
+            "basic-auth-test-accept",
+        ).apply {
+            isDaemon = true
+            start()
+        }
 
         val port: Int = serverSocket.localPort
         val url: String = "http://127.0.0.1:$port/private"
-
-        init {
-            executor.execute {
-                while (!closed.get()) {
-                    val socket = runCatching(serverSocket::accept).getOrNull() ?: break
-                    runCatching { respond(socket) }
-                }
-            }
-        }
 
         fun awaitAuthorizedRequest(
             timeoutMillis: Long = REQUEST_TIMEOUT_MILLIS,
@@ -182,11 +191,13 @@ class BrowserControllerHttpAuthInstrumentedTest {
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
             runCatching(serverSocket::close)
+            acceptThread.join(1_000L)
             executor.shutdownNow()
         }
 
         private fun respond(socket: Socket) {
             socket.use { connection ->
+                connection.soTimeout = SOCKET_TIMEOUT_MILLIS
                 val reader = BufferedReader(
                     InputStreamReader(connection.getInputStream(), StandardCharsets.US_ASCII),
                 )
@@ -221,6 +232,7 @@ class BrowserControllerHttpAuthInstrumentedTest {
         companion object {
             const val REALM = "Candy Test"
             private const val REQUEST_TIMEOUT_MILLIS = 10_000L
+            private const val SOCKET_TIMEOUT_MILLIS = 5_000
         }
     }
 

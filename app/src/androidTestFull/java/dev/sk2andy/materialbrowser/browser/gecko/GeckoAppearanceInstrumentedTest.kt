@@ -39,11 +39,11 @@ class GeckoAppearanceInstrumentedTest {
         // The system goes dark before Gecko and the browser start, so the runtime is created
         // under a dark system. CI never starts the instrumentation dark, so the test does it.
         val nightModeBefore = shell("cmd uimode night").substringAfter(':').trim()
-        setSystemNightMode("yes")
         try {
+            setSystemNightMode("yes")
             exerciseAppearanceTransitions(coldStart = true)
         } finally {
-            setSystemNightMode(nightModeBefore)
+            restoreSystemNightMode(nightModeBefore)
         }
     }
 
@@ -153,7 +153,7 @@ class GeckoAppearanceInstrumentedTest {
                     }
                 }
             }.commit()
-            setSystemNightMode(originalNightMode)
+            restoreSystemNightMode(originalNightMode)
             instrumentation.runOnMainSync {
                 if (GeckoRuntimeOwner.hasRuntimeForTesting()) {
                     val runtime = GeckoRuntimeOwner.getOrCreate(context)
@@ -227,7 +227,7 @@ class GeckoAppearanceInstrumentedTest {
         assertEquals(appearanceMode, BrowserSessionStore(context).loadAppearanceSettings().appearanceMode)
     }
 
-    private fun setSystemNightMode(mode: String) {
+    private fun setSystemNightMode(mode: String, assertApplied: Boolean = true) {
         shell("cmd uimode night $mode")
         if (mode == "yes" || mode == "no") {
             val expectedNight = if (mode == "yes") {
@@ -242,13 +242,19 @@ class GeckoAppearanceInstrumentedTest {
                 if (night == expectedNight) break
                 SystemClock.sleep(POLL_MILLIS)
             }
-            assertEquals(
-                expectedNight,
-                context.applicationContext.resources.configuration.uiMode and
-                    Configuration.UI_MODE_NIGHT_MASK,
-            )
+            if (assertApplied) {
+                assertEquals(
+                    expectedNight,
+                    context.applicationContext.resources.configuration.uiMode and
+                        Configuration.UI_MODE_NIGHT_MASK,
+                )
+            }
         }
         instrumentation.waitForIdleSync()
+    }
+
+    private fun restoreSystemNightMode(mode: String) {
+        runCatching { setSystemNightMode(mode, assertApplied = false) }
     }
 
     private fun shell(command: String): String =

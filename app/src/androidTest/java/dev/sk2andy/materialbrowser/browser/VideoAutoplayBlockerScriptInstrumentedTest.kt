@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -77,10 +78,7 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
 
         dispatchTap(view)
 
-        assertEquals(
-            "function",
-            evaluate(view, "typeof window.__candyVideoAutoplayBlockerCleanup"),
-        )
+        assertNoPageWorldGlobals(view)
         requestVideoPlayback(view)
         assertEquals("NotAllowedError", awaitJavaScriptValue(view, "window.videoPlayResult"))
     }
@@ -91,8 +89,8 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
         val view = loadPageWithBlocker(
             """
                 <html><body>
+                  <script>window.videoPlayResult = 'pending';</script>
                   <button style="position:fixed;inset:0;width:200px;height:200px" onclick="
-                    window.videoPlayResult = 'pending';
                     document.querySelector('video').play().then(
                       () => { window.videoPlayResult = 'resolved'; },
                       error => { window.videoPlayResult = error.name; }
@@ -105,11 +103,12 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
 
         dispatchTap(view)
 
-        assertNotEquals("NotAllowedError", awaitJavaScriptValue(view, "window.videoPlayResult"))
-        assertEquals(
-            "function",
-            evaluate(view, "typeof window.__candyVideoAutoplayBlockerCleanup"),
-        )
+        val tapPlayResult = awaitJavaScriptValue(view, "window.videoPlayResult")
+        assertNotNull("Expected play() outcome after explicit tap", tapPlayResult)
+        assertNotEquals("NotAllowedError", tapPlayResult)
+        assertNoPageWorldGlobals(view)
+        requestVideoPlayback(view)
+        assertEquals("NotAllowedError", awaitJavaScriptValue(view, "window.videoPlayResult"))
     }
 
     @Test
@@ -131,10 +130,10 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
         val view = loadPageWithBlocker(
             """
                 <html><body>
+                  <script>window.intendedPlayResult = 'pending';</script>
                   <div class="video-player">
                     <button style="position:fixed;inset:0;width:200px;height:200px" onclick="
                       setTimeout(() => {
-                        window.intendedPlayResult = 'pending';
                         document.querySelector('#intended').play().then(
                           () => { window.intendedPlayResult = 'resolved'; },
                           error => { window.intendedPlayResult = error.name; }
@@ -150,10 +149,9 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
 
         dispatchTap(view)
 
-        assertNotEquals(
-            "NotAllowedError",
-            awaitJavaScriptValue(view, "window.intendedPlayResult"),
-        )
+        val intendedResult = awaitJavaScriptValue(view, "window.intendedPlayResult")
+        assertNotNull("Expected delayed custom player play() outcome", intendedResult)
+        assertNotEquals("NotAllowedError", intendedResult)
         evaluate(
             view,
             """
@@ -204,11 +202,23 @@ class VideoAutoplayBlockerScriptInstrumentedTest {
         return createdView.get().also(webView::set)
     }
 
+    private fun assertNoPageWorldGlobals(view: WebView) {
+        assertEquals(
+            "[]",
+            evaluate(
+                view,
+                "JSON.stringify(Object.getOwnPropertyNames(window).filter(k => /candy|materialBrowser/i.test(k)))",
+            ),
+        )
+    }
+
     private fun awaitJavaScriptValue(view: WebView, script: String): String? {
         val deadline = SystemClock.uptimeMillis() + RESULT_TIMEOUT_SECONDS * 1_000
         while (SystemClock.uptimeMillis() < deadline) {
             val value = evaluate(view, script)
-            if (value != "pending") return value
+            if (value != null && value != "pending" && value != "null" && value != "undefined") {
+                return value
+            }
             SystemClock.sleep(POLL_INTERVAL_MILLIS)
         }
         return null
