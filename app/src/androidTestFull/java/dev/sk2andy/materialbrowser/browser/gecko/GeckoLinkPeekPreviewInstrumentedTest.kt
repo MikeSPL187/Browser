@@ -12,14 +12,17 @@ import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.BrowserTab
 import dev.sk2andy.materialbrowser.browser.LinkLongPressAction
 import dev.sk2andy.materialbrowser.browser.actions.WebContentTarget
+import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionFailure
 import dev.sk2andy.materialbrowser.reader.ReaderExtractionResult
+import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,11 +33,38 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     val activityRule = ActivityScenarioRule(ComponentActivity::class.java)
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private var activeController: BrowserController? = null
+    private var originalLinkLongPressAction: LinkLongPressAction? = null
+
+    @Before
+    fun setUp() {
+        activityRule.scenario.onActivity { activity ->
+            originalLinkLongPressAction =
+                BrowserSessionStore.getInstance(activity).loadLinkLongPressAction()
+        }
+    }
+
+    @After
+    fun tearDown() {
+        activityRule.scenario.onActivity { activity ->
+            try {
+                activeController?.destroy()
+                activeController = null
+            } finally {
+                originalLinkLongPressAction?.let { action ->
+                    BrowserSessionStore.getInstance(activity).saveLinkLongPressAction(action)
+                }
+            }
+        }
+    }
+
+    private fun createController(activity: ComponentActivity): BrowserController =
+        BrowserController(activity).also { activeController = it }
 
     @Test
     fun releaseIsIdempotentAndControllerDestroyDrainsActivePreviews() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             assertTrue(controller.usesGeckoEngine)
             val first = controller.createLinkPeekPreviewView(
                 url = "https://example.com/first",
@@ -61,7 +91,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     @Test
     fun previewDrawsThroughTextureViewSoItFliesWithItsCard() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             val preview = controller.createLinkPeekPreviewView(
                 url = "https://example.com/texture",
                 onProgressChanged = {},
@@ -77,7 +107,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     @Test
     fun backgroundHandOverMovesTheLivePreviewIntoANewTabNextToItsSource() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             val sourceTabId = controller.selectedTabId
             val laterTabId = requireNotNull(controller.createBackgroundTab("https://example.com/later"))
             val url = "https://example.com/hand-over"
@@ -108,7 +138,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     @Test
     fun newTabHandOverSelectsTheTabThatTookThePreview() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             val sourceTabId = controller.selectedTabId
             val url = "https://example.com/hand-over-foreground"
             controller.contentActions.show(target = WebContentTarget(linkUrl = url), sourceTabId = sourceTabId)
@@ -133,7 +163,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     @Test
     fun loadingPreviewCannotBePersistedToReader() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             val url = "https://example.com/article"
             controller.contentActions.show(
                 target = WebContentTarget(linkUrl = url),
@@ -160,7 +190,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
     @Test
     fun privatePreviewCannotBePersistedToReader() {
         activityRule.scenario.onActivity { activity ->
-            val controller = BrowserController(activity)
+            val controller = createController(activity)
             assumeTrue(controller.canOpenLinkInPrivate)
             val url = "https://example.com/private-article"
             val privateTabId = controller.createTab(isIncognito = true)
@@ -195,7 +225,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         var hapticNonceBefore = 0
         val targetUrl = "https://example.com/from-gecko"
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             sourceTabId = controller.selectedTabId
@@ -234,7 +264,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         var pulseNonceBefore = 0
         var hapticNonceBefore = 0
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             originalTabIds = controller.tabs.map(BrowserTab::id).toSet()
@@ -268,7 +298,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         var hapticNonceBefore = 0
         val targetUrl = "https://example.com/foreground-from-gecko"
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             sourceTabId = controller.selectedTabId
@@ -309,7 +339,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         var hapticNonceBefore = 0
         val targetUrl = "https://example.com/private-background-from-gecko"
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             assumeTrue(controller.canOpenLinkInPrivate)
@@ -353,7 +383,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         var hapticNonceBefore = 0
         val targetUrl = "https://example.com/private-foreground-from-gecko"
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             assumeTrue(controller.canOpenLinkInPrivate)
@@ -392,7 +422,7 @@ class GeckoLinkPeekPreviewInstrumentedTest {
         lateinit var controller: BrowserController
         var hapticNonceBefore = 0
         activityRule.scenario.onActivity { activity ->
-            controller = BrowserController(activity)
+            controller = createController(activity)
             controller.onStart()
             controller.onResume()
             hapticNonceBefore = controller.contentActions.longPressActionHapticNonce

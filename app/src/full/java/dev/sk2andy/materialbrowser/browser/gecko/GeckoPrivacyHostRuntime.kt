@@ -90,6 +90,38 @@ internal interface GeckoPrivacyBinding {
     fun close()
 }
 
+internal interface GeckoPrivacySessionHandle {
+    val isPrivate: Boolean
+    fun loadUri(uri: String)
+    fun setMessageDelegate(
+        extension: WebExtension,
+        delegate: WebExtension.MessageDelegate?,
+        nativeApp: String,
+    )
+    fun matches(session: GeckoSession?): Boolean
+}
+
+private class AndroidGeckoPrivacySessionHandle(
+    private val session: GeckoSession,
+) : GeckoPrivacySessionHandle {
+    override val isPrivate: Boolean
+        get() = session.settings.usePrivateMode
+
+    override fun loadUri(uri: String) {
+        session.loadUri(uri)
+    }
+
+    override fun setMessageDelegate(
+        extension: WebExtension,
+        delegate: WebExtension.MessageDelegate?,
+        nativeApp: String,
+    ) {
+        session.webExtensionController.setMessageDelegate(extension, delegate, nativeApp)
+    }
+
+    override fun matches(session: GeckoSession?): Boolean = this.session === session
+}
+
 internal interface GeckoPrivacyHostEdge {
     fun ensureBuiltIn(
         location: String,
@@ -110,9 +142,11 @@ internal interface GeckoPrivacyHostEdge {
 
     fun removeCallbacks(action: Runnable)
 
-    fun createDomProbe(): GeckoDomProbeRequest
+    fun nowUptimeMillis(): Long = SystemClock.uptimeMillis()
 
-    fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest
+    fun createDomProbe(): GeckoDomProbeRequest?
+
+    fun createTextInputOcclusionProbe(): GeckoTextInputOcclusionRequest?
 
     fun logError(tag: String, message: String, error: Throwable)
 }
@@ -181,7 +215,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
     ) : this(AndroidGeckoPrivacyHostEdge(controller, mainHandler), initializationBarrier)
     private data class Binding(
         val token: String,
-        val session: GeckoSession,
+        val session: GeckoPrivacySessionHandle,
         val sink: GeckoPrivacyEventSink,
         var handshake: GeckoPrivacyBindingHandshake = GeckoPrivacyBindingHandshake(),
         var tabId: Int? = null,
@@ -194,8 +228,8 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         var readerRequestId: Long? = null,
         var readerResult: ((String?) -> Unit)? = null,
         var readerTimeout: Runnable? = null,
-        val domProbe: GeckoDomProbeRequest,
-        val textInputOcclusionProbe: GeckoTextInputOcclusionRequest,
+        val domProbe: GeckoDomProbeRequest?,
+        val textInputOcclusionProbe: GeckoTextInputOcclusionRequest?,
         var pictureInPicturePlaybackExpected: Boolean = false,
         var pictureInPicturePlaybackRequestGeneration: Long = 0,
         var pictureInPicturePreparationRequestId: Long? = null,
@@ -213,8 +247,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         var inlineVideoPresentationDesiredSet: Boolean = false,
         var inlineVideoPresentationDeferredResult: ((Boolean) -> Unit)? = null,
         var inlineVideoPresented: Boolean = false,
-        val inlineVideoOpenGate: GeckoInlineVideoOpenRequestGate =
-            GeckoInlineVideoOpenRequestGate(SystemClock::uptimeMillis),
+        val inlineVideoOpenGate: GeckoInlineVideoOpenRequestGate,
         var inlineVideoOpenTimeout: Runnable? = null,
         var scrollMetrics: BrowserEngineScrollMetrics? = null,
         val onScrollMetrics: (BrowserEngineScrollMetrics) -> Unit,
@@ -230,7 +263,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
     private val performanceDiagnosticsStateListener: () -> Unit = {
         edge.post {
             bindings.values.toList().forEach { binding ->
-                if (!binding.session.settings.usePrivateMode) {
+                if (!binding.session.isPrivate) {
                     runWhenReady(binding) { publishPerformanceDiagnosticsState(binding) }
                 }
             }
@@ -240,7 +273,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         edge.post {
             if (GeckoPerformanceDiagnostics.isRecording) {
                 bindings.values.toList().forEach { binding ->
-                    if (!binding.session.settings.usePrivateMode &&
+                    if (!binding.session.isPrivate &&
                         binding.handshake.publishedRevision >= 1
                     ) {
                         port?.postMessage(
@@ -255,7 +288,13 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
             }
         }
     }
-    private val pendingUntilReady = mutableListOf<() -> Unit>()
+    private data class PendingReadyAction(
+        val binding: Binding,
+        val action: () -> Unit,
+        val onUnavailable: () -> Unit = {},
+    )
+
+    private val pendingUntilReady = mutableListOf<PendingReadyAction>()
     private val initializationCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var extension: WebExtension? = null
     private var port: WebExtension.Port? = null
@@ -332,6 +371,32 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onLoginFieldFocus: () -> Unit = {},
         onBound: () -> Unit,
         onFailure: (String) -> Unit,
+    ): GeckoPrivacyBinding = bindHandle(
+        session = AndroidGeckoPrivacySessionHandle(session),
+        policy = policy,
+        sink = sink,
+        onScrollMetrics = onScrollMetrics,
+        onMainFrameResponse = onMainFrameResponse,
+        onInlineVideoState = onInlineVideoState,
+        onInlineVideoOpenRequest = onInlineVideoOpenRequest,
+        onInlineVideoGestureHaptic = onInlineVideoGestureHaptic,
+        onLoginFieldFocus = onLoginFieldFocus,
+        onBound = onBound,
+        onFailure = onFailure,
+    )
+
+    internal fun bindHandle(
+        session: GeckoPrivacySessionHandle,
+        policy: GeckoPrivacyPolicy,
+        sink: GeckoPrivacyEventSink,
+        onScrollMetrics: (BrowserEngineScrollMetrics) -> Unit,
+        onMainFrameResponse: (GeckoMainFrameResponse) -> Unit,
+        onInlineVideoState: (GeckoInlineVideoState) -> Unit,
+        onInlineVideoOpenRequest: (GeckoInlineVideoOpenRequest) -> Unit,
+        onInlineVideoGestureHaptic: (GeckoInlineVideoGestureHaptic) -> Unit,
+        onLoginFieldFocus: () -> Unit = {},
+        onBound: () -> Unit,
+        onFailure: (String) -> Unit,
     ): GeckoPrivacyBinding {
         val token = UUID.randomUUID().toString()
         val binding = Binding(
@@ -339,6 +404,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
             session = session,
             domProbe = edge.createDomProbe(),
             textInputOcclusionProbe = edge.createTextInputOcclusionProbe(),
+            inlineVideoOpenGate = GeckoInlineVideoOpenRequestGate(edge::nowUptimeMillis),
             sink = sink,
             onScrollMetrics = onScrollMetrics,
             onMainFrameResponse = onMainFrameResponse,
@@ -352,7 +418,9 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         bindings[token] = binding
         failureDescription?.let { description ->
             bindings.remove(token)
-            binding.failed?.invoke(description)
+            val onFailure = binding.failed
+            binding.failed = null
+            onFailure?.invoke(description)
             return closedBinding()
         }
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && bindings.size == 1) {
@@ -362,7 +430,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         runWhenReady(binding) {
             if (bindings[token] !== binding) return@runWhenReady
             val installed = extension ?: return@runWhenReady
-            session.webExtensionController.setMessageDelegate(
+            session.setMessageDelegate(
                 installed,
                 SessionMessageDelegate(binding),
                 CandyPrivacyHostContract.NATIVE_APP,
@@ -371,13 +439,13 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         }
         return object : GeckoPrivacyBinding {
             override fun update(policy: GeckoPrivacyPolicy, onReady: () -> Unit) {
-                binding.inlineVideoOpenGate.invalidatePolicy(policy, session.settings.usePrivateMode)
+                binding.inlineVideoOpenGate.invalidatePolicy(policy, session.isPrivate)
                 refreshInlineVideoOpenTimeout(binding)
                 val navigated = policy.navigationGeneration != binding.policy.navigationGeneration
                 binding.policy = policy
                 // The next page starts without choosing; the one that chose is gone.
                 if (navigated) endDistractionPicking(binding)
-                runWhenReady(binding) { publish(binding, policy, onReady) }
+                runWhenReady(binding, onUnavailable = onReady) { publish(binding, policy, onReady) }
             }
 
             override fun startDistractionPicking(
@@ -411,7 +479,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                     onResult(null)
                     return
                 }
-                runWhenReady(binding) {
+                runWhenReady(binding, onUnavailable = { onResult(null) }) {
                     requestReaderExtraction(binding, onResult)
                 }
             }
@@ -430,7 +498,10 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                     onResult(TextInputOcclusionProbeResult.NoFocusedTextInput)
                     return
                 }
-                runWhenReady(binding) {
+                runWhenReady(
+                    binding = binding,
+                    onUnavailable = { onResult(TextInputOcclusionProbeResult.NoFocusedTextInput) },
+                ) {
                     if (binding.handshake.isReady) {
                         requestTextInputOcclusion(binding, viewportRect, mode, onResult)
                     } else {
@@ -443,14 +514,15 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
 
             override fun probeDom(onResult: (String?) -> Unit) {
                 val currentPort = port
-                if (!BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS || session.settings.usePrivateMode ||
-                    bindings[token] !== binding || currentPort == null || failureDescription != null ||
-                    !binding.handshake.isReady
+                val domProbe = binding.domProbe
+                if (!BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS || session.isPrivate ||
+                    bindings[token] !== binding || currentPort == null || domProbe == null ||
+                    failureDescription != null || !binding.handshake.isReady
                 ) {
                     onResult(null)
                     return
                 }
-                binding.domProbe.start(
+                domProbe.start(
                     token = token,
                     revision = binding.handshake.publishedRevision,
                     navigationGeneration = binding.policy.navigationGeneration.toLong(),
@@ -459,7 +531,9 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 )
             }
 
-            override fun cancelDomProbe() = binding.domProbe.cancel()
+            override fun cancelDomProbe() {
+                binding.domProbe?.cancel()
+            }
 
             override fun setPictureInPicturePlaybackExpected(expected: Boolean) {
                 binding.pictureInPicturePlaybackExpected = expected
@@ -496,7 +570,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 binding.pictureInPicturePlaybackExpected = false
                 clearPictureInPicturePreparationRequest(binding)?.invoke(null)
                 val requestGeneration = ++binding.pictureInPicturePlaybackRequestGeneration
-                runWhenReady(binding) {
+                runWhenReady(binding, onUnavailable = { onResult(false) }) {
                     if (
                         binding.pictureInPicturePlaybackRequestGeneration == requestGeneration &&
                         !binding.pictureInPicturePlaybackExpected
@@ -514,7 +588,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 onResult: (Boolean) -> Unit,
             ) {
                 if (!expected) cancelPendingInlineVideoOpen(binding)
-                if (bindings[token] !== binding || binding.session.settings.usePrivateMode) {
+                if (bindings[token] !== binding || binding.session.isPrivate) {
                     onResult(false)
                     return
                 }
@@ -524,7 +598,12 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 binding.inlineVideoPresentationDesiredExpected = expected
                 binding.inlineVideoPresentationDesiredSet = true
                 binding.inlineVideoPresentationDeferredResult = onResult
-                runWhenReady(binding) {
+                runWhenReady(
+                    binding = binding,
+                    onUnavailable = {
+                        clearDeferredInlineVideoPresentationResult(binding)?.invoke(false)
+                    },
+                ) {
                     dispatchDesiredInlineVideoPresentation(binding)
                 }
             }
@@ -532,9 +611,18 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
             override fun close() {
                 cancelPendingInlineVideoOpen(binding)
                 bindings.remove(token)
+                val pendingForBinding = mutableListOf<PendingReadyAction>()
+                val pendingIterator = pendingUntilReady.iterator()
+                while (pendingIterator.hasNext()) {
+                    val pending = pendingIterator.next()
+                    if (pending.binding === binding) {
+                        pendingIterator.remove()
+                        pendingForBinding += pending
+                    }
+                }
                 endDistractionPicking(binding)
-                binding.domProbe.cancel()
-                binding.textInputOcclusionProbe.cancel()
+                binding.domProbe?.cancel()
+                binding.textInputOcclusionProbe?.cancel()
                 clearPictureInPicturePreparationRequest(binding)?.invoke(null)
                 clearPictureInPictureRestorationRequest(binding)?.invoke(false)
                 clearInlineVideoPresentationRequest(binding)?.invoke(false)
@@ -552,7 +640,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 binding.bound = null
                 binding.failed = null
                 extension?.let { installed ->
-                    session.webExtensionController.setMessageDelegate(
+                    session.setMessageDelegate(
                         installed,
                         null,
                         CandyPrivacyHostContract.NATIVE_APP,
@@ -567,6 +655,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 policyCallbacks.forEach { callback -> callback() }
                 readerResult?.invoke(null)
                 sessionCallbacks.forEach { callback -> callback() }
+                pendingForBinding.forEach { pending -> pending.onUnavailable() }
             }
         }
     }
@@ -578,7 +667,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         hasUserGesture: Boolean,
         isRedirect: Boolean,
     ): Boolean {
-        val binding = bindings.values.firstOrNull { candidate -> candidate.session === session }
+        val binding = bindings.values.firstOrNull { candidate -> candidate.session.matches(session) }
             ?: return false
         val extensionBaseUrl = extension?.metaData?.baseUrl ?: return false
         return CandyPrivacyHostContract.isTrustedBootstrapNavigation(
@@ -592,7 +681,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
     }
 
     fun isBootstrapNavigation(session: GeckoSession, url: String?): Boolean {
-        val binding = bindings.values.firstOrNull { candidate -> candidate.session === session }
+        val binding = bindings.values.firstOrNull { candidate -> candidate.session.matches(session) }
             ?: return false
         val extensionBaseUrl = extension?.metaData?.baseUrl ?: return false
         return url == "${extensionBaseUrl}bootstrap.html?token=${binding.token}"
@@ -621,8 +710,8 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onReady: (() -> Unit)? = null,
     ) {
         if (bindings[binding.token] !== binding) return
-        binding.domProbe.cancel()
-        binding.textInputOcclusionProbe.cancel()
+        binding.domProbe?.cancel()
+        binding.textInputOcclusionProbe?.cancel()
         val readerResult = clearReaderRequest(binding)
         val pictureInPicturePreparationResult =
             clearPictureInPicturePreparationRequest(binding)
@@ -639,7 +728,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         binding.inlineVideoOpenGate.publish(
             next = policy,
             revision = binding.handshake.publishedRevision,
-            isPrivate = binding.session.settings.usePrivateMode,
+            isPrivate = binding.session.isPrivate,
         )
         refreshInlineVideoOpenTimeout(binding)
         onReady?.let(binding.policyReadyCallbacks::add)
@@ -647,12 +736,12 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         port?.postMessage(
             policy.toMessage(binding.token, binding.handshake.publishedRevision)
                 .apply { binding.tabId?.let { put("tabId", it) } }
-                .put("domDiagnosticsEnabled", BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && !binding.session.settings.usePrivateMode)
+                .put("domDiagnosticsEnabled", BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && !binding.session.isPrivate)
                 .put(
                     "performanceDiagnosticsEnabled",
                     BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS &&
                         GeckoPerformanceDiagnostics.isRecording &&
-                        !binding.session.settings.usePrivateMode,
+                        !binding.session.isPrivate,
                 ),
         )
         readerResult?.invoke(null)
@@ -742,7 +831,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 val binding = bindings[value.optString("token")] ?: return
                 // Private tabs never offer the vault; a message from an older page is stale.
                 if (
-                    binding.session.settings.usePrivateMode ||
+                    binding.session.isPrivate ||
                     binding.handshake.publishedRevision != value.optLong("revision", -1) ||
                     binding.policy.navigationGeneration != value.optInt("navigationGeneration", -1)
                 ) {
@@ -759,16 +848,16 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 ) {
                     return
                 }
-                binding.textInputOcclusionProbe.accept(value)
+                binding.textInputOcclusionProbe?.accept(value)
             }
             "dom-probe-result" -> {
                 if (!BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) return
                 val binding = bindings[value.optString("token")] ?: return
-                if (binding.session.settings.usePrivateMode ||
+                if (binding.session.isPrivate ||
                     binding.handshake.publishedRevision != value.optLong("revision", -1) ||
                     binding.policy.navigationGeneration != value.optInt("navigationGeneration", -1)
                 ) return
-                binding.domProbe.accept(value)
+                binding.domProbe?.accept(value)
             }
             "failed" -> fail(IllegalStateException(value.optString("reason", "Privacy host failed")))
         }
@@ -786,7 +875,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 .put(
                     "performanceDiagnosticsEnabled",
                     GeckoPerformanceDiagnostics.isRecording &&
-                        !binding.session.settings.usePrivateMode,
+                        !binding.session.isPrivate,
                 ),
         )
     }
@@ -834,16 +923,18 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onResult: (TextInputOcclusionProbeResult) -> Unit,
     ) {
         val connectedPort = port
+        val probe = binding.textInputOcclusionProbe
         if (
             bindings[binding.token] !== binding ||
             failureDescription != null ||
             connectedPort == null ||
+            probe == null ||
             !binding.handshake.isReady
         ) {
             onResult(TextInputOcclusionProbeResult.NoFocusedTextInput)
             return
         }
-        binding.textInputOcclusionProbe.start(
+        probe.start(
             token = binding.token,
             revision = binding.handshake.publishedRevision,
             navigationGeneration = binding.policy.navigationGeneration,
@@ -1052,7 +1143,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
 
     private fun acceptInlineVideoState(value: JSONObject) {
         val binding = bindings[value.optString("token")] ?: return
-        if (binding.session.settings.usePrivateMode) return
+        if (binding.session.isPrivate) return
         val state = geckoInlineVideoStateFromMessage(
             message = value,
             currentRevision = binding.handshake.publishedRevision,
@@ -1079,7 +1170,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
     private fun acceptInlineVideoOpenRequest(value: JSONObject) {
         val binding = bindings[value.optString("token")] ?: return
         if (
-            binding.session.settings.usePrivateMode ||
+            binding.session.isPrivate ||
             !binding.policy.inlineMediaPlayerEnabled
         ) {
             cancelPendingInlineVideoOpen(binding)
@@ -1126,14 +1217,14 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 cancelPendingInlineVideoOpen(binding)
             }
         }.also { timeout ->
-            edge.postDelayed(timeout, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            edge.postDelayed(timeout, (deadline - edge.nowUptimeMillis()).coerceAtLeast(0))
         }
     }
 
     private fun acceptInlineVideoGestureHaptic(value: JSONObject) {
         val binding = bindings[value.optString("token")] ?: return
         if (
-            binding.session.settings.usePrivateMode ||
+            binding.session.isPrivate ||
             !binding.policy.inlineMediaPlayerEnabled ||
             !binding.handshake.isCurrentPolicyAcknowledged ||
             !binding.inlineVideoPresented
@@ -1175,7 +1266,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         val connectedPort = port
         if (
             bindings[binding.token] !== binding ||
-            binding.session.settings.usePrivateMode ||
+            binding.session.isPrivate ||
             connectedPort == null ||
             !binding.handshake.isCurrentPolicyAcknowledged ||
             !binding.pictureInPicturePlaybackExpected
@@ -1220,7 +1311,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         val connectedPort = port
         if (
             bindings[binding.token] !== binding ||
-            binding.session.settings.usePrivateMode ||
+            binding.session.isPrivate ||
             connectedPort == null ||
             !binding.handshake.isCurrentPolicyAcknowledged
         ) {
@@ -1402,18 +1493,30 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         binding.inlineVideoPresentationDeferredResult = null
     }
 
-    private fun runWhenReady(binding: Binding, action: () -> Unit) {
-        if (bindings[binding.token] !== binding) return
+    private fun runWhenReady(
+        binding: Binding,
+        onUnavailable: () -> Unit = {},
+        action: () -> Unit,
+    ) {
+        if (bindings[binding.token] !== binding) {
+            onUnavailable()
+            return
+        }
         failureDescription?.let { description ->
-            binding.failed?.invoke(description)
+            val onFailure = binding.failed
+            binding.failed = null
+            onFailure?.invoke(description)
+            onUnavailable()
             return
         }
         if (extensionRulesReady && hostPermissionsReady && webRtcPolicyReady) {
             action()
         } else {
-            pendingUntilReady += {
-                if (bindings[binding.token] === binding && failureDescription == null) action()
-            }
+            pendingUntilReady += PendingReadyAction(
+                binding = binding,
+                action = action,
+                onUnavailable = onUnavailable,
+            )
         }
     }
 
@@ -1498,7 +1601,13 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         edge.removeCallbacks(initializationTimeout)
         val actions = pendingUntilReady.toList()
         pendingUntilReady.clear()
-        actions.forEach { action -> action() }
+        actions.forEach { pending ->
+            if (bindings[pending.binding.token] === pending.binding && failureDescription == null) {
+                pending.action()
+            } else {
+                pending.onUnavailable()
+            }
+        }
         val callbacks = initializationCallbacks.toList()
         initializationCallbacks.clear()
         callbacks.forEach { callback -> callback(true) }
@@ -1522,6 +1631,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         if (failureDescription != null) return
         edge.removeCallbacks(initializationTimeout)
         edge.removeCallbacks(reconnectTimeout)
+        val pendingActions = pendingUntilReady.toList()
         pendingUntilReady.clear()
         val webRtcCallbacks = webRtcPolicyReadyCallbacks.toList()
         webRtcPolicyReadyCallbacks.clear()
@@ -1539,10 +1649,11 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         callbacks.forEach { callback -> callback(false) }
         val policyCallbacks = mutableListOf<() -> Unit>()
         val sessionCallbacks = mutableListOf<() -> Unit>()
-        val readerResults = bindings.values.mapNotNull { binding ->
+        val failureCallbacks = mutableListOf<(String) -> Unit>()
+        val readerResults = bindings.values.toList().mapNotNull { binding ->
             cancelPendingInlineVideoOpen(binding)
-            binding.domProbe.cancel()
-            binding.textInputOcclusionProbe.cancel()
+            binding.domProbe?.cancel()
+            binding.textInputOcclusionProbe?.cancel()
             cancelTimeout(binding)
             clearPictureInPicturePreparationRequest(binding)?.invoke(null)
             clearPictureInPictureRestorationRequest(binding)?.invoke(false)
@@ -1554,13 +1665,18 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
             sessionCallbacks += binding.sessionReadyCallbacks
             binding.sessionReadyCallbacks.clear()
             binding.bound = null
-            binding.failed?.invoke(description)
+            binding.failed?.let { onFailure ->
+                binding.failed = null
+                failureCallbacks += onFailure
+            }
             readerResult
         }
+        failureCallbacks.forEach { callback -> callback(description) }
         webRtcCallbacks.forEach { callback -> callback() }
         policyCallbacks.forEach { callback -> callback() }
         readerResults.forEach { result -> result(null) }
         sessionCallbacks.forEach { callback -> callback() }
+        pendingActions.forEach { pending -> pending.onUnavailable() }
         edge.logError(TAG, "Candy Privacy host unavailable", error)
     }
 
@@ -1626,7 +1742,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
                 extensionId = sender.webExtension.id,
                 environmentType = sender.environmentType,
                 expectedEnvironmentType = WebExtension.MessageSender.ENV_TYPE_EXTENSION,
-                hasExpectedSession = sender.session === binding.session,
+                hasExpectedSession = binding.session.matches(sender.session),
                 messageType = value?.optString("type"),
                 messageToken = value?.optString("token"),
                 expectedToken = binding.token,

@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.data
 
 import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.pm.PackageManager
@@ -44,36 +46,42 @@ class SnoozeWakeNotifierInstrumentedTest {
         val notificationId = SnoozeWakeNotifier.notificationId(tab.id)
         manager.cancel(notificationId)
 
-        assertTrue(notifier.notifyRestored(listOf(tab)))
+        var monitor: Instrumentation.ActivityMonitor? = null
+        var activity: Activity? = null
+        try {
+            assertTrue(notifier.notifyRestored(listOf(tab)))
 
-        val deadline = SystemClock.uptimeMillis() + 2_000L
-        var notification: Notification? = null
-        while (notification == null && SystemClock.uptimeMillis() < deadline) {
-            notification = manager.activeNotifications
-                .firstOrNull { it.id == notificationId }
-                ?.notification
-            if (notification == null) SystemClock.sleep(50L)
+            val deadline = SystemClock.uptimeMillis() + 2_000L
+            var notification: Notification? = null
+            while (notification == null && SystemClock.uptimeMillis() < deadline) {
+                notification = manager.activeNotifications
+                    .firstOrNull { it.id == notificationId }
+                    ?.notification
+                if (notification == null) SystemClock.sleep(50L)
+            }
+            assertNotNull(notification)
+            val posted = requireNotNull(notification)
+            assertEquals(SnoozeWakeNotifier.CHANNEL_ID, posted.channelId)
+            assertEquals(
+                context.getString(R.string.snooze_notification_title),
+                posted.extras.getString(Notification.EXTRA_TITLE),
+            )
+            assertEquals("Saved page", posted.extras.getString(Notification.EXTRA_TEXT))
+            assertNotNull(posted.contentIntent)
+            assertTrue(posted.flags and Notification.FLAG_AUTO_CANCEL != 0)
+
+            val registeredMonitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+            monitor = registeredMonitor
+            posted.contentIntent.send()
+            activity = instrumentation.waitForMonitorWithTimeout(registeredMonitor, 3_000L)
+            assertNotNull(activity)
+            val launched = requireNotNull(activity)
+            assertEquals(SnoozeWakeNotifier.ACTION_OPEN_RESTORED_TAB, launched.intent.action)
+            assertEquals(tab.id, launched.intent.getStringExtra(SnoozeWakeNotifier.EXTRA_TAB_ID))
+        } finally {
+            activity?.finish()
+            monitor?.let(instrumentation::removeMonitor)
+            manager.cancel(notificationId)
         }
-        assertNotNull(notification)
-        val posted = requireNotNull(notification)
-        assertEquals(SnoozeWakeNotifier.CHANNEL_ID, posted.channelId)
-        assertEquals(
-            context.getString(R.string.snooze_notification_title),
-            posted.extras.getString(Notification.EXTRA_TITLE),
-        )
-        assertEquals("Saved page", posted.extras.getString(Notification.EXTRA_TEXT))
-        assertNotNull(posted.contentIntent)
-        assertTrue(posted.flags and Notification.FLAG_AUTO_CANCEL != 0)
-
-        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
-        posted.contentIntent.send()
-        val activity = instrumentation.waitForMonitorWithTimeout(monitor, 3_000L)
-        assertNotNull(activity)
-        assertEquals(SnoozeWakeNotifier.ACTION_OPEN_RESTORED_TAB, activity.intent.action)
-        assertEquals(tab.id, activity.intent.getStringExtra(SnoozeWakeNotifier.EXTRA_TAB_ID))
-        activity.finish()
-        instrumentation.removeMonitor(monitor)
-
-        manager.cancel(notificationId)
     }
 }

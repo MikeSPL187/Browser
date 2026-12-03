@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.browser.gecko
 
 import android.Manifest
+import android.app.Activity
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,11 +13,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import dev.sk2andy.materialbrowser.MainActivity
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.permissions.PermissionOrigin
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import org.mozilla.geckoview.WebNotification
 import org.mozilla.geckoview.WebNotificationDelegate
 
@@ -31,6 +37,7 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
 
     init {
         current = this
+        registerActivityClickObserver(appContext)
     }
 
     override fun onShowNotification(notification: WebNotification) {
@@ -84,8 +91,8 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(Notification.BigTextStyle().bigText(body))
-                .setContentIntent(actionIntent(id, ACTION_CLICK))
-                .setDeleteIntent(actionIntent(id, ACTION_DISMISS))
+                .setContentIntent(clickIntent(id))
+                .setDeleteIntent(dismissIntent(id))
                 .setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .build()
@@ -112,13 +119,30 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
         }
     }
 
-    private fun actionIntent(id: Int, action: String): PendingIntent =
+    /**
+     * Launches [MainActivity] directly (no BroadcastReceiver trampoline, which Android 12+ blocks).
+     * [registerActivityClickObserver] delivers the notification click when [MainActivity] resumes.
+     */
+    private fun clickIntent(id: Int): PendingIntent =
+        PendingIntent.getActivity(
+            appContext,
+            id,
+            Intent(appContext, MainActivity::class.java)
+                .setAction(ACTION_CLICK)
+                .setData(Uri.parse("candy-web-notification://$id/$ACTION_CLICK"))
+                .putExtra(EXTRA_ID, id)
+                .putExtra(EXTRA_CLICK_TOKEN, clickToken)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun dismissIntent(id: Int): PendingIntent =
         PendingIntent.getBroadcast(
             appContext,
             id,
             Intent(appContext, GeckoWebNotificationReceiver::class.java)
-                .setAction(action)
-                .setData(Uri.parse("candy-web-notification://$id/$action"))
+                .setAction(ACTION_DISMISS)
+                .setData(Uri.parse("candy-web-notification://$id/$ACTION_DISMISS"))
                 .putExtra(EXTRA_ID, id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -136,23 +160,66 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
         private const val TAG = "gecko_web_notification"
         private const val MAX_TEXT_LENGTH = 512
         private const val MAX_ACTIVE_NOTIFICATIONS = 64
-        private const val ACTION_CLICK = "dev.sk2andy.materialbrowser.WEB_NOTIFICATION_CLICK"
-        private const val ACTION_DISMISS = "dev.sk2andy.materialbrowser.WEB_NOTIFICATION_DISMISS"
-        private const val EXTRA_ID = "web_notification_id"
+        internal const val ACTION_CLICK = "dev.sk2andy.materialbrowser.WEB_NOTIFICATION_CLICK"
+        internal const val ACTION_DISMISS = "dev.sk2andy.materialbrowser.WEB_NOTIFICATION_DISMISS"
+        internal const val EXTRA_ID = "web_notification_id"
+        internal const val EXTRA_CLICK_TOKEN = "web_notification_click_token"
 
+        private val clickToken: String = UUID.randomUUID().toString()
         private var current: GeckoWebNotificationPresenter? = null
+        private val activityObserverRegistered = AtomicBoolean(false)
+
+        internal fun isAuthorizedClickToken(
+            providedToken: String?,
+            expectedToken: String = clickToken,
+        ): Boolean {
+            if (providedToken.isNullOrEmpty() || expectedToken.isEmpty()) return false
+            return MessageDigest.isEqual(
+                providedToken.toByteArray(Charsets.UTF_8),
+                expectedToken.toByteArray(Charsets.UTF_8),
+            )
+        }
+
+        private fun registerActivityClickObserver(appContext: Context) {
+            val application = appContext as? Application ?: return
+            if (!activityObserverRegistered.compareAndSet(false, true)) return
+            application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    handleActivityIntent(activity)
+                }
+
+                override fun onActivityResumed(activity: Activity) {
+                    handleActivityIntent(activity)
+                }
+
+                override fun onActivityStarted(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            })
+        }
+
+        private fun handleActivityIntent(activity: Activity) {
+            if (activity !is MainActivity) return
+            val intent = activity.intent ?: return
+            if (intent.action != ACTION_CLICK) return
+            val hasId = intent.hasExtra(EXTRA_ID)
+            val providedToken = intent.getStringExtra(EXTRA_CLICK_TOKEN)
+            val copy = if (hasId) Intent(intent) else null
+            intent.removeExtra(EXTRA_ID)
+            intent.removeExtra(EXTRA_CLICK_TOKEN)
+            if (copy == null || !isAuthorizedClickToken(providedToken)) return
+            receive(activity, copy)
+        }
 
         fun receive(context: Context, intent: Intent) {
             val id = intent.getIntExtra(EXTRA_ID, -1)
             if (id < 0) return
             val clicked = intent.action == ACTION_CLICK
+            if (clicked && !isAuthorizedClickToken(intent.getStringExtra(EXTRA_CLICK_TOKEN))) return
             if (current?.onAction(id, clicked) == true) return
             context.getSystemService(NotificationManager::class.java).cancel(TAG, id)
-            if (clicked) {
-                val openApp = Intent(context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                runCatching { context.startActivity(openApp) }
-            }
         }
     }
 }

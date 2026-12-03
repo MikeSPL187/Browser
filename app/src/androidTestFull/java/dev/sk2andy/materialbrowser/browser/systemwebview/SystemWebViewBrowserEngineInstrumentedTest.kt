@@ -35,6 +35,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -67,7 +68,6 @@ class SystemWebViewBrowserEngineInstrumentedTest {
                 AndroidBrowserEngineKind.SystemWebView.stableId,
             )
             .commit()
-        GeckoRuntimeOwner.resetForTesting()
     }
 
     @After
@@ -80,11 +80,14 @@ class SystemWebViewBrowserEngineInstrumentedTest {
                 .clear()
                 .commit()
         }
-        GeckoRuntimeOwner.resetForTesting()
     }
 
     @Test
     fun selectedTabUsesSystemWebViewWithoutStartingGecko() {
+        assumeFalse(
+            "Requires a fresh process without an existing GeckoRuntime",
+            GeckoRuntimeOwner.hasRuntimeForTesting(),
+        )
         composeRule.runOnIdle {
             val activity = composeRule.activity
             val browserController = BrowserController(activity)

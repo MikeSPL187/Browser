@@ -255,6 +255,21 @@ class ExtensionHostCoordinatorTest {
         assertEquals(UserScriptSaveOutcome.LimitReached, limitOutcome)
 
         // Frame scope rejects scopes wider than declaredFrameScope and succeeds as no-op when unchanged.
+        var sameOriginResult: Boolean? = null
+        harness.coordinator.setUserScriptFrameScope("s-top", ToppingFrameScope.SameOrigin) {
+            sameOriginResult = it
+        }
+        assertEquals(false, sameOriginResult)
+        var allMatchingResult: Boolean? = null
+        harness.coordinator.setUserScriptFrameScope("s-top", ToppingFrameScope.AllMatching) {
+            allMatchingResult = it
+        }
+        assertEquals(false, allMatchingResult)
+        assertEquals(
+            ToppingFrameScope.Top,
+            harness.userScripts.first { it.id == "s-top" }.allowedFrameScope,
+        )
+
         var sameScopeResult: Boolean? = null
         harness.coordinator.setUserScriptFrameScope("s-top", script.allowedFrameScope) {
             sameScopeResult = it

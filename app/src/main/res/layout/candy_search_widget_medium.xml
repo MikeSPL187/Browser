@@ -54,6 +54,7 @@
             android:id="@+id/candy_widget_profile_one"
             android:layout_width="36dp"
             android:layout_height="36dp"
+            android:contentDescription="@string/cd_profile"
             android:padding="6dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_workspace_home" />
@@ -62,6 +63,7 @@
             android:id="@+id/candy_widget_profile_two"
             android:layout_width="36dp"
             android:layout_height="36dp"
+            android:contentDescription="@string/cd_profile"
             android:padding="6dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_workspace_work" />

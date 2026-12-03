@@ -99,7 +99,8 @@
       if (pageHost && filter.excluded.some((page) => hostPatternMatches(pageHost, page))) return false;
       if (filter.party !== "*") {
         if (!pageHost) return false;
-        const thirdParty = registrableDomain(requestHost) !== registrableDomain(pageHost);
+        const thirdParty = (registrableDomain(requestHost) || requestHost) !==
+          (registrableDomain(pageHost) || pageHost);
         if (filter.party === "3" ? !thirdParty : thirdParty) return false;
       }
       if (filter.regExp === null) filter.regExp = patternToRegExp(filter.pattern) || false;

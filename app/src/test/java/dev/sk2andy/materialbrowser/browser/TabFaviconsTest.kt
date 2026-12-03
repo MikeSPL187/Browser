@@ -130,17 +130,23 @@ class TabFaviconsTest {
 
     @Test
     fun clearingDataDropsEverythingAndLateArrivalsToo() {
+        favicons.scheduleFetch("a", page)
+        assertEquals(1, pendingFetches.size)
+        val (shouldFetch, onFetched) = pendingFetches.single()
         favicons.onEngineIcon("a", "session-a", page, Icon("a"))
-        favicons.scheduleFetch("a", "https://news.example/story")
         favicons.restore(setOf("a"))
 
         favicons.clearAll()
-        val late = Icon("late")
-        pendingRestores.single()("a", late)
+        assertTrue(!shouldFetch())
+        val lateRestore = Icon("late-restore")
+        pendingRestores.single()("a", lateRestore)
+        val lateFetch = Icon("late-fetch")
+        onFetched(lateFetch)
         runMainThread()
 
         assertTrue(images.isEmpty())
         assertTrue(saved.isEmpty())
-        assertTrue(late.recycled)
+        assertTrue(lateRestore.recycled)
+        assertTrue(lateFetch.recycled)
     }
 }

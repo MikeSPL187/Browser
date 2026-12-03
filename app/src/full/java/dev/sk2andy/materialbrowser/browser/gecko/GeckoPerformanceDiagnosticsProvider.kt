@@ -16,10 +16,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** Shell-only local export; disabled through the manifest in normal APKs. */
 class GeckoPerformanceDiagnosticsProvider : ContentProvider() {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private data class DomCommand(val id: Long = 0, val status: String = "idle")
     private val domRequestIds = AtomicLong()
     @Volatile
-    private var domCommand = DomCommand()
+    private var domCommand = GeckoDomCommandState()
 
     override fun onCreate(): Boolean {
         context?.let(GeckoPerformanceDiagnostics::initialize)
@@ -43,10 +42,11 @@ class GeckoPerformanceDiagnosticsProvider : ContentProvider() {
                 "discard" -> {
                     GeckoPerformanceDiagnostics.discard(applicationContext)
                     GeckoDomDiagnostics.discard()
+                    domCommand = GeckoDomCommandState()
                 }
                 "dom-probe" -> {
                     val outcome = GeckoDomDiagnostics.request(domRequestId)
-                    domCommand = DomCommand(domRequestId, if (outcome == "busy") "busy" else "accepted")
+                    domCommand = GeckoDomCommandRules.record(domCommand, domRequestId, outcome)
                 }
             }
             GeckoPerformanceDiagnostics.profilerActive()
@@ -127,5 +127,26 @@ class GeckoPerformanceDiagnosticsProvider : ContentProvider() {
         putString("domCommandStatus", command.status)
         putLong("domResultId", dom.requestId)
         if (command.id == dom.requestId) dom.payload?.let { putString("domPayload", it) }
+    }
+}
+
+internal data class GeckoDomCommandState(
+    val id: Long = 0,
+    val status: String = "idle",
+)
+
+internal object GeckoDomCommandRules {
+    /**
+     * Preserves the active in-flight command id when a concurrent `dom-probe` returns `"busy"`,
+     * so `dom-probe-status` still returns `domPayload` once the active probe finishes.
+     */
+    fun record(
+        current: GeckoDomCommandState,
+        requestId: Long,
+        outcome: String,
+    ): GeckoDomCommandState = if (outcome == "busy") {
+        current.copy(status = "busy")
+    } else {
+        GeckoDomCommandState(id = requestId, status = "accepted")
     }
 }

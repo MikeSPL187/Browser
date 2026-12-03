@@ -8,8 +8,10 @@ package dev.sk2andy.materialbrowser.autofill
 
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VolaAutofillMatchRulesTest {
@@ -191,5 +193,168 @@ class VolaAutofillMatchRulesTest {
                 hasValidTarget = true,
             ),
         )
+    }
+
+    @Test
+    fun `resolveTarget rejects spoofed webDomain from untrusted or wrong-certificate callers`() {
+        val chromeDigest = "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"
+        val firefoxDigest = "A7:8B:62:A5:16:5B:44:94:B2:FE:AD:9E:76:A2:80:D2:2D:93:7F:EE:62:51:AE:CE:59:94:46:B2:EA:31:9B:04"
+        val attackerDigest = "0000000000000000000000000000000000000000000000000000000000000000"
+        val volaPackage = "io.github.mikespl187.vola"
+
+        fun webForm(callingPackage: String?) = ParsedAutofillForm(
+            usernameIds = listOf("u"),
+            passwordIds = listOf("p"),
+            webDomain = "accounts.google.com",
+            webScheme = "https",
+            packageName = callingPackage,
+        )
+
+        // Malicious native app spoofing webDomain with no cert or any cert -> rejected!
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm("com.attacker.phish"),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = setOf(attackerDigest),
+            ),
+        )
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm("com.attacker.phish"),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = setOf(chromeDigest),
+            ),
+        )
+        // Missing calling package -> rejected!
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm(null),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = setOf(chromeDigest),
+            ),
+        )
+        // Known browser package name with wrong or missing signing digest -> rejected!
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm("com.android.chrome"),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = setOf(attackerDigest),
+            ),
+        )
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm("com.android.chrome"),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = emptySet(),
+            ),
+        )
+        // Multi-signer APK mixing a trusted cert with an untrusted co-signer -> rejected!
+        assertNull(
+            AutofillMatchRules.resolveTarget(
+                form = webForm("com.android.chrome"),
+                selfPackageName = volaPackage,
+                callingSigningDigestsSha256 = setOf(chromeDigest, attackerDigest),
+                hasMultipleSigners = true,
+            ),
+        )
+
+        // Verified Chrome and Firefox (including colon-formatted uppercase digest) -> accepted!
+        val chromeTarget = AutofillMatchRules.resolveTarget(
+            form = webForm("com.android.chrome"),
+            selfPackageName = volaPackage,
+            callingSigningDigestsSha256 = setOf(chromeDigest),
+        )
+        assertEquals(AutofillTarget.Web("accounts.google.com", "google.com"), chromeTarget)
+
+        val firefoxTarget = AutofillMatchRules.resolveTarget(
+            form = webForm("org.mozilla.firefox"),
+            selfPackageName = volaPackage,
+            callingSigningDigestsSha256 = setOf(firefoxDigest),
+        )
+        assertEquals(AutofillTarget.Web("accounts.google.com", "google.com"), firefoxTarget)
+
+        // Vola itself -> accepted for HTTPS webDomain (even without external cert lookup).
+        val selfTarget = AutofillMatchRules.resolveTarget(
+            form = webForm(volaPackage),
+            selfPackageName = volaPackage,
+        )
+        assertEquals(AutofillTarget.Web("accounts.google.com", "google.com"), selfTarget)
+
+        // Native app WITHOUT webDomain still resolves strictly as AndroidApp.
+        val nativeForm = ParsedAutofillForm(
+            usernameIds = listOf("u"),
+            passwordIds = listOf("p"),
+            webDomain = null,
+            webScheme = null,
+            packageName = "com.example.chat",
+        )
+        assertEquals(
+            AutofillTarget.AndroidApp("com.example.chat", "androidapp://com.example.chat"),
+            AutofillMatchRules.resolveTarget(nativeForm, selfPackageName = volaPackage),
+        )
+
+        // Pure helper rejects malformed digests.
+        assertNull(TrustedAutofillBrowsers.normalizeDigest("not-a-sha256"))
+        assertFalse(
+            TrustedAutofillBrowsers.isTrustedWebDomainCaller(
+                callingPackageName = "com.android.chrome",
+                callingSigningDigestsSha256 = setOf("short"),
+                selfPackageName = volaPackage,
+            ),
+        )
+        assertTrue(
+            TrustedAutofillBrowsers.isTrustedWebDomainCaller(
+                callingPackageName = volaPackage,
+                callingSigningDigestsSha256 = emptySet(),
+                selfPackageName = volaPackage,
+            ),
+        )
+    }
+
+    @Test
+    fun `registrableDomain uses full PSL to isolate multi-tenant shared hosting and ccTLD tenants`() {
+        // 3-label private suffix: s3.amazonaws.com
+        val s3Victim = login("s3-victim", "https://victim.s3.amazonaws.com", "victim")
+        val s3AttackerTarget = AutofillMatchRules.resolveWebTarget("attacker.s3.amazonaws.com", "https")!!
+        assertEquals("attacker.s3.amazonaws.com", s3AttackerTarget.registrableDomain)
+        assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(s3Victim), s3AttackerTarget))
+        assertNull(AutofillMatchRules.registrableDomain("s3.amazonaws.com"))
+
+        // Private multi-tenant suffixes listed in Mozilla PSL (absent from the old hardcoded set)
+        listOf(
+            "blogspot.com",
+            "herokuapp.com",
+            "firebaseapp.com",
+            "duckdns.org",
+        ).forEach { suffix ->
+            assertNull("PSL root $suffix must return null", AutofillMatchRules.registrableDomain(suffix))
+            val victimLogin = login("v-$suffix", "https://victim.$suffix", "victim")
+            val attackerTarget = AutofillMatchRules.resolveWebTarget("attacker.$suffix", "https")!!
+            assertEquals("attacker.$suffix", attackerTarget.registrableDomain)
+            assertEquals(
+                "Tenants on $suffix must stay isolated",
+                emptyList<VaultLogin>(),
+                AutofillMatchRules.matchingLogins(listOf(victimLogin), attackerTarget),
+            )
+        }
+
+        // ccTLD second-level public suffixes absent from the old hardcoded set
+        listOf("com.vn", "co.id", "com.my", "edu.cn").forEach { suffix ->
+            assertNull("ccTLD suffix $suffix must return null", AutofillMatchRules.registrableDomain(suffix))
+            val bankLogin = login("bank-$suffix", "https://bank.$suffix", "alice")
+            val bankSub = AutofillMatchRules.resolveWebTarget("auth.bank.$suffix", "https")!!
+            val attackerSite = AutofillMatchRules.resolveWebTarget("attacker.$suffix", "https")!!
+            assertEquals("bank.$suffix", bankSub.registrableDomain)
+            assertEquals(listOf("bank-$suffix"), AutofillMatchRules.matchingLogins(listOf(bankLogin), bankSub).map(VaultLogin::id))
+            assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(bankLogin), attackerSite))
+        }
+
+        // Unlisted TLD returns null registrableDomain -> exact host still matches, sibling subdomain does not.
+        assertNull(AutofillMatchRules.registrableDomain("app.corp.invalid"))
+        val exactUnlisted = login("u1", "https://app.corp.invalid", "alice")
+        val exactTarget = AutofillMatchRules.resolveWebTarget("app.corp.invalid", "https")!!
+        val siblingTarget = AutofillMatchRules.resolveWebTarget("other.corp.invalid", "https")!!
+        assertEquals(listOf("u1"), AutofillMatchRules.matchingLogins(listOf(exactUnlisted), exactTarget).map(VaultLogin::id))
+        assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(exactUnlisted), siblingTarget))
     }
 }

@@ -175,12 +175,17 @@ class SplitViewSessionCoordinatorTest {
 
         // System WebView transient appearance recreation preserves Bundle in memory and restores it.
         harness.usesGeckoEngine = false
+        harness.restoreTransientOnEnsure = true
         val bundle = allocateStub(Bundle::class.java)
         val wvSession = FakeSessionPort("reg-1", transientBundle = bundle)
         harness.sessions["reg-1"] = wvSession
         harness.coordinator.recreateSystemWebViewSessionsForAppearance()
         assertEquals(listOf("reg-1"), harness.closedSessions)
         assertTrue("reg-1" in harness.ensuredSessions)
+        assertEquals(listOf(true), harness.transientRestoreOutcomes)
+        val recreatedSession = requireNotNull(harness.sessions["reg-1"])
+        assertEquals(1, recreatedSession.restoredBundles.size)
+        assertTrue(recreatedSession.restoredBundles.single() === bundle)
 
         val wvRestoring = FakeSessionPort("reg-1")
         var wvRestored: Boolean? = null
@@ -226,6 +231,8 @@ class SplitViewSessionCoordinatorTest {
         var extraProtected = emptySet<String>()
         var selectedTabId = ""
         var usesGeckoEngine = true
+        var restoreTransientOnEnsure = false
+        val transientRestoreOutcomes = mutableListOf<Boolean>()
         var residentTabLimit = 4
         var engineViewRevisionBumps = 0
         var windowInsetsDispatches = 0
@@ -236,7 +243,7 @@ class SplitViewSessionCoordinatorTest {
         val geckoRepo = createGeckoRepo(geckoExecutor)
         val webViewRepo = createWebViewRepo(webViewExecutor)
 
-        val host = object : SplitViewSessionCoordinator.Host {
+        val host: SplitViewSessionCoordinator.Host = object : SplitViewSessionCoordinator.Host {
             override val isDestroyed: Boolean = false
             override val usesGeckoEngine: Boolean get() = this@Harness.usesGeckoEngine
             override val isActivityResumed: Boolean = true
@@ -272,7 +279,20 @@ class SplitViewSessionCoordinatorTest {
             }
             override fun ensureEngineSession(tabId: String): AndroidBrowserEngineSessionPort {
                 ensuredSessions += tabId
-                return sessions.getOrPut(tabId) { FakeSessionPort(tabId) }
+                val session = sessions.getOrPut(tabId) { FakeSessionPort(tabId) }
+                if (restoreTransientOnEnsure) {
+                    tab(tabId)?.let { currentTab ->
+                        coordinator.restoreOrLoadSessionState(
+                            tab = currentTab,
+                            canRestorePersisted = false,
+                            replacesInitialAmpUrl = false,
+                            session = session,
+                            canApplyAsync = { true },
+                            onComplete = { restored -> transientRestoreOutcomes += restored },
+                        )
+                    }
+                }
+                return session
             }
             override fun markTabStoppedLoading(tabId: String) {
                 stoppedLoadingTabs += tabId
@@ -286,7 +306,7 @@ class SplitViewSessionCoordinatorTest {
             override fun removeCallbacks(task: Runnable) = Unit
         }
 
-        val coordinator = SplitViewSessionCoordinator(
+        val coordinator: SplitViewSessionCoordinator = SplitViewSessionCoordinator(
             appContext = allocateStub(StubContext::class.java),
             host = host,
             geckoSessionStateStore = geckoRepo,
@@ -318,6 +338,7 @@ class SplitViewSessionCoordinatorTest {
     ) : AndroidBrowserEngineSessionPort {
         val activeChanges = mutableListOf<Boolean>()
         val restoredEncodedStates = mutableListOf<String>()
+        val restoredBundles = mutableListOf<Bundle>()
 
         override fun execute(command: BrowserEngineCommand) = Unit
         override fun setActive(active: Boolean) {
@@ -335,7 +356,10 @@ class SplitViewSessionCoordinatorTest {
                 restoredEncodedStates += state.payload
                 true
             }
-            is EngineSessionState.PlatformBundle -> true
+            is EngineSessionState.PlatformBundle -> {
+                restoredBundles += state.bundle
+                true
+            }
         }
         override fun setMediaStateListener(listener: GeckoMediaSessionStateListener?) = Unit
         override fun setScrollListener(listener: BrowserEngineScrollListener?) = Unit

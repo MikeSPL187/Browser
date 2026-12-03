@@ -185,6 +185,34 @@ class AdvancedFilterRulesTest {
     }
 
     @Test
+    fun `end-anchored wildcard patterns backtrack across earlier suffix matches`() {
+        assertTrue(CandyUrlPattern.matches("/a.js/b.js", "|/*.js|"))
+        assertTrue(CandyUrlPattern.matches("/v1.js/sub/bundle.js", "|/*.js|"))
+        assertTrue(CandyUrlPattern.matches("/a.gif/b.gif", "|/*.gif|"))
+        assertTrue(CandyUrlPattern.matches("/a.php/b.php", "|/*.php|"))
+        assertFalse(CandyUrlPattern.matches("/a.js/b.css", "|/*.js|"))
+        assertFalse(CandyUrlPattern.matches("/a.js/b.js", "|/a.js|"))
+        assertTrue(CandyUrlPattern.matches("/a.js/b.js", "|/*|"))
+        assertTrue(CandyUrlPattern.matches("/a.js/b.js", "|/*.js^|"))
+
+        val rules = parse(
+            rule("B", "N", "cdn.example", "|/*.js|"),
+        )
+        assertTrue(
+            rules.shouldBlockRequest(
+                "https://cdn.example/v1.js/bundle.js",
+                "https://news.example/story",
+            ),
+        )
+        assertFalse(
+            rules.shouldBlockRequest(
+                "https://cdn.example/v1.js/style.css",
+                "https://news.example/story",
+            ),
+        )
+    }
+
+    @Test
     fun `excluded page and wildcard tld stay bounded`() {
         val rules = parse(
             rule(

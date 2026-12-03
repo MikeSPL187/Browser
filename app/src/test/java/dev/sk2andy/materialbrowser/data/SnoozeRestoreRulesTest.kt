@@ -356,18 +356,20 @@ class SnoozeRestoreRulesTest {
         )
 
         val restored = restore(emptyList(), listOf(failed), now = 100L).tabs.single()
-        val undone = SnoozeUndoRules.undo(
-            tabs = listOf(BrowserTab("active", 1L)),
-            selectedTabId = "active",
-            snoozedTabs = listOf(failed),
-            token = token,
-            maxTabs = 12,
-        )?.restoredTab
+        val undone = requireNotNull(
+            SnoozeUndoRules.undo(
+                tabs = listOf(BrowserTab("active", 1L)),
+                selectedTabId = "active",
+                snoozedTabs = listOf(failed),
+                token = token,
+                maxTabs = 12,
+            ),
+        ).restoredTab
 
         listOf(restored, undone).forEach { tab ->
-            assertEquals(null, tab?.error)
-            assertEquals(null, tab?.httpStatusCode)
-            assertEquals(null, tab?.failureKind)
+            assertEquals(null, tab.error)
+            assertEquals(null, tab.httpStatusCode)
+            assertEquals(null, tab.failureKind)
         }
     }
 

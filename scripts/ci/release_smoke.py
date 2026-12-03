@@ -18,6 +18,7 @@ hang is never counted as a crash of the browser.
 import argparse
 import dataclasses
 import os
+import re
 import subprocess
 import sys
 import time
@@ -33,14 +34,14 @@ SITES = (
     ("VK ID", "https://id.vk.ru/"),
     ("VK", "https://vk.com/"),
     ("Почта Mail", "https://account.mail.ru/login"),
-    ("YouTube", "https://m.youtube.com/"),
     ("Сбербанк Онлайн", "https://online.sberbank.ru/"),
     ("Т-Банк", "https://www.tbank.ru/login/"),
     ("ВТБ Онлайн", "https://online.vtb.ru/"),
     ("Госуслуги", "https://www.gosuslugi.ru/"),
     ("Яндекс", "https://ya.ru/"),
     ("Википедия", "https://ru.wikipedia.org/"),
-    # Last: video on the emulator's software GPU is the heaviest page and has stalled the emulator.
+    # Last: software-GPU media pages are the heaviest and have stalled SwiftShader HALs on following sites.
+    ("YouTube", "https://m.youtube.com/"),
     ("YouTube: видео", "https://www.youtube.com/watch?v=jNQXAC9IVRw"),
 )
 
@@ -277,9 +278,23 @@ def system_restart(before, after):
 
 
 def focus_lines(dump):
-    """Which window has the focus and which app is in front, from `dumpsys window windows`."""
+    """Which window has the focus and which app is in front, from `dumpsys window displays`."""
     return "\n".join(line.strip() for line in dump.splitlines()
                      if "mCurrentFocus" in line or "mFocusedApp" in line)
+
+
+def has_content_process(ps_output, package):
+    """Whether `ps` lists a Gecko content process (`:tab...` or GeckoView 159+ `:sandboxed_tab...`)."""
+    return bool(re.search(rf"(?m)(?:^|\s){re.escape(package)}:(?:sandboxed_)?tab\S*", ps_output))
+
+
+def format_crash_log(crash_log, head=25, tail=25):
+    """Keeps both the exception header and the tail so StackOverflowError headers are never clipped."""
+    lines = crash_log.strip().splitlines()
+    if len(lines) <= head + tail:
+        return lines
+    omitted = len(lines) - head - tail
+    return [*lines[:head], f"... ({omitted} lines omitted) ...", *lines[-tail:]]
 
 
 def wait_until_responsive(timeout=90, probe_timeout=5, pause=5, clock=time.monotonic, sleep=time.sleep):
@@ -313,9 +328,9 @@ def check_site(package, name, url, settle):
     if restart:
         raise EmulatorStuck(restart)
     alive = bool(adb("shell", "pidof", package).strip())
-    # Gecko renders pages in "<package>:tabN"; without one the page never started loading.
+    # Gecko renders pages in "<package>:tabN" or "<package>:sandboxed_tab..."; without one the page never started loading.
     # No screencap here: on the emulator's software GPU it hangs the system while a video plays.
-    loaded = f"{package}:tab" in adb("shell", "ps", "-A", "-o", "NAME")
+    loaded = has_content_process(adb("shell", "ps", "-A", "-o", "NAME"), package)
     crash_log = adb("logcat", "-d", "-b", "crash")
     tombstone = newest_tombstone(before) if not alive or crash_log.strip() else ""
     result = SiteResult(name, url, alive, crash_log, tombstone, loaded=loaded, start_output=start_output.strip())
@@ -325,7 +340,10 @@ def check_site(package, name, url, settle):
         result.exit_info = exit_reasons(adb("shell", "dumpsys", "activity", "exit-info", package))
         result.system_log = system_log_tail(adb("logcat", "-d", "-b", "main,system,events", "-t", "2000"), package)
     if result.unopened:
-        result.screen = focus_lines(adb("shell", "dumpsys", "window", "windows"))
+        result.screen = (
+            focus_lines(adb("shell", "dumpsys", "window", "displays"))
+            or focus_lines(adb("shell", "dumpsys", "window", "windows"))
+        )
         result.system_log = system_log_tail(adb("logcat", "-d", "-b", "main,system", "-t", "2000"), package)
     if name in HEAVY_SITES:
         # Stop the video before the next site, and give the emulator time to catch up.
@@ -374,9 +392,9 @@ def report(results, version, aborted=""):
         lines += ["", f"### {result.name}", f"`{result.url}`", ""]
         for number, block in enumerate(result.symbolicated, start=1):
             lines += [f"Стек {number} (расшифровка symbolication.services.mozilla.com):", "```", *block, "```"]
-        tail = result.crash_log.strip().splitlines()[-40:]
-        if tail:
-            lines += ["<details><summary>Журнал сбоев (logcat -b crash)</summary>", "", "```", *tail, "```",
+        crash_lines = format_crash_log(result.crash_log)
+        if crash_lines:
+            lines += ["<details><summary>Журнал сбоев (logcat -b crash)</summary>", "", "```", *crash_lines, "```",
                       "</details>"]
         if result.quiet_death:
             lines += ["Процесс завершился без журнала сбоев.", ""]

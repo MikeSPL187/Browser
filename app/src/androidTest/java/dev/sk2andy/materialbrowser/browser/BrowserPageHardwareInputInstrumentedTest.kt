@@ -14,15 +14,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sk2andy.materialbrowser.BuildConfig
 import dev.sk2andy.materialbrowser.MainActivity
+import dev.sk2andy.materialbrowser.awaitWindowFocusForTests
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.GestureOnboardingStore
 import dev.sk2andy.materialbrowser.data.ReleaseNotesStore
+import dev.sk2andy.materialbrowser.dismissNotRespondingDialogForTests
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import org.junit.After
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,11 +86,15 @@ class BrowserPageHardwareInputInstrumentedTest {
             Intent(context, MainActivity::class.java).setAction(TEST_ACTIVITY_ACTION),
         ).use { scenario ->
             awaitEngineView(scenario)
+            var activityRef: MainActivity? = null
             scenario.onActivity { activity ->
+                activityRef = activity
                 activity.browserControllerForTesting().requestSelectedBrowserEngineFocus()
             }
             instrumentation.waitForIdleSync()
             SystemClock.sleep(PAGE_LAYOUT_SETTLE_MILLIS)
+            dismissNotRespondingDialogForTests()
+            awaitWindowFocusForTests(requireNotNull(activityRef))
             injectHardwareKey(KeyEvent.KEYCODE_A)
             awaitCondition("$engineKind page did not receive hardware keyboard input") {
                 selectedTitle(scenario) == TYPED_TITLE
@@ -105,6 +112,10 @@ class BrowserPageHardwareInputInstrumentedTest {
             awaitEngineView(scenario)
             SystemClock.sleep(PAGE_LAYOUT_SETTLE_MILLIS)
             focusNonBrowserView(scenario)
+            var activityRef: MainActivity? = null
+            scenario.onActivity { activityRef = it }
+            dismissNotRespondingDialogForTests()
+            awaitWindowFocusForTests(requireNotNull(activityRef))
             injectHeldHardwareKey(KeyEvent.KEYCODE_A)
             try {
                 awaitCondition("$engineKind page did not receive the first hardware letter") {
@@ -144,11 +155,14 @@ class BrowserPageHardwareInputInstrumentedTest {
     }
 
     private fun configureSession(engineKind: AndroidBrowserEngineKind, url: String) {
+        if (engineKind == AndroidBrowserEngineKind.GeckoView) {
+            assumeTrue(!BuildConfig.SYSTEM_WEBVIEW_ONLY)
+        }
         preferences.edit().clear().commit()
         GestureOnboardingStore(context).markCompleted()
         BrowserSessionStore(context).apply {
             saveStartupAnimationEnabled(false)
-            saveAndroidBrowserEngineKind(engineKind)
+            assertTrue(saveAndroidBrowserEngineKind(engineKind))
             val tab = BrowserTab(
                 id = "hardware-input-fixture",
                 lastAccessedAt = System.currentTimeMillis(),

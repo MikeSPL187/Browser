@@ -1,5 +1,6 @@
 package dev.sk2andy.materialbrowser.browser.credentials
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IdentityCredentialPromptsTest {
+    @After
+    fun tearDown() {
+        IdentityCredentialPrompts.current?.let { request ->
+            IdentityCredentialPrompts.answer(request.id, null)
+        }
+        IdentityCredentialPrompts.detach(WINDOW)
+    }
     @Test
     fun `a new question dismisses the one before and each is answered once`() {
         val answers = mutableListOf<Pair<Long, Int?>>()

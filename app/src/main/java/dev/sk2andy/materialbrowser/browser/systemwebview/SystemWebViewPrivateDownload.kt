@@ -7,10 +7,12 @@ import android.os.Looper
 import dev.sk2andy.materialbrowser.browser.downloads.CandyDownloadNotifier
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadMetadataDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamEntry
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferMetadata
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferStart
 import dev.sk2andy.materialbrowser.browser.engine.MediaStoreDownloadStreamSink
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
@@ -24,7 +26,9 @@ import java.net.URI
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** What a WebView download sends: the cookies are read again for every hop. */
@@ -37,6 +41,8 @@ internal data class SystemWebViewPrivateDownloadRequest(
     val cookiesFor: (String) -> String?,
     val referrer: String? = null,
     val isPrivate: Boolean = true,
+    val contentDisposition: String? = null,
+    val reportedMimeType: String? = null,
 )
 
 /**
@@ -70,7 +76,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
         val id = DownloadRuntimeRegistry.nextTransferId()
         val cancelled = AtomicBoolean(false)
         if (detached || io.isShutdown || runCatching { io.execute { transfer(id, request, listener, cancelled) } }.isFailure) {
-            dispatch { listener.onFailed(GeckoDownloadFailure.Cancelled) }
+            mainHandler.post { listener.onFailed(GeckoDownloadFailure.Cancelled) }
         }
         return GeckoDownloadCancellation { cancelled.set(true) }
     }
@@ -135,30 +141,45 @@ internal class SystemWebViewPrivateDownloadTransfer(
     ) {
         var entry: GeckoDownloadStreamEntry? = null
         var started = false
+        var metadataAborted = false
         val failure = try {
             val connection = connect(request, cancelled)
             try {
                 val total = connection.contentLengthLong
-                val candidateMime = SafeDownloadValues.mimeType(request.mimeType, request.url)
-                val safeFileName = SafeDownloadValues.fileName(
-                    request.url,
-                    GeckoDownloadResponseRules.syntheticContentDisposition(request.fileName),
-                    candidateMime,
+                val metadata = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+                    request = request,
+                    finalUrl = connection.url?.toString(),
+                    responseContentType = connection.contentType,
+                    responseContentDisposition = connection.getHeaderField("Content-Disposition"),
                 )
-                val safeMimeType = SafeDownloadValues.finalMimeType(safeFileName, candidateMime)
+                val approved = if (listener === RetryListener) {
+                    true
+                } else {
+                    SystemWebViewPrivateDownloadRules.awaitMetadataDecision(
+                        metadata = metadata,
+                        listener = listener,
+                        postToMain = { action -> mainHandler.post(action) },
+                        isCancelled = cancelled::get,
+                        isDetached = { detached },
+                    )
+                }
+                if (!approved) {
+                    metadataAborted = true
+                    throw MetadataAbortedFailure()
+                }
                 val opened = try {
-                    sink.open(safeFileName, safeMimeType)
+                    sink.open(metadata.fileName, metadata.mimeType)
                 } catch (cause: Exception) {
                     throw StorageFailure(cause)
                 }
                 entry = opened
                 val start = GeckoDownloadTransferStart(
                     id = id,
-                    fileName = safeFileName,
-                    mimeType = safeMimeType,
-                    sourceUrl = request.pageUrl ?: request.url,
+                    fileName = metadata.fileName,
+                    mimeType = metadata.mimeType,
+                    sourceUrl = request.pageUrl ?: metadata.sourceUrl,
                     referrer = SystemWebViewPrivateDownloadRules
-                        .sanitizeReferrer(request.url, request.referrer)
+                        .sanitizeReferrer(metadata.sourceUrl, request.referrer)
                         .takeUnless { request.isPrivate },
                     startedAtMillis = System.currentTimeMillis(),
                     totalBytes = total,
@@ -194,6 +215,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
             } finally {
                 connection.disconnect()
             }
+        } catch (error: MetadataAbortedFailure) {
+            null
         } catch (error: InvalidRequestFailure) {
             GeckoDownloadFailure.InvalidRequest
         } catch (error: StorageFailure) {
@@ -203,6 +226,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
         } catch (error: Exception) {
             if (cancelled.get()) GeckoDownloadFailure.Cancelled else GeckoDownloadFailure.Network
         }
+        if (metadataAborted) return
         if (failure != null) {
             runCatching { entry?.abort() }
             if (started) {
@@ -301,6 +325,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
         mainHandler.post { if (!detached) action() }
     }
 
+    private class MetadataAbortedFailure : IOException()
+
     private class InvalidRequestFailure : IOException()
 
     private class StorageFailure(cause: Throwable) : IOException(cause)
@@ -325,6 +351,101 @@ internal class SystemWebViewPrivateDownloadTransfer(
 
 internal object SystemWebViewPrivateDownloadRules {
     const val MAX_REDIRECTS = 5
+    private const val METADATA_POLL_MILLIS = 100L
+
+    /**
+     * Resolves final post-redirect download metadata from the HTTP response headers, preferring
+     * the server's final URL, Content-Disposition, and Content-Type over initial request guesses.
+     */
+    fun resolveResponseMetadata(
+        request: SystemWebViewPrivateDownloadRequest,
+        finalUrl: String?,
+        responseContentType: String?,
+        responseContentDisposition: String?,
+    ): GeckoDownloadTransferMetadata {
+        val resolvedUrl = BrowserUriPolicy.normalizeHttpUrl(finalUrl) ?: request.url
+        val effectiveContentType = responseContentType?.trim()?.takeIf(String::isNotEmpty)
+            ?: request.reportedMimeType?.trim()?.takeIf(String::isNotEmpty)
+            ?: request.mimeType.trim().takeIf {
+                it.isNotEmpty() && !it.equals("application/octet-stream", ignoreCase = true)
+            }
+        val effectiveDisposition = responseContentDisposition?.trim()?.takeIf(String::isNotEmpty)
+            ?: request.contentDisposition?.trim()?.takeIf(String::isNotEmpty)
+            ?: if (resolvedUrl == request.url) {
+                GeckoDownloadResponseRules.syntheticContentDisposition(request.fileName)
+            } else {
+                null
+            }
+        val candidateMime = SafeDownloadValues.mimeType(effectiveContentType, resolvedUrl)
+        val safeFileName = SafeDownloadValues.fileName(
+            resolvedUrl,
+            effectiveDisposition,
+            candidateMime,
+        )
+        val safeMimeType = SafeDownloadValues.finalMimeType(safeFileName, candidateMime)
+        return GeckoDownloadTransferMetadata(
+            fileName = safeFileName,
+            mimeType = safeMimeType,
+            sourceUrl = resolvedUrl,
+        )
+    }
+
+    /**
+     * Dispatches [GeckoDownloadTransferListener.onMetadata] on the main thread and blocks the
+     * transfer IO worker until the safety gate invokes `proceed()` or `abort()` (or the transfer
+     * is cancelled/detached).
+     */
+    fun awaitMetadataDecision(
+        metadata: GeckoDownloadTransferMetadata,
+        listener: GeckoDownloadTransferListener,
+        postToMain: (() -> Unit) -> Boolean,
+        isCancelled: () -> Boolean,
+        isDetached: () -> Boolean,
+        pollMillis: Long = METADATA_POLL_MILLIS,
+    ): Boolean {
+        if (isCancelled() || isDetached()) return false
+        val latch = CountDownLatch(1)
+        val approved = AtomicBoolean(false)
+        val answered = AtomicBoolean(false)
+        val decision = object : GeckoDownloadMetadataDecision {
+            override fun proceed() {
+                if (answered.compareAndSet(false, true)) {
+                    approved.set(true)
+                    latch.countDown()
+                }
+            }
+
+            override fun abort() {
+                if (answered.compareAndSet(false, true)) {
+                    approved.set(false)
+                    latch.countDown()
+                }
+            }
+        }
+        val posted = postToMain {
+            if (isDetached() || isCancelled()) {
+                decision.abort()
+            } else {
+                try {
+                    listener.onMetadata(metadata, decision)
+                } catch (t: Throwable) {
+                    decision.abort()
+                    throw t
+                }
+            }
+        }
+        if (!posted) {
+            decision.abort()
+            return false
+        }
+        while (!latch.await(pollMillis.coerceAtLeast(1L), TimeUnit.MILLISECONDS)) {
+            if (isCancelled() || isDetached()) {
+                decision.abort()
+                break
+            }
+        }
+        return approved.get() && !isCancelled()
+    }
 
     /** Only http(s) addresses without credentials or control characters may start a download. */
     fun normalizeInitialUrl(url: String?): String? = BrowserUriPolicy.normalizeHttpUrl(url)

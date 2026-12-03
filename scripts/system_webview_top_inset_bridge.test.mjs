@@ -260,3 +260,51 @@ test("bridge integrates with WebContentTopInsetScript in isolated world without 
   });
   assert.equal(styleProps.get("--candy-browser-content-top-inset")?.value, "72px");
 });
+
+test("readerAvailable posts authenticated reader-available message and readerProbeScript detects articles", () => {
+  const harness = createBridgeContext();
+  const api = harness.context[GLOBAL_NAME];
+  assert.equal(typeof api.readerAvailable, "function");
+  assert.equal(api.readerAvailable(true), true);
+  assert.deepEqual(harness.posted.at(-1), {
+    v: 1,
+    token: TOKEN,
+    type: "reader-available",
+    navigationGeneration: 1,
+    policyRevision: 1,
+    available: true,
+  });
+
+  const probeMatch = bridgeKotlinSource.match(/val readerProbeScript: String = """\n([\s\S]*?)\n    """\.trimIndent\(\)/);
+  assert.ok(probeMatch, "expected readerProbeScript in SystemWebViewTopInsetBridge.kt");
+  const probeScript = probeMatch[1].replaceAll("${WebContentTopInsetScript.bridgeName}", GLOBAL_NAME);
+
+  const probeHarness = createBridgeContext({ withHooks: false });
+  const listeners = new Map();
+  const longText = "A".repeat(420);
+  const articleParagraphs = [
+    { textContent: longText, hidden: false, parentElement: null, closest: () => null, getAttribute: () => null },
+    { textContent: longText, hidden: false, parentElement: null, closest: () => null, getAttribute: () => null },
+  ];
+  Object.assign(probeHarness.context, {
+    Set,
+    Math,
+    String,
+    setTimeout: () => 1,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    document: {
+      readyState: "complete",
+      querySelector(sel) {
+        if (sel === "article") return { contains: () => true, querySelectorAll: () => articleParagraphs };
+        return null;
+      },
+      body: { contains: () => true, querySelectorAll: () => [] },
+    },
+  });
+  vm.runInContext(probeScript, probeHarness.context);
+  listeners.get("load")();
+  const readerMessages = probeHarness.posted.filter((m) => m.type === "reader-available");
+  assert.equal(readerMessages.length, 1);
+  assert.equal(readerMessages[0].available, true);
+  assert.equal(readerMessages[0].navigationGeneration, 1);
+});

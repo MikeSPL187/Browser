@@ -65,7 +65,7 @@ class EssentialsRulesTest {
         // Undoing an unpin brings the page back even above twelve.
         assertEquals(old, EssentialsRules.restore(old.drop(1), old.first(), 0))
         val eleven = old.take(11)
-        assert(EssentialsRules.add(eleven, "https://new.example.com/", "") is EssentialsRules.AddResult.Added)
+        assertTrue(EssentialsRules.add(eleven, "https://new.example.com/", "") is EssentialsRules.AddResult.Added)
     }
 
     @Test

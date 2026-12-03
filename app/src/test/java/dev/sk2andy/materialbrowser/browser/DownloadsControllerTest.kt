@@ -47,9 +47,12 @@ class DownloadsControllerTest {
         controller.refresh()
         worker.runAll()
         stale()
+        assertEquals(listOf(running), controller.downloads)
+        assertEquals(1, worker.pending)
         worker.runAll()
 
         assertEquals(listOf(done), controller.downloads)
+        assertEquals(2, store.snapshots)
     }
 
     @Test
@@ -67,7 +70,7 @@ class DownloadsControllerTest {
         store.entries = listOf(done)
         worker.take()()
 
-        assertEquals(listOf(done), controller.downloads)
+        assertEquals(listOf(running), controller.downloads)
         assertEquals(1, worker.pending)
         worker.runAll()
         assertEquals(listOf(done), controller.downloads)
@@ -187,12 +190,13 @@ class DownloadsControllerTest {
         override fun <T> run(work: () -> T, onResult: (T) -> Unit) = onResult(work())
     }
 
-    /** Holds work until the test runs it, to finish refreshes out of order. */
+    /** Runs background work immediately and queues main-thread delivery so stale results can land later. */
     private class QueuedWorker : DownloadsController.Worker {
         private val queue = ArrayDeque<() -> Unit>()
 
         override fun <T> run(work: () -> T, onResult: (T) -> Unit) {
-            queue.addLast { onResult(work()) }
+            val result = work()
+            queue.addLast { onResult(result) }
         }
 
         val pending: Int get() = queue.size

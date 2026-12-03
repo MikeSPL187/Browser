@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.data
 
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -92,7 +94,17 @@ class AppDataArchiveRestoreTest {
         }
         val marker = File(temporaryFolder.root, "restore.json")
         marker.writeText(
-            """{"version":1,"extractedDirectory":"${extracted.canonicalPath}","backupDirectory":"${backup.canonicalPath}","roots":[{"name":"shared_prefs","originallyPresent":true},{"name":"files","originallyPresent":false}]}""",
+            JSONObject()
+                .put("version", 1)
+                .put("extractedDirectory", extracted.canonicalPath)
+                .put("backupDirectory", backup.canonicalPath)
+                .put(
+                    "roots",
+                    JSONArray()
+                        .put(JSONObject().put("name", "shared_prefs").put("originallyPresent", true))
+                        .put(JSONObject().put("name", "files").put("originallyPresent", false)),
+                )
+                .toString(),
         )
 
         assertTrue(AppDataArchiveRestore.recoverInterruptedRestore(data, marker))
@@ -133,7 +145,17 @@ class AppDataArchiveRestoreTest {
         }
         val marker = File(temporaryFolder.root, "committed.json")
         marker.writeText(
-            """{"version":1,"extractedDirectory":"${extracted.canonicalPath}","backupDirectory":"${backup.canonicalPath}","committed":true,"roots":[{"name":"files","originallyPresent":true}]}""",
+            JSONObject()
+                .put("version", 1)
+                .put("extractedDirectory", extracted.canonicalPath)
+                .put("backupDirectory", backup.canonicalPath)
+                .put("committed", true)
+                .put(
+                    "roots",
+                    JSONArray()
+                        .put(JSONObject().put("name", "files").put("originallyPresent", true)),
+                )
+                .toString(),
         )
 
         assertTrue(AppDataArchiveRestore.recoverInterruptedRestore(data, marker))

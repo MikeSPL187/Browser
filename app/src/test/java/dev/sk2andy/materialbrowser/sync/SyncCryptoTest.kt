@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.sync
 
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -84,10 +85,10 @@ class SyncCryptoTest {
             listOf(SyncTab("tab", 0, 0, null, true, false, "Tab", "https://example.com/")),
         )
         val encrypted = crypto.encryptTabSnapshot(workspaceKey, metadata, snapshot)
-        assertThrows(Exception::class.java) {
+        assertThrows(AEADBadTagException::class.java) {
             crypto.decryptTabSnapshot(workspaceKey, encrypted.copy(targetDeviceId = "other"))
         }
-        assertThrows(Exception::class.java) {
+        assertThrows(AEADBadTagException::class.java) {
             crypto.decryptTabSnapshot(workspaceKey, encrypted.copy(writerDeviceId = "other"))
         }
     }
@@ -128,7 +129,7 @@ class SyncCryptoTest {
             encrypted.copy(mutationId = "mutation-2"),
             encrypted.copy(baseRevision = 8),
         ).forEach { tampered ->
-            assertThrows(Exception::class.java) {
+            assertThrows(AEADBadTagException::class.java) {
                 crypto.decryptTabMutation(workspaceKey, tampered)
             }
         }

@@ -5,6 +5,7 @@ import dev.sk2andy.materialbrowser.shared.voice.VoiceInputError
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,7 +36,10 @@ class OnDeviceVoiceInputTest {
     @Test
     fun `only the on-device recognizer is ever created`() {
         // Privacy (CLAUDE.md rule 5): the default recognizer may stream audio to a server.
-        val source = File("src/main/java/dev/sk2andy/materialbrowser/voice/OnDeviceVoiceInput.kt").readText()
+        val relativePath = "src/main/java/dev/sk2andy/materialbrowser/voice/OnDeviceVoiceInput.kt"
+        val sourceFile = sequenceOf(File(relativePath), File("app/$relativePath")).firstOrNull(File::isFile)
+        assertNotNull("Could not locate OnDeviceVoiceInput.kt", sourceFile)
+        val source = requireNotNull(sourceFile).readText()
         assertTrue(source.contains("SpeechRecognizer.createOnDeviceSpeechRecognizer("))
         assertFalse(source.contains("SpeechRecognizer.createSpeechRecognizer("))
         assertTrue(source.contains("SpeechRecognizer.isOnDeviceRecognitionAvailable("))

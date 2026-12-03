@@ -28,10 +28,14 @@ class ScrollJankBenchmark {
         compilationMode = CompilationMode.Partial(BaselineProfileMode.UseIfAvailable),
         iterations = 5,
         setupBlock = {
-            pressHome()
-            startActivityAndWait()
-            passFirstRun()
-            openPage(SCROLL_PAGE_URL)
+            if (iteration == null || iteration == 0) {
+                pressHome()
+                startActivityAndWait()
+                passFirstRun()
+                openPage(SCROLL_PAGE_URL, expectedText = SCROLL_PAGE_MARKER)
+            } else if (device.currentPackageName != TARGET_PACKAGE) {
+                startActivityAndWait()
+            }
         },
     ) {
         repeat(3) { scrollPage() }
@@ -39,5 +43,6 @@ class ScrollJankBenchmark {
 
     private companion object {
         const val SCROLL_PAGE_URL = "http://localhost:8765/scroll.html"
+        const val SCROLL_PAGE_MARKER = "Scroll probe"
     }
 }

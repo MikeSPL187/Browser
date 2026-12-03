@@ -752,8 +752,18 @@ class PrivacyXRayRepository(
                 domains[request.requestHost] = DomainAccumulator(category).also {
                     it.record(party, wasBlocked, decision)
                 }
-            } else {
-                omittedDomainRequests = omittedDomainRequests.saturatedIncrement()
+            } else if (wasBlocked) {
+                val evictableAllowedHost = domains.entries.firstOrNull { (_, acc) ->
+                    !acc.hasBlockedRequests
+                }?.key
+                if (evictableAllowedHost != null) {
+                    domains.remove(evictableAllowedHost)
+                    domains[request.requestHost] = DomainAccumulator(category).also {
+                        it.record(party, wasBlocked, decision)
+                    }
+                } else {
+                    omittedDomainRequests = omittedDomainRequests.saturatedIncrement()
+                }
             }
         }
 
@@ -775,6 +785,9 @@ class PrivacyXRayRepository(
             private var blockedCount = 0
             private var allowedCount = 0
             private var ruleDecision: PrivacyRuleDecisionSummary? = null
+
+            val hasBlockedRequests: Boolean
+                get() = blockedCount > 0
 
             fun record(
                 party: PrivacyPartyRelation,

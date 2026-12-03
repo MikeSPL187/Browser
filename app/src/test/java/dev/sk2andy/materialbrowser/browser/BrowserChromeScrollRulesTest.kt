@@ -267,14 +267,18 @@ class BrowserChromeScrollRulesTest {
         assertEquals(15L, controller.maximumDispatchesPerSecond())
 
         selection = BrowserChromeScrollDispatchModeSelection(
-            mode = BrowserChromeScrollDispatchMode.Fixed15Hz,
+            mode = BrowserChromeScrollDispatchMode.Fixed60Hz,
             revision = 1L,
         )
+        assertEquals(60L, controller.maximumDispatchesPerSecond())
+        assertFalse(controller.isOptimizedMode())
+
         selection = BrowserChromeScrollDispatchModeSelection(
             mode = BrowserChromeScrollDispatchMode.Optimized,
             revision = 2L,
         )
         assertEquals(30L, controller.maximumDispatchesPerSecond())
+        assertTrue(controller.isOptimizedMode())
     }
 
     @Test

@@ -38,6 +38,7 @@ internal object VaultAuthPlanner {
         slotTypes: Set<Int>,
         strongBiometricAvailable: Boolean,
         deviceCredentialAvailable: Boolean,
+        deviceKeyAllowsBiometric: Boolean = true,
     ): VaultUnlockPlan = when {
         VaultSlotType.BIOMETRIC in slotTypes && strongBiometricAvailable -> {
             VaultUnlockPlan.Prompt(
@@ -50,7 +51,7 @@ internal object VaultAuthPlanner {
             )
         }
         VaultSlotType.DEVICE in slotTypes && (strongBiometricAvailable || deviceCredentialAvailable) -> {
-            if (VaultSlotType.BIOMETRIC !in slotTypes) {
+            if (VaultSlotType.BIOMETRIC !in slotTypes && deviceKeyAllowsBiometric) {
                 VaultUnlockPlan.Prompt(primary = VaultAuthMode.LegacyBiometricOrDevice)
             } else if (deviceCredentialAvailable) {
                 VaultUnlockPlan.Prompt(primary = VaultAuthMode.DeviceCredentialOnly)
@@ -60,6 +61,22 @@ internal object VaultAuthPlanner {
         }
         else -> VaultUnlockPlan.Unavailable
     }
+
+    /**
+     * When a [VaultSlotType.DEVICE] unlock attempt returns [VaultOpenResult.NeedsAuthentication]
+     * (for example because a biometric confirmation cannot authorize an
+     * `AUTH_DEVICE_CREDENTIAL`-only Keystore key), allow one explicit retry with
+     * [VaultAuthMode.DeviceCredentialOnly].
+     */
+    fun shouldRetryWithDeviceCredential(
+        outcome: VaultOpenResult?,
+        usedWrapperSlotType: Int,
+        alreadyRetried: Boolean,
+        deviceCredentialAvailable: Boolean,
+    ): Boolean = outcome == VaultOpenResult.NeedsAuthentication &&
+        usedWrapperSlotType == VaultSlotType.DEVICE &&
+        !alreadyRetried &&
+        deviceCredentialAvailable
 
     fun planCreate(
         strongBiometricAvailable: Boolean,
@@ -122,6 +139,8 @@ internal object VaultBiometricPromptRunner {
         activity: FragmentActivity,
         slotTypes: Set<Int>,
         biometricSlotPayload: ByteArray?,
+        deviceKeyAllowsBiometric: Boolean? = null,
+        subtitle: CharSequence? = null,
         isClosed: () -> Boolean = { false },
         onPromptUpdated: (BiometricPrompt?) -> Unit = {},
         onWrapperReady: (VaultKeyWrapper) -> Unit,
@@ -138,7 +157,14 @@ internal object VaultBiometricPromptRunner {
             return
         }
         val (strong, device) = availability(activity)
-        when (val plan = VaultAuthPlanner.planUnlock(slotTypes, strong, device)) {
+        val resolvedDeviceKeyAllowsBiometric = deviceKeyAllowsBiometric ?: if (
+            VaultSlotType.DEVICE in slotTypes && VaultSlotType.BIOMETRIC !in slotTypes
+        ) {
+            KeystoreVaultKeyWrapper().allowsStrongBiometricAuth()
+        } else {
+            false
+        }
+        when (val plan = VaultAuthPlanner.planUnlock(slotTypes, strong, device, resolvedDeviceKeyAllowsBiometric)) {
             VaultUnlockPlan.Unavailable -> {
                 when {
                     !strong && !device -> onNoScreenLock()
@@ -151,6 +177,7 @@ internal object VaultBiometricPromptRunner {
                 mode = plan.primary,
                 fallback = plan.fallback,
                 biometricSlotPayload = biometricSlotPayload,
+                subtitle = subtitle,
                 isClosed = isClosed,
                 onPromptUpdated = onPromptUpdated,
                 onWrapperReady = onWrapperReady,
@@ -158,6 +185,34 @@ internal object VaultBiometricPromptRunner {
                 onError = onError,
             )
         }
+    }
+
+    fun authenticateForDeviceCredentialRetry(
+        activity: FragmentActivity,
+        subtitle: CharSequence? = null,
+        isClosed: () -> Boolean = { false },
+        onPromptUpdated: (BiometricPrompt?) -> Unit = {},
+        onWrapperReady: (VaultKeyWrapper) -> Unit,
+        onNoScreenLock: () -> Unit,
+        onError: (Int?) -> Unit,
+    ) {
+        if (isClosed()) {
+            onError(null)
+            return
+        }
+        val (_, device) = availability(activity)
+        if (!device) {
+            onNoScreenLock()
+            return
+        }
+        showCredentialPrompt(
+            activity = activity,
+            authenticators = authenticatorsFor(VaultAuthMode.DeviceCredentialOnly),
+            subtitle = subtitle,
+            onPromptUpdated = onPromptUpdated,
+            onSucceeded = { onWrapperReady(KeystoreVaultKeyWrapper()) },
+            onError = onError,
+        )
     }
 
     private fun launchCreateMode(
@@ -223,6 +278,7 @@ internal object VaultBiometricPromptRunner {
         mode: VaultAuthMode,
         fallback: VaultAuthMode?,
         biometricSlotPayload: ByteArray?,
+        subtitle: CharSequence?,
         isClosed: () -> Boolean,
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onWrapperReady: (VaultKeyWrapper) -> Unit,
@@ -241,7 +297,7 @@ internal object VaultBiometricPromptRunner {
                 if (prep !is KeystoreBiometricKeyWrapper.CipherPrep.Ready) {
                     if (fallback != null) {
                         launchUnlockMode(
-                            activity, fallback, null, biometricSlotPayload,
+                            activity, fallback, null, biometricSlotPayload, subtitle,
                             isClosed, onPromptUpdated, onWrapperReady, onKeyLostOrRefused, onError,
                         )
                     } else {
@@ -253,6 +309,7 @@ internal object VaultBiometricPromptRunner {
                     activity = activity,
                     cipher = prep.cipher,
                     hasFallback = fallback != null,
+                    subtitle = subtitle,
                     onPromptUpdated = onPromptUpdated,
                     onSucceeded = { cipher ->
                         if (cipher != null) {
@@ -264,7 +321,7 @@ internal object VaultBiometricPromptRunner {
                     onFallback = {
                         if (fallback != null && !isClosed()) {
                             launchUnlockMode(
-                                activity, fallback, null, biometricSlotPayload,
+                                activity, fallback, null, biometricSlotPayload, subtitle,
                                 isClosed, onPromptUpdated, onWrapperReady, onKeyLostOrRefused, onError,
                             )
                         } else {
@@ -278,6 +335,7 @@ internal object VaultBiometricPromptRunner {
                 showCredentialPrompt(
                     activity = activity,
                     authenticators = authenticatorsFor(mode),
+                    subtitle = subtitle,
                     onPromptUpdated = onPromptUpdated,
                     onSucceeded = { onWrapperReady(KeystoreVaultKeyWrapper()) },
                     onError = onError,
@@ -312,6 +370,7 @@ internal object VaultBiometricPromptRunner {
         activity: FragmentActivity,
         cipher: javax.crypto.Cipher,
         hasFallback: Boolean,
+        subtitle: CharSequence? = null,
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onSucceeded: (javax.crypto.Cipher?) -> Unit,
         onFallback: () -> Unit,
@@ -353,7 +412,7 @@ internal object VaultBiometricPromptRunner {
             prompt.authenticate(
                 BiometricPrompt.PromptInfo.Builder()
                     .setTitle(activity.getString(R.string.passwords_prompt_title))
-                    .setSubtitle(activity.getString(R.string.passwords_prompt_subtitle))
+                    .setSubtitle(subtitle ?: activity.getString(R.string.passwords_prompt_subtitle))
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                     .setNegativeButtonText(negativeText)
                     .build(),
@@ -369,6 +428,7 @@ internal object VaultBiometricPromptRunner {
     private fun showCredentialPrompt(
         activity: FragmentActivity,
         authenticators: Int,
+        subtitle: CharSequence? = null,
         onPromptUpdated: (BiometricPrompt?) -> Unit,
         onSucceeded: () -> Unit,
         onError: (Int?) -> Unit,
@@ -396,7 +456,7 @@ internal object VaultBiometricPromptRunner {
             prompt.authenticate(
                 BiometricPrompt.PromptInfo.Builder()
                     .setTitle(activity.getString(R.string.passwords_prompt_title))
-                    .setSubtitle(activity.getString(R.string.passwords_prompt_subtitle))
+                    .setSubtitle(subtitle ?: activity.getString(R.string.passwords_prompt_subtitle))
                     .setAllowedAuthenticators(authenticators)
                     .build(),
             )

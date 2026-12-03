@@ -83,10 +83,15 @@ class TranslationTest(unittest.TestCase):
 
     def check_locale(self, locale, quantities):
         strings, plurals = load(RES / f"values-{locale}")
+        problems = self.validate_locale_maps(strings, plurals, quantities)
+        self.assertEqual([], problems, f"values-{locale}: " + "\n".join(problems))
+
+    def validate_locale_maps(self, strings, plurals, quantities):
         problems = []
         problems += [f"missing string {name}" for name in self.strings.keys() - strings.keys()]
         problems += [f"unknown string {name}" for name in strings.keys() - self.strings.keys()]
         problems += [f"missing plurals {name}" for name in self.plurals.keys() - plurals.keys()]
+        problems += [f"unknown plurals {name}" for name in plurals.keys() - self.plurals.keys()]
         for name, source in self.strings.items():
             if name in strings:
                 problems += self.compare(name, source, strings[name])
@@ -95,11 +100,21 @@ class TranslationTest(unittest.TestCase):
             missing = [quantity for quantity in quantities if quantity not in translated]
             if missing:
                 problems.append(f"plurals {name} lacks {missing}")
-            if "other" in translated:
-                problems += self.compare(name, source["other"], translated["other"])
             for quantity, value in translated.items():
-                problems += self.check_escaping(f"{name}#{quantity}", value)
-        self.assertEqual([], problems, f"values-{locale}: " + "\n".join(problems))
+                problems += self.compare(f"{name}#{quantity}", source["other"], value)
+        return problems
+
+    def test_catches_plural_placeholder_mismatch_in_one_few_many_and_unknown_plurals(self):
+        strings, plurals = load(RES / "values-ru")
+        sample_name = next(
+            name for name, items in self.plurals.items() if PLACEHOLDER.search(items["other"])
+        )
+        broken_plurals = {k: dict(v) for k, v in plurals.items()}
+        broken_plurals[sample_name]["few"] = "без подстановки"
+        broken_plurals["orphaned_plural_name"] = {"one": "1", "few": "2", "many": "5", "other": "0"}
+        problems = self.validate_locale_maps(strings, broken_plurals, LOCALES["ru"])
+        self.assertIn(f"{sample_name}#few: placeholders differ", problems)
+        self.assertIn("unknown plurals orphaned_plural_name", problems)
 
     def compare(self, name, source, translated):
         problems = self.check_escaping(name, translated)

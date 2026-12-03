@@ -13,10 +13,41 @@ const kotlinSource = readFileSync(
   "utf8",
 );
 
-const script = kotlinSource
+const scriptTemplate = kotlinSource
   .split('        return """\n')[1]
-  .split('\n        """.trimIndent()')[0]
-  .replaceAll("$sessionSeed", SESSION_SEED);
+  .split('\n        """.trimIndent()')[0];
+
+const script = scriptTemplate.replaceAll("$sessionSeed", SESSION_SEED);
+
+const webRtcKotlinSource = readFileSync(
+  new URL(
+    "../app/src/main/java/dev/sk2andy/materialbrowser/browser/WebRtcBlockerScript.kt",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const webRtcScript = webRtcKotlinSource
+  .split('    val installScript = """\n')[1]
+  .split('\n    """.trimIndent()')[0];
+
+const advancedFilterKotlinSource = readFileSync(
+  new URL(
+    "../app/src/main/java/dev/sk2andy/materialbrowser/blocking/AdvancedFilterRules.kt",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const windowOpenDefuserScript = (() => {
+  const match = advancedFilterKotlinSource.match(
+    /object CandyWindowOpenDefuserScript\s*\{\s*const val script =\s*([\s\S]*?)\n\}/,
+  );
+  assert.ok(match, "CandyWindowOpenDefuserScript.script not found");
+  const literals = [...match[1].matchAll(/"((?:\\.|[^"\\])*)"/g)].map((m) => JSON.parse(`"${m[1]}"`));
+  assert.ok(literals.length > 0, "CandyWindowOpenDefuserScript string literals not found");
+  return literals.join("");
+})();
 
 function createPixelBuffer(length, alpha = 255) {
   const data = new Uint8ClampedArray(length);
@@ -288,10 +319,12 @@ test("closes HTMLIFrameElement contentWindow and contentDocument bypass and resi
   const childFromDoc = makeRealm({ hostname: "example.test" });
   const parent = runScriptInRealm(makeRealm({ iframeTarget: childFromWindow }));
 
+  // Keep contentWindow/contentDocument configurable so WebRtcBlockerScript composes cleanly
+  // regardless of install order (native getters stay hidden in closure).
   const cwDesc = Object.getOwnPropertyDescriptor(parent.HTMLIFrameElement.prototype, "contentWindow");
   const cdDesc = Object.getOwnPropertyDescriptor(parent.HTMLIFrameElement.prototype, "contentDocument");
-  assert.equal(cwDesc.configurable, false);
-  assert.equal(cdDesc.configurable, false);
+  assert.equal(cwDesc.configurable, true);
+  assert.equal(cdDesc.configurable, true);
 
   const iframe1 = new parent.HTMLIFrameElement(childFromWindow);
   assert.equal(iframe1.contentWindow, childFromWindow);
@@ -384,4 +417,176 @@ test("AudioBuffer.getChannelData calls original first, normalizes channel key, a
   assert.notEqual(hugeOut[0], 0.25);
   assert.equal(hugeOut[1], 0.25);
   assert.notEqual(hugeOut[2], 0.25);
+});
+
+test("perturbPixels flips direction at 0/255 channel boundaries across seeds and avoids self-inverse XOR", () => {
+  for (let i = 0; i < 200; i += 1) {
+    const seed = `seed_${String(i).padStart(16, "0")}`;
+    const seededScript = scriptTemplate.replaceAll("$sessionSeed", seed);
+    const realm = vm.createContext(makeRealm());
+    vm.runInContext(seededScript, realm);
+
+    for (const boundary of [
+      [255, 0, 0, 255],
+      [0, 0, 0, 255],
+      [255, 255, 255, 255],
+    ]) {
+      const canvas = new realm.HTMLCanvasElement(1, 1, new Uint8ClampedArray(boundary));
+      const out = canvas.getContext("2d").getImageData(0, 0, 1, 1).data;
+      const changed =
+        out[0] !== boundary[0] || out[1] !== boundary[1] || out[2] !== boundary[2];
+      assert.equal(changed, true, `seed ${seed} left boundary pixel ${boundary.join(",")} unchanged`);
+      assert.equal(out[3], 255);
+    }
+
+    const transparentCanvas = new realm.HTMLCanvasElement(1, 1, new Uint8ClampedArray([255, 0, 0, 0]));
+    assert.deepEqual(
+      Array.from(transparentCanvas.getContext("2d").getImageData(0, 0, 1, 1).data),
+      [255, 0, 0, 0],
+    );
+
+    const mid = new Uint8ClampedArray([128, 128, 128, 255]);
+    const midCanvas = new realm.HTMLCanvasElement(1, 1, mid);
+    const ctx2d = midCanvas.getContext("2d");
+    const first = ctx2d.getImageData(0, 0, 1, 1);
+    assert.notDeepEqual(Array.from(first.data), [128, 128, 128, 255]);
+    ctx2d.putImageData(first, 0, 0);
+    const second = ctx2d.getImageData(0, 0, 1, 1);
+    assert.notDeepEqual(Array.from(second.data), [128, 128, 128, 255]);
+  }
+});
+
+test("composes AntiFingerprintingScript, WebRtcBlockerScript, and CandyWindowOpenDefuserScript in adapter order", () => {
+  function makeFullWindow(label) {
+    const base = makeRealm({ hostname: "example.test" });
+    function FakeDOMException(message, name) {
+      const err = new Error(message);
+      err.name = name || "Error";
+      return err;
+    }
+    function NativeRTCPeerConnection() {
+      return { label, leaked: true };
+    }
+    function makeContainerCtor() {
+      class Container {
+        constructor(childWin) {
+          this._win = childWin;
+          this._doc = { defaultView: childWin };
+        }
+        get contentWindow() {
+          return this._win;
+        }
+        get contentDocument() {
+          return this._doc;
+        }
+      }
+      return Container;
+    }
+    class Node {
+      appendChild(child) {
+        if (child?._win) win.frames.push(child._win);
+        return child;
+      }
+    }
+    class Element {
+      get innerHTML() {
+        return this._html || "";
+      }
+      set innerHTML(v) {
+        this._html = v;
+      }
+    }
+    class Document {
+      write() {}
+    }
+    const win = Object.assign(base, {
+      DOMException: FakeDOMException,
+      RTCPeerConnection: NativeRTCPeerConnection,
+      webkitRTCPeerConnection: NativeRTCPeerConnection,
+      mozRTCPeerConnection: NativeRTCPeerConnection,
+      RTCDataChannel: NativeRTCPeerConnection,
+      RTCSessionDescription: NativeRTCPeerConnection,
+      RTCIceCandidate: NativeRTCPeerConnection,
+      navigator: new base.Navigator(),
+      HTMLIFrameElement: makeContainerCtor(),
+      HTMLFrameElement: makeContainerCtor(),
+      HTMLObjectElement: makeContainerCtor(),
+      Node,
+      Element,
+      Document,
+      frames: [],
+      open(url) {
+        return makeFullWindow(`popup:${url}`);
+      },
+    });
+    win.window = win;
+    win.globalThis = win;
+    return win;
+  }
+
+  function assertWebRtcBlocked(win, label) {
+    assert.throws(() => new win.RTCPeerConnection(), { name: "NotAllowedError" }, label);
+    assert.throws(() => new win.webkitRTCPeerConnection(), { name: "NotAllowedError" }, label);
+  }
+
+  // Exact SystemWebViewBrowserEngineAdapter order:
+  // AntiFingerprintingScript -> WebRtcBlockerScript -> CandyWindowOpenDefuserScript
+  const topWin = makeFullWindow("top");
+  const ctx = vm.createContext(topWin);
+  vm.runInContext(script, ctx);
+  vm.runInContext(webRtcScript, ctx);
+
+  assertWebRtcBlocked(topWin, "top");
+  assert.equal(topWin.navigator.hardwareConcurrency, 4);
+
+  // Popup opened before defuser gets WebRTC blocked
+  const popup = topWin.open("https://popup.example");
+  assert.ok(popup);
+  assertWebRtcBlocked(popup, "popup");
+
+  // All 3 frame container prototypes compose both wrappers for contentWindow, contentDocument, and nested frames
+  for (const [tag, Ctor] of [
+    ["iframe", topWin.HTMLIFrameElement],
+    ["frame", topWin.HTMLFrameElement],
+    ["object", topWin.HTMLObjectElement],
+  ]) {
+    const childCw = makeFullWindow(`${tag}-cw`);
+    const accessedCw = new Ctor(childCw).contentWindow;
+    assertWebRtcBlocked(accessedCw, `${tag}.contentWindow`);
+    assert.equal(accessedCw.navigator.hardwareConcurrency, 4);
+
+    const childCd = makeFullWindow(`${tag}-cd`);
+    const accessedDoc = new Ctor(childCd).contentDocument;
+    assertWebRtcBlocked(accessedDoc.defaultView, `${tag}.contentDocument.defaultView`);
+    assert.equal(accessedDoc.defaultView.navigator.hardwareConcurrency, 4);
+
+    const nested = makeFullWindow(`${tag}-nested`);
+    const accessedNested = new accessedCw.HTMLIFrameElement(nested).contentWindow;
+    assertWebRtcBlocked(accessedNested, `${tag}-nested`);
+    assert.equal(accessedNested.navigator.hardwareConcurrency, 4);
+  }
+
+  // DOM prototype methods/setters remain configurable & writable for legitimate polyfills
+  const appendDesc = Object.getOwnPropertyDescriptor(topWin.Node.prototype, "appendChild");
+  assert.equal(appendDesc.configurable, true);
+  assert.equal(appendDesc.writable, true);
+  const innerHtmlDesc = Object.getOwnPropertyDescriptor(topWin.Element.prototype, "innerHTML");
+  assert.equal(innerHtmlDesc.configurable, true);
+  const writeDesc = Object.getOwnPropertyDescriptor(topWin.Document.prototype, "write");
+  assert.equal(writeDesc.configurable, true);
+  assert.equal(writeDesc.writable, true);
+
+  // CandyWindowOpenDefuserScript installed after WebRtcBlockerScript defuses window.open cleanly
+  vm.runInContext(windowOpenDefuserScript, ctx);
+  assert.equal(topWin.open("https://ad-popup.example"), null);
+
+  // Reverse install order (WebRtcBlockerScript -> AntiFingerprintingScript) also composes cleanly
+  const revWin = makeFullWindow("rev-top");
+  const revCtx = vm.createContext(revWin);
+  vm.runInContext(webRtcScript, revCtx);
+  vm.runInContext(script, revCtx);
+  const revChild = makeFullWindow("rev-iframe");
+  const accessedRev = new revWin.HTMLIFrameElement(revChild).contentWindow;
+  assertWebRtcBlocked(accessedRev, "reverse-order iframe");
+  assert.equal(accessedRev.navigator.hardwareConcurrency, 4);
 });

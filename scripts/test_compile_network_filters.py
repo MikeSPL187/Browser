@@ -81,6 +81,19 @@ class NetworkFilterCompilerTest(unittest.TestCase):
         records, _ = self.compile("/ads/banner.$image\n/ads/banner.$image,badfilter\n")
         self.assertEqual([], records)
 
+    def test_skips_extended_cosmetic_exceptions_and_normalizes_mixed_case_options(self):
+        records, stats = self.compile(
+            "example.com#@?#div\n"
+            "example.com#@%#//scriptlet('noop')\n"
+            "example.com#@$#body{display:block}\n"
+            "||tracker.example^$Third-Party\n"
+            "/ads/banner.$image\n"
+            "/ads/banner.$Image,BadFilter\n"
+        )
+        self.assertEqual([], records)
+        self.assertEqual(1, stats.host_list_rules)
+        self.assertEqual(2, stats.badfilter_rules)
+
     def test_written_asset_declares_its_counts(self):
         records, stats = self.compile("/ads/banner.\n@@/ads/banner.$domain=ok.example\n")
         with tempfile.TemporaryDirectory() as directory:

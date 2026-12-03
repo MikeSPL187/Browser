@@ -562,4 +562,56 @@ class PrivacyXRayTest {
         assertFalse(snapshot.toString().contains("secret"))
         assertFalse(snapshot.toString().contains("analytics.js"))
     }
+
+    @Test
+    fun `unblocked overflow does not inflate omittedDomainRequests and never starves blocked hosts`() {
+        val repository = PrivacyXRayRepository(domainLimit = 2)
+        val allowDecision = PrivacyRuleDecisionSummary(
+            ruleId = "allow-1",
+            label = "Privacy X-Ray",
+            action = PrivacyRuleDecisionAction.Allow,
+        )
+
+        // Fill capacity with two blocked hosts, then record an unblocked host beyond limit.
+        assertTrue(repository.record("tab1", "https://ad1.example/a.js", "https://news.example"))
+        assertTrue(repository.record("tab1", "https://ad2.example/b.js", "https://news.example"))
+        assertTrue(
+            repository.recordDecision(
+                tabId = "tab1",
+                requestUrl = "https://allowed-overflow.example/pixel",
+                pageUrl = "https://news.example",
+                wasBlocked = false,
+                decision = allowDecision,
+            ),
+        )
+        val snap1 = repository.snapshot("tab1")
+        assertEquals(2, snap1.totalBlocked)
+        assertEquals(0, snap1.omittedDomainRequests)
+
+        // Fill capacity with allowed-only hosts, then record a blocked host -> blocked host replaces
+        // an allowed-only host instead of getting dropped into omittedDomainRequests.
+        assertTrue(
+            repository.recordDecision(
+                tabId = "tab2",
+                requestUrl = "https://allow-a.example/x",
+                pageUrl = "https://news.example",
+                wasBlocked = false,
+                decision = allowDecision,
+            ),
+        )
+        assertTrue(
+            repository.recordDecision(
+                tabId = "tab2",
+                requestUrl = "https://allow-b.example/y",
+                pageUrl = "https://news.example",
+                wasBlocked = false,
+                decision = allowDecision,
+            ),
+        )
+        assertTrue(repository.record("tab2", "https://blocked-c.example/ad.js", "https://news.example"))
+        val snap2 = repository.snapshot("tab2")
+        assertEquals(1, snap2.totalBlocked)
+        assertEquals(0, snap2.omittedDomainRequests)
+        assertTrue(snap2.domains.any { it.host == "blocked-c.example" && it.blockedCount == 1 })
+    }
 }

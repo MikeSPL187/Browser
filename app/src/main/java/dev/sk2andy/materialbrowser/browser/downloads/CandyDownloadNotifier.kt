@@ -111,10 +111,15 @@ internal class CandyDownloadNotifier(
     }
 
     fun beginPermissionRequest(): Boolean = synchronized(notificationLock) {
-        if (permissionRequestPending) {
+        val now = permissionClock()
+        if (permissionRequestPending && !isPermissionRequestExpired(permissionRequestStartedAtMs, now)) {
             false
         } else {
+            if (permissionRequestPending) {
+                pendingNotifications.clear()
+            }
             permissionRequestPending = true
+            permissionRequestStartedAtMs = now
             true
         }
     }
@@ -122,6 +127,7 @@ internal class CandyDownloadNotifier(
     fun onPermissionResult(granted: Boolean) {
         synchronized(notificationLock) {
             permissionRequestPending = false
+            permissionRequestStartedAtMs = 0L
             if (!granted || !canNotify()) {
                 pendingNotifications.clear()
                 return
@@ -256,9 +262,10 @@ internal class CandyDownloadNotifier(
     private fun post(transferId: Int, notification: Notification) {
         val id = notificationId(transferId)
         synchronized(notificationLock) {
+            expireAbandonedPermissionRequestLocked(permissionClock())
             if (!canNotify()) {
                 if (permissionRequestPending) {
-                    pendingNotifications[id] = notification
+                    enqueuePendingNotificationLocked(id, notification)
                 } else {
                     pendingNotifications.remove(id)
                 }
@@ -267,7 +274,7 @@ internal class CandyDownloadNotifier(
             if (runCatching { manager.notify(id, notification) }.isSuccess) {
                 pendingNotifications.remove(id)
             } else if (permissionRequestPending) {
-                pendingNotifications[id] = notification
+                enqueuePendingNotificationLocked(id, notification)
             }
         }
     }
@@ -316,6 +323,8 @@ internal class CandyDownloadNotifier(
         const val ACTION_TOGGLE_PAUSE = "dev.sk2andy.materialbrowser.action.TOGGLE_DOWNLOAD_PAUSE"
         const val EXTRA_TRANSFER_ID = "download_transfer_id"
         internal const val PROGRESS_THROTTLE_MILLIS = 400L
+        internal const val PERMISSION_REQUEST_TIMEOUT_MILLIS = 60_000L
+        internal const val MAX_PENDING_NOTIFICATIONS = 32
         private const val PROGRESS_MAX = 100
         private const val NOTIFICATION_ID_NAMESPACE = 0x40000000
         private val channelLock = Any()
@@ -326,8 +335,30 @@ internal class CandyDownloadNotifier(
             nowMillis = SystemClock::elapsedRealtime,
         )
         private val notificationLock = Any()
-        private val pendingNotifications = ConcurrentHashMap<Int, Notification>()
+        private val pendingNotifications = LinkedHashMap<Int, Notification>()
         private var permissionRequestPending = false
+        private var permissionRequestStartedAtMs = 0L
+        internal var permissionClock: () -> Long = SystemClock::elapsedRealtime
+
+        internal fun isPermissionRequestExpired(startedAtMs: Long, nowMs: Long): Boolean =
+            startedAtMs <= 0L || nowMs - startedAtMs >= PERMISSION_REQUEST_TIMEOUT_MILLIS
+
+        private fun expireAbandonedPermissionRequestLocked(nowMs: Long) {
+            if (permissionRequestPending && isPermissionRequestExpired(permissionRequestStartedAtMs, nowMs)) {
+                permissionRequestPending = false
+                permissionRequestStartedAtMs = 0L
+                pendingNotifications.clear()
+            }
+        }
+
+        private fun enqueuePendingNotificationLocked(id: Int, notification: Notification) {
+            pendingNotifications.remove(id)
+            while (pendingNotifications.size >= MAX_PENDING_NOTIFICATIONS) {
+                val oldestKey = pendingNotifications.keys.firstOrNull() ?: break
+                pendingNotifications.remove(oldestKey)
+            }
+            pendingNotifications[id] = notification
+        }
 
         internal fun notificationId(transferId: Int): Int =
             NOTIFICATION_ID_NAMESPACE or (transferId and 0x3fffffff)
@@ -347,9 +378,18 @@ internal class CandyDownloadNotificationReceiver : BroadcastReceiver() {
             .takeIf { it > 0 }
             ?: return
         when (intent.action) {
-            CandyDownloadNotifier.ACTION_CANCEL -> DownloadRuntimeRegistry.cancelTransfer(transferId)
-            CandyDownloadNotifier.ACTION_TOGGLE_PAUSE ->
-                DownloadRuntimeRegistry.togglePauseTransfer(transferId)
+            CandyDownloadNotifier.ACTION_CANCEL -> {
+                if (!DownloadRuntimeRegistry.cancelTransfer(transferId)) {
+                    val notifier = CandyDownloadNotifier(context)
+                    notifier.cancel(transferId)
+                    notifier.reconcileOrphanedActiveNotifications()
+                }
+            }
+            CandyDownloadNotifier.ACTION_TOGGLE_PAUSE -> {
+                if (!DownloadRuntimeRegistry.togglePauseTransfer(transferId)) {
+                    CandyDownloadNotifier(context).reconcileOrphanedActiveNotifications()
+                }
+            }
         }
     }
 }

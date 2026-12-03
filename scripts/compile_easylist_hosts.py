@@ -32,7 +32,7 @@ def canonical_filter(value: str) -> str:
     pattern, separator, raw_options = value.rpartition("$")
     if not separator:
         return value
-    options = sorted(option for option in raw_options.split(",") if option)
+    options = sorted(option.lower() for option in raw_options.split(",") if option)
     return pattern + ("$" + ",".join(options) if options else "")
 
 
@@ -80,7 +80,7 @@ def badfilter_targets(lines: list[str]) -> set[str]:
         pattern, separator, raw_options = value.rpartition("$")
         if not separator:
             continue
-        options = raw_options.split(",")
+        options = [option.lower() for option in raw_options.split(",") if option]
         if "badfilter" not in options:
             continue
         retained = [option for option in options if option != "badfilter"]
@@ -116,7 +116,7 @@ def compile_sources(
         if not separator:
             pattern = value
             raw_options = ""
-        options = [option for option in raw_options.split(",") if option]
+        options = [option.lower() for option in raw_options.split(",") if option]
         if "badfilter" in options:
             stats.badfilter_lines += 1
             continue

@@ -30,6 +30,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
+import dev.sk2andy.materialbrowser.browser.credentials.VaultAuthPlanner
 import dev.sk2andy.materialbrowser.browser.credentials.VaultBiometricPromptRunner
 import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
@@ -38,6 +39,7 @@ import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreVaultKeyWra
 import dev.sk2andy.materialbrowser.browser.credentials.vault.LocalCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.RecoveryPhrase
 import dev.sk2andy.materialbrowser.browser.credentials.vault.RecoveryPhraseKeyWrapper
+import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultOpenResult
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultSlotType
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
@@ -648,8 +650,17 @@ class PasswordsActivity : FragmentActivity() {
     private fun unlock() {
         if (model.busy) return
         lifecycleScope.launch {
-            val (slotTypes, biometricPayload) = withContext(Dispatchers.IO) {
-                vault.slotTypes() to vault.slotPayload(VaultSlotType.BIOMETRIC)
+            val (slotTypes, biometricPayload, deviceKeyAllowsBiometric) = withContext(Dispatchers.IO) {
+                val slots = vault.slotTypes()
+                val bio = vault.slotPayload(VaultSlotType.BIOMETRIC)
+                val allowsBio = if (
+                    VaultSlotType.DEVICE in slots && VaultSlotType.BIOMETRIC !in slots
+                ) {
+                    KeystoreVaultKeyWrapper().allowsStrongBiometricAuth()
+                } else {
+                    false
+                }
+                Triple(slots, bio, allowsBio)
             }
             if (!vault.exists) {
                 model.route = PasswordsRoute.Intro
@@ -659,28 +670,9 @@ class PasswordsActivity : FragmentActivity() {
                 activity = this@PasswordsActivity,
                 slotTypes = slotTypes,
                 biometricSlotPayload = biometricPayload,
+                deviceKeyAllowsBiometric = deviceKeyAllowsBiometric,
                 isClosed = { isDestroyed || isFinishing },
-                onWrapperReady = { wrapper ->
-                    runBusy {
-                        model.unlocking = true
-                        val result = try {
-                            withContext(Dispatchers.IO) { vault.unlock(wrapper) }
-                        } finally {
-                            model.unlocking = false
-                        }
-                        when (result) {
-                            VaultOpenResult.Opened -> opened()
-                            VaultOpenResult.Refused, VaultOpenResult.NoSlot -> {
-                                model.deviceKeyLost = true
-                                model.message = R.string.passwords_device_key_lost
-                            }
-                            VaultOpenResult.Missing -> model.route = PasswordsRoute.Intro
-                            // Locked or erased while it opened: the screen already shows that.
-                            VaultOpenResult.Superseded -> Unit
-                            else -> model.message = R.string.passwords_failed
-                        }
-                    }
-                },
+                onWrapperReady = { wrapper -> runUnlockAttempt(wrapper, retriedDeviceCredential = false) },
                 onNoScreenLock = { model.message = R.string.passwords_no_screen_lock },
                 onKeyLostOrRefused = { outcome ->
                     if (outcome == VaultOpenResult.Refused || outcome == VaultOpenResult.NoSlot) {
@@ -692,6 +684,50 @@ class PasswordsActivity : FragmentActivity() {
                 },
                 onError = { text -> text?.let { model.message = it } },
             )
+        }
+    }
+
+    private fun runUnlockAttempt(wrapper: VaultKeyWrapper, retriedDeviceCredential: Boolean) {
+        runBusy {
+            model.unlocking = true
+            val result = try {
+                withContext(Dispatchers.IO) { vault.unlock(wrapper) }
+            } finally {
+                model.unlocking = false
+            }
+            val (_, deviceAvailable) = VaultBiometricPromptRunner.availability(this@PasswordsActivity)
+            if (
+                !isDestroyed &&
+                !isFinishing &&
+                VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                    outcome = result,
+                    usedWrapperSlotType = wrapper.slotType,
+                    alreadyRetried = retriedDeviceCredential,
+                    deviceCredentialAvailable = deviceAvailable,
+                )
+            ) {
+                VaultBiometricPromptRunner.authenticateForDeviceCredentialRetry(
+                    activity = this@PasswordsActivity,
+                    isClosed = { isDestroyed || isFinishing },
+                    onWrapperReady = { retryWrapper ->
+                        runUnlockAttempt(retryWrapper, retriedDeviceCredential = true)
+                    },
+                    onNoScreenLock = { model.message = R.string.passwords_no_screen_lock },
+                    onError = { text -> text?.let { model.message = it } },
+                )
+                return@runBusy
+            }
+            when (result) {
+                VaultOpenResult.Opened -> opened()
+                VaultOpenResult.Refused, VaultOpenResult.NoSlot -> {
+                    model.deviceKeyLost = true
+                    model.message = R.string.passwords_device_key_lost
+                }
+                VaultOpenResult.Missing -> model.route = PasswordsRoute.Intro
+                // Locked or erased while it opened: the screen already shows that.
+                VaultOpenResult.Superseded -> Unit
+                else -> model.message = R.string.passwords_failed
+            }
         }
     }
 

@@ -76,4 +76,21 @@ class CandyDownloadNotifierTest {
             )
         }
     }
+
+    @Test
+    fun `abandoned permission requests expire after timeout window`() {
+        assertTrue(CandyDownloadNotifier.isPermissionRequestExpired(startedAtMs = 0L, nowMs = 1_000L))
+        assertFalse(
+            CandyDownloadNotifier.isPermissionRequestExpired(
+                startedAtMs = 1_000L,
+                nowMs = 1_000L + CandyDownloadNotifier.PERMISSION_REQUEST_TIMEOUT_MILLIS - 1L,
+            ),
+        )
+        assertTrue(
+            CandyDownloadNotifier.isPermissionRequestExpired(
+                startedAtMs = 1_000L,
+                nowMs = 1_000L + CandyDownloadNotifier.PERMISSION_REQUEST_TIMEOUT_MILLIS,
+            ),
+        )
+    }
 }

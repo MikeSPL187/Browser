@@ -14,8 +14,8 @@ trap 'rm -rf "$TEMP_DIR"' EXIT HUP INT TERM
 # Phishing, malware and scam hosts for the «Dangerous site» warning. The list is checked on the
 # phone only. To refresh it, pin a newer revision and its SHA-256 here, then run this script.
 
-curl --fail --location --silent --show-error "$SOURCE_URL" > "$TEMP_DIR/source.txt"
-curl --fail --location --silent --show-error "$LICENSE_URL" > "$TEMP_DIR/license.txt"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$SOURCE_URL" > "$TEMP_DIR/source.txt"
+curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 "$LICENSE_URL" > "$TEMP_DIR/license.txt"
 ACTUAL_LICENSE_SHA256=$(sha256sum "$TEMP_DIR/license.txt" | cut -d ' ' -f 1)
 if [ "$ACTUAL_LICENSE_SHA256" != "$LICENSE_SHA256" ]; then
     echo "HaGeZi license SHA-256 mismatch: $ACTUAL_LICENSE_SHA256" >&2

@@ -134,6 +134,36 @@ class ThreatHostListTest {
     }
 
     @Test
+    fun `initial future completion while resolveIndex waits never overwrites a newer OTA swapIndex`() {
+        val initialFuture = CompletableFuture<SortedHostIndex>()
+        val otaIndex = SortedHostIndex.from("ota-fresh.example\n".toByteArray())
+        val bundledIndex = SortedHostIndex.from("bundled-stale.example\n".toByteArray())
+        val threatList = ThreatHostList(initialFuture, initialWaitMillis = 2_000L)
+
+        val lookupEntered = CountDownLatch(1)
+        val lookupFinished = CountDownLatch(1)
+        var lookupSawOta = false
+        val caller = thread {
+            lookupEntered.countDown()
+            lookupSawOta = threatList.contains("ota-fresh.example")
+            lookupFinished.countDown()
+        }
+
+        assertTrue(lookupEntered.await(2, TimeUnit.SECONDS))
+        Thread.sleep(30)
+        // OTA update completes before initial bundled future finishes.
+        threatList.swapIndex(otaIndex)
+        initialFuture.complete(bundledIndex)
+
+        assertTrue(lookupFinished.await(2, TimeUnit.SECONDS))
+        caller.join(2_000)
+
+        assertTrue("waiting lookup must observe OTA index", lookupSawOta)
+        assertTrue("subsequent lookups must keep OTA index", threatList.contains("ota-fresh.example"))
+        assertFalse("stale bundled index must not overwrite OTA index", threatList.contains("bundled-stale.example"))
+    }
+
+    @Test
     fun `verified OTA snapshot takes precedence and corrupt or absent OTA falls back to bundled asset`() {
         val store = SignedListOtaStore(tempFolder.newFolder("ota"))
         val keyPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()

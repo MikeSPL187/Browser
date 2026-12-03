@@ -4,10 +4,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -18,6 +20,16 @@ import java.util.UUID
 class ToppingCatalogStoreInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val fileName = "topping-catalog-${UUID.randomUUID()}.json"
+
+    @Before
+    fun setUp() {
+        ToppingCatalogStore(context, fileName).clear()
+    }
+
+    @After
+    fun tearDown() {
+        ToppingCatalogStore(context, fileName).clear()
+    }
 
     @Test
     fun atomicallyRoundTripsOnlyValidatedCatalogs() {
