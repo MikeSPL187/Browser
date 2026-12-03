@@ -66,6 +66,7 @@ const statusCode = element<HTMLElement>("status-code");
 const statusMessage = element<HTMLElement>("status-message");
 const transportWarning = element<HTMLElement>("transport-warning");
 const devicesSection = element<HTMLElement>("devices");
+const devicesNavLink = document.getElementById("devices-nav-link");
 const refreshDevicesButton = element<HTMLButtonElement>("refresh-devices");
 const devicesLockedHint = element<HTMLElement>("devices-locked-hint");
 const devicesList = element<HTMLUListElement>("devices-list");
@@ -78,6 +79,7 @@ const devicesFeedback = element<HTMLElement>("devices-feedback");
 
 let settings: StoredSettings | null = null;
 let pendingRevokeDeviceId: string | null = null;
+let setupInFlight = false;
 
 const ICON_BY_ID = new Map(DEVICE_ICON_CATALOG.map((icon) => [icon.id, icon]));
 
@@ -169,6 +171,7 @@ function renderConfigured(config: StoredSettings): void {
   disconnectButton.hidden = false;
   disconnectConfirm.hidden = true;
   devicesSection.hidden = false;
+  if (devicesNavLink) devicesNavLink.hidden = false;
   passphraseInput.autocomplete = "off";
 }
 
@@ -198,6 +201,7 @@ function renderUnconfigured(): void {
   disconnectConfirm.hidden = true;
   authRecoveryBanner.hidden = true;
   devicesSection.hidden = true;
+  if (devicesNavLink) devicesNavLink.hidden = true;
   devicesList.replaceChildren();
   revokeBox.hidden = true;
   pendingRevokeDeviceId = null;
@@ -281,6 +285,7 @@ async function renderDevices(): Promise<void> {
         revokeBtn.type = "button";
         revokeBtn.className = "danger";
         revokeBtn.textContent = "Revoke";
+        revokeBtn.setAttribute("aria-label", `Revoke ${name}`);
         revokeBtn.addEventListener("click", () => {
           pendingRevokeDeviceId = record.deviceId;
           revokeTargetLabel.textContent = `Revoke access for "${name}"?`;
@@ -342,12 +347,49 @@ async function initialize(): Promise<void> {
 
 endpointInput.addEventListener("input", renderTransportWarning);
 
+async function handleUnlock(): Promise<void> {
+  if (!settings) return;
+  if (!passphraseInput.value) {
+    showFeedback("Enter passphrase to unlock.", "error");
+    return;
+  }
+  setBusy(true);
+  const passphrase = utf8(passphraseInput.value);
+  passphraseInput.value = "";
+  try {
+    const secrets = await unlockVault(passphrase, settings.vault);
+    await saveSessionSecrets(secrets);
+    await saveStatus({ code: "ready", message: "Keys unlocked for this browser session.", updatedAt: new Date().toISOString() });
+    unlockButton.textContent = "Session is unlocked";
+    showFeedback("Session unlocked. The passphrase was discarded.", "success");
+    await extensionApi().runtime.sendMessage({ type: "UNLOCK" });
+    await renderDevices();
+  } catch {
+    await saveStatus({ code: "crypto-error", message: "Passphrase is incorrect or the vault is damaged.", updatedAt: new Date().toISOString() });
+    showFeedback("Passphrase is incorrect or the local vault is damaged.", "error");
+  } finally {
+    passphrase.fill(0);
+    setBusy(false);
+    await renderStatus();
+  }
+}
+
 setupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (settings) return;
+  if (settings) {
+    await handleUnlock();
+    return;
+  }
+  if (setupInFlight) return;
   let password = passwordInput.value;
   const passphraseText = passphraseInput.value;
   const confirmationText = confirmationInput.value;
+  const currentSelection = selection();
+  const capabilities = SYNC_TYPES.filter((type) => currentSelection[type]);
+  if (capabilities.length === 0) {
+    showFeedback("Select at least one data type to synchronize.", "error");
+    return;
+  }
   let endpoint: string;
   try {
     endpoint = normalizeEndpoint(endpointInput.value);
@@ -368,14 +410,25 @@ setupForm.addEventListener("submit", async (event) => {
     return;
   }
 
-  // Permission request must remain the first asynchronous call in this user gesture.
-  const granted = await requestSetupPermissions(selection(), permissionOrigin(endpoint));
+  setupInFlight = true;
+  setBusy(true);
+  let granted = false;
+  try {
+    // Permission request must remain the first asynchronous call in this user gesture.
+    granted = await requestSetupPermissions(currentSelection, permissionOrigin(endpoint));
+  } catch (error) {
+    setupInFlight = false;
+    setBusy(false);
+    showFeedback(error instanceof Error ? error.message : "Permission request failed.", "error");
+    return;
+  }
   if (!granted) {
+    setupInFlight = false;
+    setBusy(false);
     showFeedback("The required browser or endpoint permission was not granted.", "error");
     return;
   }
 
-  setBusy(true);
   showFeedback("Checking the server and generating local keys …");
   const passphrase = utf8(passphraseText);
   let devicePrivateKey: Uint8Array | null = null;
@@ -419,7 +472,7 @@ setupForm.addEventListener("submit", async (event) => {
       deviceIcon: encryptedIcon,
       deviceKeyFingerprint: deviceIdentity.fingerprint,
       publicKey: bytesToBase64Url(deviceIdentity.publicKeySpki),
-      capabilities: SYNC_TYPES.filter((type) => selection()[type]),
+      capabilities,
       ...(recoveryEnvelope ? { recoveryEnvelope } : {}),
     });
     deviceIdentity.publicKeySpki.fill(0);
@@ -442,7 +495,7 @@ setupForm.addEventListener("submit", async (event) => {
       deviceId: enrolled.deviceId,
       cursor: enrolled.cursor,
       tabRevision: "0",
-      selection: selection(),
+      selection: currentSelection,
       vault,
     };
     await saveSettings(nextSettings);
@@ -461,7 +514,7 @@ setupForm.addEventListener("submit", async (event) => {
       if (settings) renderConfigured(settings);
       await saveStatus({ code: "offline", message: "Setup is saved; unlock again to continue.", updatedAt: new Date().toISOString() });
     } else {
-      await removeEndpointPermission(permissionOrigin(endpoint));
+      await removeEndpointPermission(permissionOrigin(endpoint)).catch(() => undefined);
     }
     showFeedback(error instanceof Error ? error.message : "Setup failed.", "error");
   } finally {
@@ -469,55 +522,39 @@ setupForm.addEventListener("submit", async (event) => {
     devicePrivateKey?.fill(0);
     workspaceKey?.fill(0);
     passphrase.fill(0);
+    setupInFlight = false;
     setBusy(false);
     await renderStatus();
   }
 });
 
-unlockButton.addEventListener("click", async () => {
-  if (!settings) return;
-  if (!passphraseInput.value) {
-    showFeedback("Enter passphrase to unlock.", "error");
-    return;
-  }
-  setBusy(true);
-  const passphrase = utf8(passphraseInput.value);
-  passphraseInput.value = "";
-  try {
-    const secrets = await unlockVault(passphrase, settings.vault);
-    await saveSessionSecrets(secrets);
-    await saveStatus({ code: "ready", message: "Keys unlocked for this browser session.", updatedAt: new Date().toISOString() });
-    unlockButton.textContent = "Session is unlocked";
-    showFeedback("Session unlocked. The passphrase was discarded.", "success");
-    await extensionApi().runtime.sendMessage({ type: "UNLOCK" });
-    await renderDevices();
-  } catch {
-    await saveStatus({ code: "crypto-error", message: "Passphrase is incorrect or the vault is damaged.", updatedAt: new Date().toISOString() });
-    showFeedback("Passphrase is incorrect or the local vault is damaged.", "error");
-  } finally {
-    passphrase.fill(0);
-    setBusy(false);
-    await renderStatus();
-  }
-});
+unlockButton.addEventListener("click", handleUnlock);
 
 saveSelectionButton.addEventListener("click", async () => {
+  if (!settings) return;
   const nextSelection = selection();
-  const granted = await requestSyncPermissions(nextSelection);
-  if (!granted) {
-    showFeedback("Selection was not changed because a permission is missing.", "error");
-    const current = await loadSettings();
-    if (current) renderConfigured(current);
-    return;
+  setBusy(true);
+  try {
+    const granted = await requestSyncPermissions(nextSelection);
+    if (!granted) {
+      showFeedback("Selection was not changed because a permission is missing.", "error");
+      const current = await loadSettings();
+      if (current) renderConfigured(current);
+      return;
+    }
+    const result = await extensionApi().runtime.sendMessage({ type: "UPDATE_SELECTION", selection: nextSelection }) as { ok?: boolean; error?: string };
+    if (!result?.ok) {
+      showFeedback(result?.error ?? "Selection could not be saved.", "error");
+      return;
+    }
+    settings = await loadSettings();
+    showFeedback("Selection saved.", "success");
+  } catch (error) {
+    showFeedback(error instanceof Error ? error.message : "Selection could not be saved.", "error");
+  } finally {
+    setBusy(false);
+    await renderStatus();
   }
-  const result = await extensionApi().runtime.sendMessage({ type: "UPDATE_SELECTION", selection: nextSelection }) as { ok?: boolean; error?: string };
-  if (!result?.ok) {
-    showFeedback(result?.error ?? "Selection could not be saved.", "error");
-    return;
-  }
-  settings = await loadSettings();
-  showFeedback("Selection saved.", "success");
-  await renderStatus();
 });
 
 syncNowButton.addEventListener("click", async () => {
@@ -532,18 +569,19 @@ syncNowButton.addEventListener("click", async () => {
 });
 
 lockButton.addEventListener("click", async () => {
-  await extensionApi().runtime.sendMessage({ type: "LOCK" }).catch(() => undefined);
-  await clearSessionSecrets();
+  if (!settings) return;
+  setBusy(true);
   try {
-    await extensionApi().runtime.sendMessage({ type: "LOCK" });
-  } catch {
-    // Background worker may already be inactive.
+    await clearSessionSecrets();
+    await extensionApi().runtime.sendMessage({ type: "LOCK" }).catch(() => undefined);
+    unlockButton.textContent = "Unlock this session";
+    await saveStatus({ code: "locked", message: "Local keys were removed from session storage.", updatedAt: new Date().toISOString() });
+    showFeedback("Session locked.", "success");
+    await renderDevices();
+  } finally {
+    setBusy(false);
+    await renderStatus();
   }
-  unlockButton.textContent = "Unlock this session";
-  await saveStatus({ code: "locked", message: "Local keys were removed from session storage.", updatedAt: new Date().toISOString() });
-  showFeedback("Session locked.", "success");
-  await renderStatus();
-  await renderDevices();
 });
 
 disconnectButton.addEventListener("click", () => {

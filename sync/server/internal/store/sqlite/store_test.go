@@ -755,6 +755,51 @@ func TestV3DatabaseMigrationBackfillsPepperAndSurvivesPasswordRotation(t *testin
 	}
 }
 
+func TestPushChecksWriterRevocationAndPutTabSnapshotRespectsProtocolFloorAndTenantScope(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	if _, err := repository.EnrollDevice(ctx, testEnrollment("device_c", "selector_c")); err != nil {
+		t.Fatal(err)
+	}
+	secondTenant := addSecondTenant(t, repository)
+	if err := repository.RevokeDeviceForWorkspace(ctx, secondTenant.WorkspaceID, secondTenant.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+
+	// PutTabSnapshot targeting a revoked device in another workspace must return ErrDeviceNotFound, not ErrDeviceRevoked.
+	if _, _, err := repository.PutTabSnapshot(ctx, "device_a", secondTenant.DeviceID, 0, store.TabSnapshot{
+		ChangeID: "cross_ws_revoked", Revision: 1, SchemaVersion: 1,
+		CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext",
+	}); !errors.Is(err, store.ErrDeviceNotFound) {
+		t.Fatalf("cross-workspace revoked target error = %v, want ErrDeviceNotFound", err)
+	}
+
+	// Promote default workspace to v2, revoke device_c, then attempt v1 PutTabSnapshot targeting device_c.
+	// Must return ErrProtocolUpgradeRequired rather than leaking target_device_revoked first.
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("promote_v2", "mut_promote_v2", "device_a", 0, "ct")); err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.RevokeDeviceForWorkspace(ctx, authA.WorkspaceID, "device_c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repository.PutTabSnapshot(ctx, "device_a", "device_c", 0, store.TabSnapshot{
+		ChangeID: "after_v2_revoked_target", Revision: 1, SchemaVersion: 1,
+		CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce", Ciphertext: "ciphertext",
+	}); !errors.Is(err, store.ErrProtocolUpgradeRequired) {
+		t.Fatalf("v1 PutTabSnapshot after v2 promotion error = %v, want ErrProtocolUpgradeRequired", err)
+	}
+
+	// Push from a revoked writer device must fail inside transaction with ErrDeviceRevoked.
+	if _, _, err := repository.Push(ctx, "device_c", []store.Change{testChange("revoked_writer_push", "bookmark_1", 0, "ct")}); !errors.Is(err, store.ErrDeviceRevoked) {
+		t.Fatalf("revoked writer Push error = %v, want ErrDeviceRevoked", err)
+	}
+}
+
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	repository, err := Open(context.Background(), filepath.Join(t.TempDir(), "candy-sync.sqlite3"))

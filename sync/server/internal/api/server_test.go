@@ -181,7 +181,7 @@ func TestEncryptedSyncLifecycle(t *testing.T) {
 	for key, value := range change {
 		tampered[key] = value
 	}
-	tampered["ciphertext"] = "BBBBBBBBBBBBBBBBBBBBBB"
+	tampered["ciphertext"] = "BBBBBBBBBBBBBBBBBBBBBA"
 	tamperedRetry := bearerJSON(t, http.MethodPost, server.URL+"/v1/sync/push", enrolled.Token, "change_a", map[string]any{"changes": []any{tampered}})
 	if tamperedRetry.StatusCode != http.StatusConflict {
 		t.Fatalf("tampered idempotent retry status = %d", tamperedRetry.StatusCode)
@@ -1002,5 +1002,151 @@ func TestConcurrentHTTPWALTraffic(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Fatal(err)
+	}
+}
+
+func TestLoopbackTrustedProxyRejectsForwardedHTTP(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "loopback-proxy.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	handler := New(config.Config{
+		Username:       testUsername,
+		Password:       testPassword,
+		MaxBodyBytes:   1 << 20,
+		MaxBatch:       250,
+		ClientIPHeader: "X-Forwarded-For",
+		TrustedProxies: []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("::1/128"),
+		},
+	}, repo, logger)
+
+	for _, tc := range []struct {
+		name       string
+		remoteAddr string
+		proto      string
+		wantStatus int
+	}{
+		{name: "ipv4 loopback http", remoteAddr: "127.0.0.1:41234", proto: "http", wantStatus: http.StatusUpgradeRequired},
+		{name: "ipv4 loopback missing proto", remoteAddr: "127.0.0.1:41234", proto: "", wantStatus: http.StatusUpgradeRequired},
+		{name: "ipv6 loopback http", remoteAddr: "[::1]:41234", proto: "http", wantStatus: http.StatusUpgradeRequired},
+		{name: "ipv4 loopback https", remoteAddr: "127.0.0.1:41234", proto: "https", wantStatus: http.StatusOK},
+		{name: "ipv6 loopback https", remoteAddr: "[::1]:41234", proto: "https", wantStatus: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://sync.example/v1/bootstrap", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.proto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			req.SetBasicAuth(testUsername, testPassword)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s: status = %d, want %d", tc.name, rec.Code, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestStrictBase64URLValidationRejectsCRLFAndNonCanonicalBits(t *testing.T) {
+	if err := validateNonce("AAAAAAAA\nAAAAAAAA"); err == nil {
+		t.Fatal("validateNonce accepted LF")
+	}
+	if err := validateNonce("AAAAAAAA\rAAAAAAAA"); err == nil {
+		t.Fatal("validateNonce accepted CR")
+	}
+	if err := validateOpaque("AAAAAAAAAAA\nAAAAAAAAAAA", 22, 1024); err == nil {
+		t.Fatal("validateOpaque accepted LF")
+	}
+	// 22 chars of 'B' has non-zero trailing pad bits in the final base64url sextet.
+	if err := validateOpaque("BBBBBBBBBBBBBBBBBBBBBB", 22, 1024); err == nil {
+		t.Fatal("validateOpaque accepted non-canonical trailing bits")
+	}
+	if err := validateOpaque("BBBBBBBBBBBBBBBBBBBBBA", 22, 1024); err != nil {
+		t.Fatalf("validateOpaque rejected canonical value: %v", err)
+	}
+	if err := validateEncryptedName(encryptedValueDTO{Nonce: testNonce, Ciphertext: strings.Repeat("A", 4097)}); err == nil {
+		t.Fatal("validateEncryptedName accepted >4096 char ciphertext")
+	}
+}
+
+func TestExplicitTokenPepperOverrideInvalidatesExistingSQLitePepperTokens(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "pepper-invalidate.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	firstServer := httptest.NewServer(New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger))
+	enrolled := enrollV2Device(t, firstServer.URL, true)
+	firstServer.Close()
+
+	rotatedServer := httptest.NewServer(New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+		TokenPeppers: [][]byte{bytes.Repeat([]byte{0xCC}, 32)},
+	}, repo, logger))
+	defer rotatedServer.Close()
+
+	resp := get(t, rotatedServer.URL+"/v1/devices", enrolled.Token)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("token signed by old SQLite pepper was accepted after explicit pepper override: status = %d", resp.StatusCode)
+	}
+}
+
+func TestPutTabsReturnsUnauthorizedWhenWriterRevokedConcurrently(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "put-tabs-revoked.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}
+	httpServer := httptest.NewServer(New(cfg, repo, logger))
+	t.Cleanup(httpServer.Close)
+	srv := &Server{cfg: cfg, store: repo, logger: logger}
+
+	writer := enrollV2Device(t, httpServer.URL, true)
+	target := enrollV2Device(t, httpServer.URL, false)
+
+	// Revoke target first: active writer targeting a revoked peer should get 409 target_device_revoked.
+	if err := repo.RevokeDeviceForWorkspace(t.Context(), target.WorkspaceID, target.DeviceID); err != nil {
+		t.Fatalf("revoke target: %v", err)
+	}
+	payload := `{"changeId":"chg_target_revoked","expectedRevision":"0","revision":"1","schemaVersion":1,"cryptoVersion":1,"keyVersion":1,"nonce":"` + testNonce + `","ciphertext":"` + testCiphertext + `"}`
+	reqTarget := httptest.NewRequest(http.MethodPut, "https://sync.example/v1/devices/"+target.DeviceID+"/tabs", strings.NewReader(payload))
+	reqTarget.SetPathValue("deviceId", target.DeviceID)
+	reqTarget.Header.Set("Content-Type", "application/json")
+	reqTarget.Header.Set("Idempotency-Key", "chg_target_revoked")
+	recTarget := httptest.NewRecorder()
+	srv.putTabs(recTarget, reqTarget, store.AuthContext{WorkspaceID: writer.WorkspaceID, DeviceID: writer.DeviceID})
+	if recTarget.Code != http.StatusConflict {
+		t.Fatalf("revoked target status = %d body=%s, want 409", recTarget.Code, recTarget.Body.String())
+	}
+
+	// Now revoke the writer concurrently (simulating revocation between requireBearer and PutTabSnapshot):
+	// putTabs must return 401 invalid_token, not 409 target_device_revoked.
+	if err := repo.RevokeDeviceForWorkspace(t.Context(), writer.WorkspaceID, writer.DeviceID); err != nil {
+		t.Fatalf("revoke writer: %v", err)
+	}
+	payloadWriter := `{"changeId":"chg_writer_revoked","expectedRevision":"0","revision":"1","schemaVersion":1,"cryptoVersion":1,"keyVersion":1,"nonce":"` + testNonce + `","ciphertext":"` + testCiphertext + `"}`
+	reqWriter := httptest.NewRequest(http.MethodPut, "https://sync.example/v1/devices/"+writer.DeviceID+"/tabs", strings.NewReader(payloadWriter))
+	reqWriter.SetPathValue("deviceId", writer.DeviceID)
+	reqWriter.Header.Set("Content-Type", "application/json")
+	reqWriter.Header.Set("Idempotency-Key", "chg_writer_revoked")
+	recWriter := httptest.NewRecorder()
+	srv.putTabs(recWriter, reqWriter, store.AuthContext{WorkspaceID: writer.WorkspaceID, DeviceID: writer.DeviceID})
+	if recWriter.Code != http.StatusUnauthorized {
+		t.Fatalf("concurrently revoked writer status = %d body=%s, want 401", recWriter.Code, recWriter.Body.String())
 	}
 }

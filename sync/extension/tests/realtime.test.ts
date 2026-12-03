@@ -52,3 +52,53 @@ test("realtime client exchanges ticket then delivers committed encrypted frame",
   assert.deepEqual(frames, [{ type: "change", cursor: "epoch.1", change }]);
   client.stop();
 });
+
+test("realtime client closes malformed frame with WHATWG-valid code and does not wedge eventTail", async () => {
+  const closedCodes: number[] = [];
+  let socketsCreated = 0;
+  let currentListeners = new Map<string, Array<(event: MessageEvent | Event) => void>>();
+  const makeSocket = (): WebSocket => {
+    socketsCreated += 1;
+    const listeners = new Map<string, Array<(event: MessageEvent | Event) => void>>();
+    currentListeners = listeners;
+    const sock = {
+      readyState: 1,
+      addEventListener: (type: string, listener: (event: MessageEvent | Event) => void) => {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
+      send: () => undefined,
+      close: (code?: number) => {
+        if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+          throw new DOMException("Invalid close code", "InvalidAccessError");
+        }
+        closedCodes.push(code ?? 1005);
+        sock.readyState = 3;
+      },
+    };
+    return sock as unknown as WebSocket;
+  };
+  const api = {
+    createRealtimeTicket: async () => ({ ticket: `ticket-${socketsCreated}`, expiresAt: "2026-09-02T15:00:00Z" }),
+    realtimeUrl: (ticket: string) => `wss://sync.example/v2/realtime?ticket=${ticket}`,
+  } as unknown as CandySyncApiClient;
+  const frames: unknown[] = [];
+  const client = new CandySyncRealtimeClient(api, "token", async (frame) => { frames.push(frame); }, () => makeSocket());
+  client.start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  // Deliver a malformed frame -> must close with valid code (3008), not throw InvalidAccessError for 1011.
+  for (const listener of currentListeners.get("message") ?? []) listener({ data: "{bad-json" } as MessageEvent);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(closedCodes, [3008]);
+
+  // Simulate stop/restart -> eventTail must remain healthy and deliver subsequent frames.
+  client.stop();
+  client.start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (const listener of currentListeners.get("message") ?? []) {
+    listener({ data: JSON.stringify({ type: "change", cursor: "epoch.2", change }) } as MessageEvent);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(frames.length, 1);
+  client.stop();
+});

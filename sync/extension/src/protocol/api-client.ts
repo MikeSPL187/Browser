@@ -466,9 +466,10 @@ export class CandySyncApiClient {
   }
 
   async putTabSnapshot(token: string, targetDeviceId: string, change: EncryptedChange): Promise<{ revision: string; cursor: string }> {
-    if (change.entityId !== targetDeviceId) throw new ApiError("Target device does not match encrypted change metadata.");
-	const expectedRevision = requireRevision(change.baseRevision, "baseRevision");
-    const object = requireObject(await this.request(`/v1/devices/${encodeURIComponent(targetDeviceId)}/tabs`, {
+    const target = requireIdentifier(targetDeviceId, "targetDeviceId");
+    if (change.entityId !== target) throw new ApiError("Target device does not match encrypted change metadata.");
+    const expectedRevision = requireRevision(change.baseRevision, "baseRevision");
+    const object = requireObject(await this.request(`/v1/devices/${encodeURIComponent(target)}/tabs`, {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${token}`,

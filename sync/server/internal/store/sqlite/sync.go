@@ -26,6 +26,15 @@ func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Chang
 	if err != nil {
 		return nil, "", err
 	}
+	var writerWorkspaceID string
+	var writerRevokedAt sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT workspace_id, revoked_at FROM devices WHERE id = ?`, deviceID).Scan(&writerWorkspaceID, &writerRevokedAt); errors.Is(err, sql.ErrNoRows) {
+		return nil, "", store.ErrDeviceNotFound
+	} else if err != nil {
+		return nil, "", err
+	} else if writerRevokedAt.Valid {
+		return nil, "", fmt.Errorf("%w: %w", store.ErrWriterDeviceRevoked, store.ErrDeviceRevoked)
+	}
 	for _, change := range changes {
 		if change.Entity != "tabs" {
 			continue
@@ -93,12 +102,6 @@ func (s *Store) Push(ctx context.Context, deviceID string, changes []store.Chang
 			return nil, "", err
 		}
 		if change.Entity == "tabs" {
-			var writerWorkspaceID string
-			if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM devices WHERE id = ?`, deviceID).Scan(&writerWorkspaceID); errors.Is(err, sql.ErrNoRows) {
-				return nil, "", store.ErrDeviceNotFound
-			} else if err != nil {
-				return nil, "", err
-			}
 			var targetWorkspaceID string
 			var revokedAt sql.NullInt64
 			if err := tx.QueryRowContext(ctx, `SELECT workspace_id, revoked_at FROM devices WHERE id = ?`, change.EntityID).Scan(&targetWorkspaceID, &revokedAt); errors.Is(err, sql.ErrNoRows) {
@@ -455,20 +458,6 @@ func (s *Store) PutTabSnapshot(ctx context.Context, writerDeviceID, targetDevice
 		KeyVersion:    tab.KeyVersion,
 		Nonce:         tab.Nonce,
 		Ciphertext:    tab.Ciphertext,
-	}
-	var existing int
-	existingErr := s.reader.QueryRowContext(ctx, `SELECT 1 FROM changes WHERE device_id = ? AND change_id = ?`, writerDeviceID, tab.ChangeID).Scan(&existing)
-	if errors.Is(existingErr, sql.ErrNoRows) {
-		var revokedAt sql.NullInt64
-		if err := s.reader.QueryRowContext(ctx, `SELECT revoked_at FROM devices WHERE id = ?`, targetDeviceID).Scan(&revokedAt); errors.Is(err, sql.ErrNoRows) {
-			return store.TabSnapshot{}, "", store.ErrDeviceNotFound
-		} else if err != nil {
-			return store.TabSnapshot{}, "", err
-		} else if revokedAt.Valid {
-			return store.TabSnapshot{}, "", store.ErrDeviceRevoked
-		}
-	} else if existingErr != nil {
-		return store.TabSnapshot{}, "", existingErr
 	}
 	results, cursor, err := s.Push(ctx, writerDeviceID, []store.Change{change})
 	if err != nil {

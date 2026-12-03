@@ -335,3 +335,17 @@ test("v2 checkpoint get/put, pull compactedBeforeSequence, and device revocation
   await client.revokeDevice("alice", "server-password-1234", "device-2");
   assert.match(String(new Headers(requests.at(-1)?.init?.headers).get("Authorization")), /^Basic /u);
 });
+
+test("putTabSnapshot rejects dot-segment and invalid targetDeviceId values", async () => {
+  let called = false;
+  const client = new CandySyncApiClient("https://sync.example/", async () => {
+    called = true;
+    return Response.json({});
+  });
+  await assert.rejects(client.putTabSnapshot("token-1", "..", {
+    changeId: "change-1", deviceId: "device-1", entity: "tabs", entityId: "..",
+    operation: "snapshot", baseRevision: "0", schemaVersion: 1, cryptoVersion: 1,
+    keyVersion: 1, nonce: "AAAAAAAAAAAAAAAA", ciphertext: "AAAAAAAAAAAAAAAAAAAAAA",
+  }), /targetDeviceId/u);
+  assert.equal(called, false);
+});

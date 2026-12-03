@@ -39,9 +39,11 @@ records and registry caches, then keeps only the five most recently pushed relea
 Docker Hub storage.
 
 Compose starts the Go service behind a Caddy gateway. The gateway exposes HTTPS on
-`https://localhost:8443` and keeps HTTP on `http://localhost:8080` for explicit local-development
-use. Caddy creates and renews a leaf certificate through a persistent local CA. Export its public
-root certificate after the first start:
+`https://localhost:8443` and exposes HTTP on `http://localhost:8080`. By default
+(`CANDY_SYNC_ALLOW_HTTP=false`), HTTP only serves `/healthz`, `/readyz`, and
+`/.well-known/candy-sync`; all `/v1/*` and `/v2/*` sync requests over HTTP return `426` unless
+`CANDY_SYNC_ALLOW_HTTP=true` is explicitly enabled. Caddy creates and renews a leaf certificate
+through a persistent local CA. Export its public root certificate after the first start:
 
 ```sh
 ./scripts/export-local-ca.sh
@@ -72,8 +74,8 @@ local filesystem. Do not use NFS or run multiple server replicas against the sam
 
 | Variable | Required | Default | Purpose |
 | --- | ---: | --- | --- |
-| `CANDY_SYNC_USERNAME` | yes | - | Bootstrap/enrollment username |
-| `CANDY_SYNC_PASSWORD` | yes | - | At least 16 bytes; changing it invalidates all device tokens |
+| `CANDY_SYNC_USERNAME` | yes | - | Bootstrap/enrollment/revocation Basic-auth username |
+| `CANDY_SYNC_PASSWORD` | yes | - | At least 16 bytes; rotates Basic-auth credentials while preserving enrolled device tokens |
 | `CANDY_SYNC_LISTEN_ADDR` | no | `:8080` | HTTP listen address |
 | `CANDY_SYNC_DB_PATH` | no | `/data/candy-sync.sqlite3` | SQLite file on local storage |
 | `CANDY_SYNC_PUBLIC_URL` | no | - | HTTPS public origin, or explicitly allowed HTTP origin |
@@ -83,14 +85,22 @@ local filesystem. Do not use NFS or run multiple server replicas against the sam
 | `CANDY_SYNC_TLS_HOST` | no | `localhost` | Exact DNS name or IP address included in the local TLS certificate |
 | `CANDY_SYNC_TLS_PORT` | no | `8443` | Host port for the HTTPS gateway |
 | `CANDY_SYNC_TOKEN_TTL` | no | `0` | Device token TTL; `0` means until revocation |
+| `CANDY_SYNC_TOKEN_PEPPER` | no | SQLite persisted | Optional 32+ byte hex/base64url pepper; replacing it invalidates all existing device tokens |
+| `CANDY_SYNC_TOKEN_PEPPERS` | no | - | Comma-separated pepper key ring (primary first) for zero-downtime token pepper rotation |
 | `CANDY_SYNC_MAX_BODY_BYTES` | no | `1048576` | Request body limit |
 | `CANDY_SYNC_MAX_BATCH` | no | `250` | Push/pull batch limit |
 | `CANDY_SYNC_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, or `error` |
-| `CANDY_SYNC_CLIENT_IP_HEADER` | no | empty | Trusted reverse-proxy header for per-client Basic-auth limits |
+| `CANDY_SYNC_CLIENT_IP_HEADER` | no | empty | Trusted reverse-proxy header for per-client rate limits (requires `CANDY_SYNC_TRUSTED_PROXIES`) |
+| `CANDY_SYNC_TRUSTED_PROXIES` | no | empty | Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-Proto` and `CANDY_SYNC_CLIENT_IP_HEADER` |
 
-Username/password are used for authenticated bootstrap and enrollment. The client exchanges them for
-a random, device-scoped bearer token and must not persist the password. The database stores only a
-keyed token hash. Changing the configured username or password invalidates existing tokens.
+Username/password are used for authenticated bootstrap, enrollment, and device revocation. The client
+exchanges them for a random, device-scoped bearer token and must not persist the password. The
+database stores only an HMAC-SHA256 token hash keyed by an independent `token_pepper` (persisted in
+SQLite when `CANDY_SYNC_TOKEN_PEPPER`/`CANDY_SYNC_TOKEN_PEPPERS` are unset). Rotating
+`CANDY_SYNC_USERNAME` or `CANDY_SYNC_PASSWORD` does not invalidate enrolled device bearer tokens;
+to invalidate all existing device tokens immediately, configure a new `CANDY_SYNC_TOKEN_PEPPER`
+(without keeping the previous pepper in `CANDY_SYNC_TOKEN_PEPPERS`), or revoke individual devices
+via `DELETE /v1/devices/{id}`.
 
 Basic-auth attempts are limited per client address. The supplied Caddy gateway is the only
 published service and overwrites `X-Forwarded-For`; the Go service is reachable only inside the

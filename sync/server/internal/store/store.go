@@ -8,9 +8,11 @@ import (
 
 var (
 	ErrConflict                = errors.New("conflict")
+	ErrForbidden               = errors.New("forbidden")
 	ErrCursorReset             = errors.New("cursor reset required")
 	ErrDeviceNotFound          = errors.New("device not found")
 	ErrDeviceRevoked           = errors.New("device revoked")
+	ErrWriterDeviceRevoked     = errors.New("writer device revoked")
 	ErrDeviceLimitReached      = errors.New("device limit reached")
 	ErrCheckpointNotFound      = errors.New("checkpoint not found")
 	ErrIdempotencyConflict     = errors.New("idempotency conflict")
@@ -171,6 +173,7 @@ type Repository interface {
 	ListDevicesForWorkspace(context.Context, string) ([]Device, error)
 	RevokeDevice(context.Context, string) error
 	RevokeDeviceForWorkspace(context.Context, string, string) error
+	IsDeviceActive(context.Context, string, string) (bool, error)
 	Push(context.Context, string, []Change) ([]PushResult, string, error)
 	Pull(context.Context, string, int64, int) (PullResult, error)
 	PullForWorkspace(context.Context, string, string, int64, int) (PullResult, error)

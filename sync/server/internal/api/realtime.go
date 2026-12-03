@@ -156,6 +156,17 @@ func (s *Server) createRealtimeTicket(w http.ResponseWriter, r *http.Request, au
 		s.internalError(w, r, err)
 		return
 	}
+	active, err := s.store.IsDeviceActive(r.Context(), authenticated.WorkspaceID, authenticated.DeviceID)
+	if err != nil {
+		s.tickets.revokeDevice(authenticated.DeviceID)
+		s.internalError(w, r, err)
+		return
+	}
+	if !active {
+		s.tickets.revokeDevice(authenticated.DeviceID)
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"ticket":    ticket,
@@ -194,6 +205,15 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusTooManyRequests, "rate_limited", "too many realtime connections")
 		return
 	}
+	active, err := s.store.IsDeviceActive(r.Context(), authenticated.WorkspaceID, authenticated.DeviceID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if !active {
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_realtime_ticket", "valid single-use realtime ticket required")
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// Authentication uses a one-time ticket, never ambient browser cookies.
 		// WebExtension origins therefore do not create a cross-site request risk.
@@ -210,6 +230,12 @@ func (s *Server) realtime(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	client := s.hub.register(authenticated, cancel)
 	defer s.hub.remove(client)
+	active, err = s.store.IsDeviceActive(ctx, authenticated.WorkspaceID, authenticated.DeviceID)
+	if err != nil || !active {
+		s.hub.remove(client)
+		_ = conn.Close(websocket.StatusPolicyViolation, "device revoked")
+		return
+	}
 
 	readDone := make(chan struct{})
 	go func() {

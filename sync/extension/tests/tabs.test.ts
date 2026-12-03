@@ -400,3 +400,88 @@ test("remote mutation does not hide unrelated browser errors", async () => {
   }), /Tabs cannot be edited right now/u);
   assert.deepEqual(local.get("candySyncTabIdentitiesV1"), { "7": "existing-tab" });
 });
+
+test("tabs.create targets a non-incognito windowId and cleans up accidental incognito tabs", async () => {
+  const local = new Map<string, unknown>();
+  const createCalls: chrome.tabs.CreateProperties[] = [];
+  const removed: number[] = [];
+  const fakeChrome = {
+    windows: {
+      getAll: async () => [
+        { id: 99, incognito: true, focused: true, type: "normal" },
+        { id: 42, incognito: false, focused: false, type: "normal" },
+      ],
+    },
+    tabs: {
+      query: async () => [],
+      create: async (props: chrome.tabs.CreateProperties) => {
+        createCalls.push(props);
+        return { id: 77, windowId: props.windowId ?? 99, incognito: props.windowId !== 42, url: props.url };
+      },
+      move: async () => undefined,
+      remove: async (id: number) => { removed.push(id); },
+    },
+    storage: { local: storageArea(local) },
+  } as unknown as typeof chrome;
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = fakeChrome;
+
+  await applyTabMutation({
+    schemaVersion: 2, mutationId: "mut-open-normal", targetDeviceId: "desktop-1",
+    type: "open", tab: {
+      candyId: "normal-tab-1", windowId: 1, index: 0, groupId: null,
+      active: false, pinned: false, title: "Normal", url: "https://normal.example/",
+    },
+  });
+  assert.equal(createCalls[0]?.windowId, 42);
+
+  // If browser still returns an incognito tab, it must be removed before throwing.
+  fakeChrome.tabs.create = (async () => ({ id: 88, windowId: 99, incognito: true })) as unknown as typeof chrome.tabs.create;
+  await assert.rejects(applyTabMutation({
+    schemaVersion: 2, mutationId: "mut-open-incog", targetDeviceId: "desktop-1",
+    type: "open", tab: {
+      candyId: "normal-tab-2", windowId: 1, index: 0, groupId: null,
+      active: false, pinned: false, title: "Incog", url: "https://normal2.example/",
+    },
+  }), /normal tab/u);
+  assert.deepEqual(removed, [88]);
+});
+
+test("async onUpdated load/title event after remote open does not echo navigate while user navigation does", async () => {
+  const local = new Map<string, unknown>();
+  const fakeChrome = {
+    tabs: {
+      create: async (props: chrome.tabs.CreateProperties) => ({
+        id: 55, windowId: 1, index: 0, active: false, pinned: false, incognito: false, url: props.url,
+      }),
+      move: async () => undefined,
+    },
+    storage: { local: storageArea(local) },
+  } as unknown as typeof chrome;
+  (globalThis as typeof globalThis & { chrome: typeof chrome }).chrome = fakeChrome;
+
+  await applyTabMutation({
+    schemaVersion: 2, mutationId: "mut-remote-open", targetDeviceId: "desktop-1",
+    type: "open", tab: {
+      candyId: "remote-echo-1", windowId: 1, index: 0, groupId: null,
+      active: false, pinned: false, title: "", url: "https://remote.example/page",
+    },
+  });
+
+  // Async title update for the remotely opened URL must be suppressed.
+  const titleEcho = await mutationsForUpdatedTab(
+    55,
+    { title: "Loaded Page Title", status: "complete" },
+    { id: 55, windowId: 1, index: 0, active: false, pinned: false, incognito: false, url: "https://remote.example/page", title: "Loaded Page Title" } as chrome.tabs.Tab,
+  );
+  assert.deepEqual(titleEcho, []);
+
+  // Subsequent user navigation to a different URL must still emit navigate.
+  const userNav = await mutationsForUpdatedTab(
+    55,
+    { url: "https://user-next.example/" },
+    { id: 55, windowId: 1, index: 0, active: false, pinned: false, incognito: false, url: "https://user-next.example/", title: "User Next" } as chrome.tabs.Tab,
+  );
+  assert.deepEqual(userNav, [{
+    type: "navigate", candyId: "remote-echo-1", url: "https://user-next.example/", title: "User Next",
+  }]);
+});

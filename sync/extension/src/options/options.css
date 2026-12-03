@@ -21,11 +21,11 @@ body { margin: 0; background: var(--page); color: var(--text); line-height: 1.5;
 button, input, select { font: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
 .shell { display: grid; grid-template-columns: 245px minmax(0, 1fr); min-height: 100vh; }
-aside { position: sticky; top: 0; height: 100vh; padding: 28px 20px; background: var(--sidebar); border-right: 1px solid var(--border); }
+aside { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow-y: auto; padding: 28px 20px; background: var(--sidebar); border-right: 1px solid var(--border); }
 nav { display: grid; gap: 3px; }
 nav a { padding: 10px 12px; border-radius: 9px; color: var(--muted); text-decoration: none; }
 nav a:hover { background: var(--surface); color: var(--text); }
-.aside-note { position: absolute; bottom: 20px; color: var(--muted); font-size: 12px; }
+.aside-note { margin: auto 0 0; padding-top: 20px; color: var(--muted); font-size: 12px; }
 main { width: min(820px, 100%); padding: 58px clamp(24px, 6vw, 72px) 100px; }
 header { margin-bottom: 64px; }
 .eyebrow { color: var(--accent); font-size: 12px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
@@ -92,8 +92,8 @@ dd { margin: 0; color: var(--muted); }
 
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; }
-  aside { position: static; width: auto; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
-  aside nav { grid-template-columns: repeat(4, auto); overflow-x: auto; }
+  aside { position: static; width: auto; height: auto; overflow-y: visible; border-right: 0; border-bottom: 1px solid var(--border); }
+  aside nav { display: flex; flex-wrap: wrap; gap: 4px; }
   .aside-note { display: none; }
   main { padding-top: 36px; }
   .field-row, dl div { grid-template-columns: 1fr; gap: 4px; }

@@ -63,11 +63,25 @@ func validateIdentifier(value string, max int) error {
 	return nil
 }
 
+func decodeStrictBase64URL(value string) ([]byte, error) {
+	if strings.ContainsAny(value, "\r\n=") {
+		return nil, errors.New("base64url contains unsupported characters")
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	if err != nil {
+		return nil, err
+	}
+	if base64.RawURLEncoding.EncodeToString(decoded) != value {
+		return nil, errors.New("base64url encoding is not canonical")
+	}
+	return decoded, nil
+}
+
 func validateOpaque(value string, minimum, maximum int) error {
-	if len(value) < minimum || len(value) > maximum || strings.Contains(value, "=") {
+	if len(value) < minimum || len(value) > maximum {
 		return errors.New("opaque value has unsupported length or padding")
 	}
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	decoded, err := decodeStrictBase64URL(value)
 	if err != nil || len(decoded) == 0 {
 		return errors.New("opaque value must be unpadded base64url")
 	}
@@ -75,8 +89,11 @@ func validateOpaque(value string, minimum, maximum int) error {
 }
 
 func validateNonce(value string) error {
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || len(decoded) != 12 || strings.Contains(value, "=") {
+	if len(value) != 16 {
+		return errors.New("nonce must encode exactly 12 bytes as unpadded base64url")
+	}
+	decoded, err := decodeStrictBase64URL(value)
+	if err != nil || len(decoded) != 12 {
 		return errors.New("nonce must encode exactly 12 bytes as unpadded base64url")
 	}
 	return nil
@@ -87,6 +104,13 @@ func validateEncryptedValue(value encryptedValueDTO) error {
 		return err
 	}
 	return validateOpaque(value.Ciphertext, 22, 512<<10)
+}
+
+func validateEncryptedName(value encryptedValueDTO) error {
+	if err := validateNonce(value.Nonce); err != nil {
+		return err
+	}
+	return validateOpaque(value.Ciphertext, 22, 4096)
 }
 
 func validateEncryptedIcon(value encryptedValueDTO) error {
@@ -100,10 +124,7 @@ func validateDevicePublicIdentity(algorithm, encodedPublicKey, encodedFingerprin
 	if algorithm != "ECDH-P256-SPKI" {
 		return errors.New("publicKeyAlgorithm must be ECDH-P256-SPKI")
 	}
-	if strings.Contains(encodedPublicKey, "=") || strings.Contains(encodedFingerprint, "=") {
-		return errors.New("public key and fingerprint must use unpadded base64url")
-	}
-	publicKeyBytes, err := base64.RawURLEncoding.DecodeString(encodedPublicKey)
+	publicKeyBytes, err := decodeStrictBase64URL(encodedPublicKey)
 	if err != nil {
 		return errors.New("publicKey must be DER SPKI encoded as unpadded base64url")
 	}
@@ -119,7 +140,7 @@ func validateDevicePublicIdentity(algorithm, encodedPublicKey, encodedFingerprin
 	if err != nil || !bytes.Equal(canonical, publicKeyBytes) {
 		return errors.New("publicKey must use canonical DER SPKI encoding")
 	}
-	fingerprint, err := base64.RawURLEncoding.DecodeString(encodedFingerprint)
+	fingerprint, err := decodeStrictBase64URL(encodedFingerprint)
 	if err != nil || len(fingerprint) != sha256.Size {
 		return errors.New("deviceKeyFingerprint must encode exactly 32 bytes as unpadded base64url")
 	}

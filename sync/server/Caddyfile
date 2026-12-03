@@ -7,12 +7,8 @@
 }
 
 http://:7070 {
-	@allowed path /healthz /readyz /.well-known/candy-sync
-	handle @allowed {
-		reverse_proxy candy-sync:8080
-	}
-	handle {
-		respond "HTTPS required" 426
+	reverse_proxy candy-sync:8080 {
+		header_up X-Forwarded-Proto http
 	}
 }
 

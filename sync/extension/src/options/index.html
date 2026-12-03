@@ -15,7 +15,7 @@
         <a href="#connection">Connection</a>
         <a href="#security">Security</a>
         <a href="#sync">Synchronization</a>
-        <a href="#devices">Devices</a>
+        <a href="#devices" id="devices-nav-link" hidden>Devices</a>
       </nav>
       <p class="aside-note">Self-hosted · E2EE · No toolbar popup</p>
     </aside>
@@ -101,7 +101,7 @@
           <fieldset id="sync" class="toggle-list">
             <legend>Synchronization</legend>
             <label><span><strong>Open tabs</strong><small>Device-scoped encrypted tab deltas.</small></span><input id="sync-tabs" type="checkbox" checked></label>
-            <label aria-disabled="true"><span><strong>Bookmarks · planned</strong><small>A dedicated Vola Sync folder follows after the tab vertical slice.</small></span><input id="sync-bookmarks" type="checkbox" disabled></label>
+            <label><span><strong>Bookmarks · planned</strong><small>A dedicated Vola Sync folder follows after the tab vertical slice.</small></span><input id="sync-bookmarks" type="checkbox" disabled></label>
             <label><span><strong>Tab groups</strong><small>Group assignments are transferred with synced tabs.</small></span><input id="sync-groups" type="checkbox" checked></label>
           </fieldset>
 

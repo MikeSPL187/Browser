@@ -59,10 +59,10 @@
       "pattern": "^[A-Za-z0-9_-]{16}$"
     },
     "ciphertext": {
-      "description": "AES-256-GCM ciphertext with included 16-byte tag, unpadded base64url.",
+      "description": "Bounded AES-256-GCM ciphertext with included 16-byte tag, unpadded base64url.",
       "type": "string",
       "minLength": 22,
-      "maxLength": 524288,
+      "maxLength": 4096,
       "pattern": "^[A-Za-z0-9_-]+$"
     },
     "encryptedText": {
