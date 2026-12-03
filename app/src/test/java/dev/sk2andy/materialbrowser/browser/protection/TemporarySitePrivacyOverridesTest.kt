@@ -69,5 +69,22 @@ class TemporarySitePrivacyOverridesTest {
         assertEquals(2, changes)
         overrides.clearHost("tab", "b.example")
         assertNull(overrides["tab"])
+        assertEquals(3, changes)
+    }
+
+    @Test
+    fun clearHostDoesNotNotifyWhenTabOrHostHasNoOverride() {
+        var changes = 0
+        val overrides = TemporarySitePrivacyOverrides { changes++ }
+
+        overrides.clearHost("missing-tab", "a.example")
+        assertEquals(0, changes)
+
+        overrides["tab"] = mapOf("b.example" to exception)
+        assertEquals(1, changes)
+
+        overrides.clearHost("tab", "a.example")
+        assertEquals(1, changes)
+        assertEquals(setOf("b.example"), overrides["tab"]?.keys)
     }
 }

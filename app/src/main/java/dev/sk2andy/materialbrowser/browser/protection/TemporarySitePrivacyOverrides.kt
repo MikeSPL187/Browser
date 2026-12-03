@@ -24,14 +24,19 @@ internal class TemporarySitePrivacyOverrides(private val onChange: () -> Unit) {
 
     /** Drops [host]'s override in [tabId], when a persistent choice replaces it. */
     fun clearHost(tabId: String, host: String) {
+        var changed = false
         byTab.computeIfPresent(tabId) { _, overrides ->
-            SitePrivacyOverrideRules.withOverride(
+            val updated = SitePrivacyOverrideRules.withOverride(
                 current = overrides,
                 host = host,
                 overrides = SitePrivacyOverrides(),
-            ).takeIf(Map<String, SitePrivacyOverrides>::isNotEmpty)
+            )
+            if (updated != overrides) {
+                changed = true
+            }
+            updated.takeIf(Map<String, SitePrivacyOverrides>::isNotEmpty)
         }
-        onChange()
+        if (changed) onChange()
     }
 
     fun remove(tabId: String) {

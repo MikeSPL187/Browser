@@ -32,29 +32,73 @@ object IdnDisplayRules {
 
     private fun isSafeLabel(label: String, topScript: UnicodeScript?): Boolean {
         if (label.all { it.code < 0x80 }) return true
+        val lowerLabel = label.lowercase(Locale.ROOT)
         val scripts = HashSet<UnicodeScript>()
+        var previousWasLetter = false
+        var consecutiveMarks = 0
         var index = 0
-        while (index < label.length) {
-            val codePoint = label.codePointAt(index)
+        while (index < lowerLabel.length) {
+            val codePoint = lowerLabel.codePointAt(index)
             index += Character.charCount(codePoint)
-            if (codePoint == '-'.code || codePoint in '0'.code..'9'.code) continue
+            if (codePoint == '-'.code || codePoint in '0'.code..'9'.code) {
+                previousWasLetter = false
+                consecutiveMarks = 0
+                continue
+            }
             if (!Character.isLetterOrDigit(codePoint)) {
-                // Combining marks belong to the letter before them (ё, й written in two parts).
-                if (Character.getType(codePoint) != Character.NON_SPACING_MARK.toInt()) return false
+                // Combining marks belong to the letter before them (ё, й written in two parts);
+                // reject invisible Mn marks, unattached marks, and excessive mark stacking.
+                if (
+                    Character.getType(codePoint) != Character.NON_SPACING_MARK.toInt() ||
+                    isInvisibleMark(codePoint) ||
+                    !previousWasLetter ||
+                    consecutiveMarks >= MAX_COMBINING_MARKS
+                ) {
+                    return false
+                }
+                consecutiveMarks++
                 continue
             }
             val script = UnicodeScript.of(codePoint)
             if (script == UnicodeScript.COMMON || script == UnicodeScript.INHERITED) return false
             scripts += script
+            previousWasLetter = Character.isLetter(codePoint)
+            consecutiveMarks = 0
         }
         if (!isAllowedMix(scripts)) return false
         val script = scripts.singleOrNull() ?: return true
         if (script == UnicodeScript.CYRILLIC || script == UnicodeScript.GREEK) {
-            val looksLatin = label.all { it == '-' || it.isDigit() || it in LATIN_LOOKALIKES }
+            val looksLatin = isWholeScriptLatinLookalike(lowerLabel)
             if (looksLatin && topScript != script) return false
         }
         return true
     }
+
+    private fun isWholeScriptLatinLookalike(lowerLabel: String): Boolean {
+        var hasLetter = false
+        var index = 0
+        while (index < lowerLabel.length) {
+            val codePoint = lowerLabel.codePointAt(index)
+            index += Character.charCount(codePoint)
+            if (codePoint == '-'.code || codePoint in '0'.code..'9'.code) continue
+            if (Character.getType(codePoint) == Character.NON_SPACING_MARK.toInt()) continue
+            hasLetter = true
+            if (codePoint > Char.MAX_VALUE.code || codePoint.toChar() !in LATIN_LOOKALIKES) {
+                return false
+            }
+        }
+        return hasLetter
+    }
+
+    private fun isInvisibleMark(codePoint: Int): Boolean =
+        codePoint == 0x034F || // Combining Grapheme Joiner
+            codePoint in 0x115F..0x1160 || // Hangul fillers
+            codePoint in 0x17B4..0x17B5 || // Khmer inherent vowels
+            codePoint in 0x180B..0x180F || // Mongolian free variation selectors
+            codePoint in 0xFE00..0xFE0F || // Variation selectors
+            codePoint in 0xE0100..0xE01EF // Variation selectors supplement
+
+    private const val MAX_COMBINING_MARKS = 2
 
     private fun isAllowedMix(scripts: Set<UnicodeScript>): Boolean {
         if (scripts.size <= 1) return true

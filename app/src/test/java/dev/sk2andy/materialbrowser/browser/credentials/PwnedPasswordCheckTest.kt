@@ -71,16 +71,22 @@ class PwnedPasswordCheckTest {
     }
 
     @Test
-    fun `progress counts answered prefixes from zero to all`() = runBlocking {
-        val logins = (1..6).map { index -> login("$index", "https://site$index.example", "password-$index") }
+    fun `progress counts answered prefixes monotonically from zero to all across parallel requests`() = runBlocking {
+        val logins = (1..16).map { index -> login("$index", "https://site$index.example", "password-$index") }
         val total = logins.map { PwnedPasswordsClient.sha1Hex(it.password).take(5) }.distinct().size
         val seen = Collections.synchronizedList(mutableListOf<LeakCheckProgress>())
 
-        PwnedPasswordCheck(fetchRange = { "" }).checkLeaks(logins) { seen += it }
+        PwnedPasswordCheck(
+            fetchRange = { prefix ->
+                Thread.sleep(((prefix.hashCode() and 0x7) + 1).toLong())
+                ""
+            },
+            parallelRequests = 4,
+        ).checkLeaks(logins) { seen += it }
 
         assertEquals(LeakCheckProgress(0, total), seen.first())
-        assertEquals((0..total).toList(), seen.map { it.answered }.sorted())
-        assertEquals(1f, seen.maxBy { it.answered }.fraction, 0f)
+        assertEquals((0..total).toList(), seen.map { it.answered })
+        assertEquals(1f, seen.last().fraction, 0f)
     }
 
     @Test

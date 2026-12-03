@@ -2,7 +2,9 @@ package dev.sk2andy.materialbrowser.browser.protection
 
 import dev.sk2andy.materialbrowser.blocking.BlockerSettings
 import dev.sk2andy.materialbrowser.blocking.PrivacyXRaySnapshot
+import dev.sk2andy.materialbrowser.blocking.SiteExceptionRules
 import dev.sk2andy.materialbrowser.blocking.SitePrivacyOverrides
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -169,5 +171,20 @@ class SiteProtectionRulesTest {
             assertEquals(level, SiteProtectionLevel.fromStableId(level.stableId))
         }
         assertNull(SiteProtectionLevel.fromStableId("aggressive"))
+    }
+
+    @Test
+    fun `temporary private-tab pauses accumulate hosts instead of overwriting prior exceptions`() {
+        val temporary = ConcurrentHashMap<String, Set<String>>()
+
+        BrowserSiteProtection.addTemporaryException(temporary, "private-tab-1", "site-a.example")
+        BrowserSiteProtection.addTemporaryException(temporary, "private-tab-1", "site-b.example")
+        BrowserSiteProtection.addTemporaryException(temporary, "private-tab-2", "site-c.example")
+
+        assertEquals(setOf("site-a.example", "site-b.example"), temporary["private-tab-1"])
+        assertTrue(SiteExceptionRules.isPaused("site-a.example", temporary["private-tab-1"].orEmpty()))
+        assertTrue(SiteExceptionRules.isPaused("site-b.example", temporary["private-tab-1"].orEmpty()))
+        assertFalse(SiteExceptionRules.isPaused("site-c.example", temporary["private-tab-1"].orEmpty()))
+        assertEquals(setOf("site-c.example"), temporary["private-tab-2"])
     }
 }

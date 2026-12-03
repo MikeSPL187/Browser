@@ -10,7 +10,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
@@ -45,10 +47,13 @@ internal class PwnedPasswordCheck(
             .distinct()
             .associateWith(PwnedPasswordsClient::sha1Hex)
         val prefixes = hashByPassword.values.map(::prefixOf).distinct()
-        val answered = AtomicInteger()
+        val progressMutex = Mutex()
+        var answered = 0
         val failuresInARow = AtomicInteger()
         val giveUpAt = nowMillis() + deadlineMillis
-        onProgress(LeakCheckProgress(0, prefixes.size))
+        progressMutex.withLock {
+            onProgress(LeakCheckProgress(0, prefixes.size))
+        }
 
         val gate = Semaphore(parallelRequests)
         val ranges = prefixes.map { prefix ->
@@ -62,7 +67,10 @@ internal class PwnedPasswordCheck(
                         }
                     }
                 }
-                onProgress(LeakCheckProgress(answered.incrementAndGet(), prefixes.size))
+                progressMutex.withLock {
+                    answered += 1
+                    onProgress(LeakCheckProgress(answered, prefixes.size))
+                }
                 prefix to body
             }
         }.awaitAll().toMap()

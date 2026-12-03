@@ -58,4 +58,37 @@ class IdnDisplayRulesTest {
     fun `a broken punycode label is shown as given`() {
         assertEquals("xn--zz.com", IdnDisplayRules.displayHost("xn--zz.com"))
     }
+
+    @Test
+    fun `combining marks, invisible Mn marks, and uppercase Unicode cannot bypass punycode fallback`() {
+        // Combining diacritics on Cyrillic Latin look-alikes under a Latin TLD must stay punycode.
+        val dottedSos = "со\u0307с.com"
+        assertEquals(ascii(dottedSos), IdnDisplayRules.displayHost(dottedSos))
+        val acuteApple = "а\u0301ррӏе.com"
+        assertEquals(ascii(acuteApple), IdnDisplayRules.displayHost(acuteApple))
+        val dottedI = "і\u0307.com"
+        assertEquals(ascii(dottedI), IdnDisplayRules.displayHost(dottedI))
+
+        // Invisible Mn marks (CGJ U+034F, Variation Selector U+FE00) must never render as raw Unicode.
+        val cgjApple = "аррӏе\u034f.com"
+        assertEquals(ascii(cgjApple), IdnDisplayRules.displayHost(cgjApple))
+        val vsCyrillic = "пример\ufe00.рф"
+        assertEquals(ascii(vsCyrillic), IdnDisplayRules.displayHost(vsCyrillic))
+
+        // Raw uppercase Cyrillic look-alikes under .com must also fall back to punycode.
+        val upperApple = "АРРӏЕ.com"
+        assertEquals(ascii(upperApple), IdnDisplayRules.displayHost(upperApple))
+        val upperSoso = "СОСО.com"
+        assertEquals(ascii(upperSoso), IdnDisplayRules.displayHost(upperSoso))
+
+        // Unattached leading combining mark and stacked combining marks are rejected.
+        val leadingMark = "\u0301пример.рф"
+        assertEquals(ascii(leadingMark), IdnDisplayRules.displayHost(leadingMark))
+        val stackedMarks = "п\u0301\u0302\u0303ример.рф"
+        assertEquals(ascii(stackedMarks), IdnDisplayRules.displayHost(stackedMarks))
+
+        // Legitimate decomposed Cyrillic (ё, й) under a Cyrillic TLD remains readable.
+        assertEquals("е\u0308ж.рф", IdnDisplayRules.displayHost("е\u0308ж.рф"))
+        assertEquals("мои\u0306.рф", IdnDisplayRules.displayHost("мои\u0306.рф"))
+    }
 }

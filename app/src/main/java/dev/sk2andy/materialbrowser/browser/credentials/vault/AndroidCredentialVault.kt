@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.browser.credentials.vault
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -19,6 +20,7 @@ import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 /**
@@ -38,6 +40,7 @@ internal object AndroidCredentialVault {
     fun get(context: Context): LocalCredentialVault {
         val appContext = context.applicationContext
         CredentialVaultScreenLock.ensureRegistered(appContext)
+        CredentialVaultSession.ensureProcessObserverRegistered()
         return instance ?: synchronized(this) {
             instance ?: run {
                 val directory = appContext.noBackupFilesDir
@@ -126,6 +129,26 @@ internal class KeystoreVaultKeyWrapper(
     /** Drops the device key, for when the vault itself is erased. */
     fun deleteKey() {
         runCatching { keyStore().deleteEntry(alias) }
+    }
+
+    /**
+     * Whether the stored Keystore key permits [KeyProperties.AUTH_BIOMETRIC_STRONG] authentication.
+     * Returns `false` for [KeyProperties.AUTH_DEVICE_CREDENTIAL]-only keys (or when missing /
+     * uninspectable), preventing biometric prompts that cannot authorize this key.
+     */
+    fun allowsStrongBiometricAuth(): Boolean = try {
+        val secretKey = key(createIfMissing = false) ?: return false
+        val factory = SecretKeyFactory.getInstance(secretKey.algorithm, KEYSTORE)
+        val keyInfo = factory.getKeySpec(secretKey, KeyInfo::class.java) as? KeyInfo ?: return false
+        (keyInfo.userAuthenticationType and KeyProperties.AUTH_BIOMETRIC_STRONG) != 0
+    } catch (_: GeneralSecurityException) {
+        false
+    } catch (_: IOException) {
+        false
+    } catch (_: ProviderException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
     }
 
     private inline fun withCipher(block: (Cipher) -> VaultKeyOutcome<ByteArray>): VaultKeyOutcome<ByteArray> = try {

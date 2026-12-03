@@ -9,7 +9,9 @@ import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.credentials.vault.AndroidCredentialVault
 import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
+import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreVaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.LocalCredentialVault
+import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultOpenResult
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultSlotType
 import dev.sk2andy.materialbrowser.browser.integration.PasswordsActivityContract
@@ -18,7 +20,9 @@ import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginHint
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +99,7 @@ internal object VaultUnlockCoordinator {
         onFailed: (VaultOpenResult?) -> Unit,
     ) {
         var outcome: VaultOpenResult? = null
+        var completedNormally = false
         try {
             withContext(NonCancellable + ioDispatcher) {
                 val result = unlock()
@@ -103,19 +108,99 @@ internal object VaultUnlockCoordinator {
                     lockVaultOnly()
                 }
             }
+            completedNormally = true
         } finally {
             if (finished.compareAndSet(false, true)) {
-                if (outcome == VaultOpenResult.Opened && !isClosed()) {
+                if (completedNormally && outcome == VaultOpenResult.Opened && !isClosed()) {
                     touchSession()
                     onOpened()
                 } else {
-                    if (outcome == VaultOpenResult.Opened && isClosed()) {
+                    if (outcome == VaultOpenResult.Opened) {
                         lockSessionOnMain()
                     }
                     onFailed(outcome)
                 }
             }
         }
+    }
+
+    /**
+     * Launches [executeUnlock] on [scope] while guaranteeing that [onFailed] is still delivered
+     * once if [scope] is already cancelled or cancels before [executeUnlock] enters its body.
+     */
+    fun launchUnlock(
+        scope: CoroutineScope,
+        isClosed: () -> Boolean,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        unlock: () -> VaultOpenResult,
+        lockVaultOnly: () -> Unit,
+        lockSessionOnMain: () -> Unit,
+        touchSession: () -> Unit,
+        finished: AtomicBoolean,
+        onOpened: () -> Unit,
+        onFailed: (VaultOpenResult?) -> Unit,
+    ): Job {
+        if (isClosed()) {
+            if (finished.compareAndSet(false, true)) onFailed(null)
+            return Job().apply { cancel() }
+        }
+        val job = scope.launch {
+            executeUnlock(
+                isClosed = isClosed,
+                ioDispatcher = ioDispatcher,
+                unlock = unlock,
+                lockVaultOnly = lockVaultOnly,
+                lockSessionOnMain = lockSessionOnMain,
+                touchSession = touchSession,
+                finished = finished,
+                onOpened = onOpened,
+                onFailed = onFailed,
+            )
+        }
+        job.invokeOnCompletion {
+            if (finished.compareAndSet(false, true)) {
+                onFailed(null)
+            }
+        }
+        return job
+    }
+
+    /**
+     * Loads unlock metadata on [ioDispatcher] before handing off to a prompt. Guarantees [onFailed]
+     * is called once if [scope] is cancelled before or during [load], or if [isClosed] becomes true.
+     */
+    fun <T> launchPrepare(
+        scope: CoroutineScope,
+        isClosed: () -> Boolean,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        load: () -> T,
+        finished: AtomicBoolean,
+        onReady: (T) -> Unit,
+        onFailed: () -> Unit,
+    ): Job {
+        if (isClosed()) {
+            if (finished.compareAndSet(false, true)) onFailed()
+            return Job().apply { cancel() }
+        }
+        val handedOff = AtomicBoolean(false)
+        val job = scope.launch {
+            try {
+                val prepared = withContext(ioDispatcher) { load() }
+                if (isClosed()) return@launch
+                handedOff.set(true)
+                onReady(prepared)
+            } finally {
+                if (!handedOff.get() && finished.compareAndSet(false, true)) {
+                    onFailed()
+                }
+            }
+        }
+        job.invokeOnCompletion {
+            if (!handedOff.get() && finished.compareAndSet(false, true)) {
+                onFailed()
+            }
+        }
+        return job
     }
 }
 
@@ -358,82 +443,157 @@ internal class VaultCredentialPromptHost(
             return
         }
         val finished = AtomicBoolean(false)
-        activity.lifecycleScope.launch {
-            val (slotTypes, biometricPayload) = withContext(Dispatchers.IO) {
-                vault.slotTypes() to vault.slotPayload(VaultSlotType.BIOMETRIC)
-            }
-            if (closed) {
-                if (finished.compareAndSet(false, true)) onFailed()
-                return@launch
-            }
-            if (CredentialVaultSession.isOpen(vault)) {
-                CredentialVaultSession.touch(vault)
-                if (finished.compareAndSet(false, true)) onOpened()
-                return@launch
-            }
-            VaultBiometricPromptRunner.authenticateForUnlock(
-                activity = activity,
-                slotTypes = slotTypes,
-                biometricSlotPayload = biometricPayload,
-                isClosed = { closed },
-                onPromptUpdated = { prompt ->
-                    if (prompt != null && activeBiometricPrompt !== prompt) {
-                        activeBiometricPrompt?.let { prev -> runCatching { prev.cancelAuthentication() } }
-                    }
-                    activeBiometricPrompt = prompt
-                },
-                onWrapperReady = { wrapper ->
-                    activity.lifecycleScope.launch {
-                        VaultUnlockCoordinator.executeUnlock(
-                            isClosed = { closed },
-                            unlock = { vault.unlock(wrapper) },
-                            lockVaultOnly = { vault.lock() },
-                            lockSessionOnMain = {
-                                CredentialVaultSession.lockNow()
-                                vault.lock()
-                            },
-                            touchSession = { CredentialVaultSession.touch(vault) },
+
+        VaultUnlockCoordinator.launchPrepare(
+            scope = activity.lifecycleScope,
+            isClosed = { closed },
+            load = {
+                val slotTypes = vault.slotTypes()
+                val biometricPayload = vault.slotPayload(VaultSlotType.BIOMETRIC)
+                val deviceAllowsBiometric = if (
+                    VaultSlotType.DEVICE in slotTypes && VaultSlotType.BIOMETRIC !in slotTypes
+                ) {
+                    KeystoreVaultKeyWrapper().allowsStrongBiometricAuth()
+                } else {
+                    false
+                }
+                Triple(slotTypes, biometricPayload, deviceAllowsBiometric)
+            },
+            finished = finished,
+            onReady = { (slotTypes, biometricPayload, deviceAllowsBiometric) ->
+                if (CredentialVaultSession.isOpen(vault)) {
+                    CredentialVaultSession.touch(vault)
+                    if (finished.compareAndSet(false, true)) onOpened()
+                    return@launchPrepare
+                }
+                VaultBiometricPromptRunner.authenticateForUnlock(
+                    activity = activity,
+                    slotTypes = slotTypes,
+                    biometricSlotPayload = biometricPayload,
+                    deviceKeyAllowsBiometric = deviceAllowsBiometric,
+                    isClosed = { closed },
+                    onPromptUpdated = ::updateActiveBiometricPrompt,
+                    onWrapperReady = { wrapper ->
+                        runUnlockAttempt(
+                            wrapper = wrapper,
+                            retriedDeviceCredential = false,
                             finished = finished,
                             onOpened = onOpened,
-                            onFailed = { outcome ->
-                                if (outcome != null && !closed) {
-                                    // The Passwords screen says the same; here the sheet is gone, so a toast says it.
-                                    when (outcome) {
-                                        VaultOpenResult.Opened, VaultOpenResult.Superseded -> Unit
-                                        VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
-                                        else -> tell(R.string.passwords_failed)
-                                    }
-                                }
-                                onFailed()
-                            },
+                            onFailed = onFailed,
                         )
-                    }
-                },
-                onNoScreenLock = {
-                    if (finished.compareAndSet(false, true)) {
-                        tell(R.string.passwords_no_screen_lock)
-                        onFailed()
-                    }
-                },
-                onKeyLostOrRefused = { outcome ->
-                    if (finished.compareAndSet(false, true)) {
-                        if (!closed) {
-                            when (outcome) {
-                                VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
-                                else -> tell(R.string.passwords_failed)
-                            }
+                    },
+                    onNoScreenLock = {
+                        if (finished.compareAndSet(false, true)) {
+                            tell(R.string.passwords_no_screen_lock)
+                            onFailed()
                         }
-                        onFailed()
-                    }
-                },
-                onError = { message ->
-                    if (finished.compareAndSet(false, true)) {
-                        message?.let(::tell)
-                        onFailed()
-                    }
-                },
-            )
+                    },
+                    onKeyLostOrRefused = { outcome ->
+                        if (finished.compareAndSet(false, true)) {
+                            if (!closed) {
+                                when (outcome) {
+                                    VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
+                                    else -> tell(R.string.passwords_failed)
+                                }
+                            }
+                            onFailed()
+                        }
+                    },
+                    onError = { message ->
+                        if (finished.compareAndSet(false, true)) {
+                            message?.let(::tell)
+                            onFailed()
+                        }
+                    },
+                )
+            },
+            onFailed = onFailed,
+        )
+    }
+
+    private fun updateActiveBiometricPrompt(prompt: BiometricPrompt?) {
+        if (prompt != null && activeBiometricPrompt !== prompt) {
+            activeBiometricPrompt?.let { prev -> runCatching { prev.cancelAuthentication() } }
         }
+        activeBiometricPrompt = prompt
+    }
+
+    private fun runUnlockAttempt(
+        wrapper: VaultKeyWrapper,
+        retriedDeviceCredential: Boolean,
+        finished: AtomicBoolean,
+        onOpened: () -> Unit,
+        onFailed: () -> Unit,
+    ) {
+        if (closed) {
+            if (finished.compareAndSet(false, true)) onFailed()
+            return
+        }
+        val attemptFinished = AtomicBoolean(false)
+        VaultUnlockCoordinator.launchUnlock(
+            scope = activity.lifecycleScope,
+            isClosed = { closed },
+            unlock = { vault.unlock(wrapper) },
+            lockVaultOnly = { vault.lock() },
+            lockSessionOnMain = {
+                CredentialVaultSession.lockNow()
+                vault.lock()
+            },
+            touchSession = { CredentialVaultSession.touch(vault) },
+            finished = attemptFinished,
+            onOpened = {
+                if (finished.compareAndSet(false, true)) onOpened()
+            },
+            onFailed = { outcome ->
+                val (_, deviceAvailable) = VaultBiometricPromptRunner.availability(activity)
+                if (
+                    !closed &&
+                    VaultAuthPlanner.shouldRetryWithDeviceCredential(
+                        outcome = outcome,
+                        usedWrapperSlotType = wrapper.slotType,
+                        alreadyRetried = retriedDeviceCredential,
+                        deviceCredentialAvailable = deviceAvailable,
+                    )
+                ) {
+                    VaultBiometricPromptRunner.authenticateForDeviceCredentialRetry(
+                        activity = activity,
+                        isClosed = { closed },
+                        onPromptUpdated = ::updateActiveBiometricPrompt,
+                        onWrapperReady = { retryWrapper ->
+                            runUnlockAttempt(
+                                wrapper = retryWrapper,
+                                retriedDeviceCredential = true,
+                                finished = finished,
+                                onOpened = onOpened,
+                                onFailed = onFailed,
+                            )
+                        },
+                        onNoScreenLock = {
+                            if (finished.compareAndSet(false, true)) {
+                                tell(R.string.passwords_no_screen_lock)
+                                onFailed()
+                            }
+                        },
+                        onError = { message ->
+                            if (finished.compareAndSet(false, true)) {
+                                message?.let(::tell)
+                                onFailed()
+                            }
+                        },
+                    )
+                } else if (finished.compareAndSet(false, true)) {
+                    if (outcome != null && !closed) {
+                        // The Passwords screen says the same; here the sheet is gone, so a toast says it.
+                        when (outcome) {
+                            VaultOpenResult.Opened, VaultOpenResult.Superseded -> Unit
+                            VaultOpenResult.Refused, VaultOpenResult.NoSlot -> tell(R.string.passwords_device_key_lost)
+                            else -> tell(R.string.passwords_failed)
+                        }
+                    }
+                    onFailed()
+                }
+            },
+        )
     }
 
     /** Why picking an account or saving did nothing: without it the page would just stay empty. */

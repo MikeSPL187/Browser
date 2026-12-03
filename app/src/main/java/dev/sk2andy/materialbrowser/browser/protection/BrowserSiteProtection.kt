@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.protection
 import dev.sk2andy.materialbrowser.blocking.PrivacyRequestSanitizer
 import dev.sk2andy.materialbrowser.blocking.SiteExceptionRules
 import dev.sk2andy.materialbrowser.browser.BrowserController
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * [SiteProtectionPort] over the browser's per-profile site settings (v5 site protection, V17). Off is
@@ -78,7 +79,9 @@ internal class BrowserSiteProtection(private val browser: BrowserController) : S
             }
             browser.store.savePermanentSiteExceptions(browser.permanentSiteExceptions)
             browser.refreshProtectionForProfile(tab.profileId)
-        } else browser.temporarySiteExceptions[tabId] = setOf(host)
+        } else {
+            addTemporaryException(browser.temporarySiteExceptions, tabId, host)
+        }
         browser.siteExceptionRevision++
         browser.reloadTabWithProtection(tabId)
         return true
@@ -118,5 +121,17 @@ internal class BrowserSiteProtection(private val browser: BrowserController) : S
         browser.siteExceptionRevision++
         browser.reloadTabWithProtection(tabId)
         return true
+    }
+
+    internal companion object {
+        fun addTemporaryException(
+            temporarySiteExceptions: ConcurrentHashMap<String, Set<String>>,
+            tabId: String,
+            host: String,
+        ): Set<String> = requireNotNull(
+            temporarySiteExceptions.compute(tabId) { _, existing ->
+                SiteExceptionRules.withException(existing.orEmpty(), host)
+            },
+        )
     }
 }

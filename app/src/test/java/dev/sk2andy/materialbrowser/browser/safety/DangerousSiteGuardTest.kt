@@ -171,4 +171,26 @@ class DangerousSiteGuardTest {
         assertNull(listed.checkDownload("https://malware.example/payload.apk"))
         assertFalse(listed.isDangerousDownload("https://malware.example/payload.apk"))
     }
+
+    @Test
+    fun `userinfo with at-sign cannot bypass threat host or lookalike checks`() {
+        val listed = DangerousSiteGuard(listedHosts = { host -> host == "malware.example" }) {
+            emptyList()
+        }
+
+        val spoofedLookalike = guard.check("https://apple.com@paypa1.com/login")
+        assertEquals(
+            BlockedSite("https://apple.com@paypa1.com/login", "paypa1.com", "paypal.com"),
+            spoofedLookalike,
+        )
+        assertTrue(guard.intercept("tab", "https://apple.com@paypa1.com/login"))
+
+        val spoofedThreat = listed.checkDownload("https://user:pass@malware.example/payload.apk")
+        assertEquals(
+            BlockedSite("https://user:pass@malware.example/payload.apk", "malware.example", imitatedHost = null),
+            spoofedThreat,
+        )
+        assertTrue(listed.isDangerousDownload("https://user@malware.example/payload.apk"))
+        assertNull(listed.check("https://malware.example@en.wikipedia.org/"))
+    }
 }
