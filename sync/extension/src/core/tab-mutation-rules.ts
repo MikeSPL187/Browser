@@ -162,6 +162,8 @@ export function nextOutboxAction(
   const incomingCandyId = mutationCandyId(incoming);
   const last = existing.at(-1);
   if (incoming.type === "navigate" && last?.mutationType === "navigate" && last.candyId === incomingCandyId) return { keep: existing.length - 1, skipIncoming: false };
+  if (incoming.type === "set-pinned" && last?.mutationType === "set-pinned" && last.candyId === incomingCandyId) return { keep: existing.length - 1, skipIncoming: false };
+  if (incoming.type === "reorder" && last?.mutationType === "reorder") return { keep: existing.length - 1, skipIncoming: false };
   if (incoming.type !== "close") return { keep: existing.length, skipIncoming: false };
   let keep = existing.length;
   while (keep > 0) {

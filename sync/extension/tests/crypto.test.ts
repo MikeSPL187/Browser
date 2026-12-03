@@ -215,3 +215,17 @@ test("tab checkpoint encryption round-trips tabs and detects metadata tampering"
   await assert.rejects(decryptTabCheckpoint(key, { ...envelope, targetDeviceId: "device-2" }));
   await assert.rejects(decryptTabCheckpoint(key, { ...envelope, workspaceId: "workspace-2" }));
 });
+
+test("decryptTabSnapshot enforces 32-byte key, 12-byte nonce, and ciphertext size bounds", async () => {
+  const key = randomBytes(32);
+  const encrypted = await encryptTabSnapshot(key, changeFields(), { tabs: [] });
+  await assert.rejects(decryptTabSnapshot(randomBytes(16), encrypted), /32 bytes/u);
+  await assert.rejects(
+    decryptTabSnapshot(key, { ...encrypted, nonce: bytesToBase64Url(randomBytes(16)) }),
+    /nonce/u,
+  );
+  await assert.rejects(
+    decryptTabSnapshot(key, { ...encrypted, ciphertext: bytesToBase64Url(randomBytes(8)) }),
+    /ciphertext size/u,
+  );
+});

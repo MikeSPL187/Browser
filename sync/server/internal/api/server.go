@@ -163,10 +163,8 @@ func (s *Server) isSecureOrAllowedHTTP(r *http.Request) bool {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		peer = host
 	}
-	if len(s.cfg.TrustedProxies) > 0 &&
-		s.isTrustedProxy(peer) &&
-		forwardedProtoIsHTTPS(r.Header.Values("X-Forwarded-Proto")) {
-		return true
+	if len(s.cfg.TrustedProxies) > 0 && s.isTrustedProxy(peer) {
+		return forwardedProtoIsHTTPS(r.Header.Values("X-Forwarded-Proto"))
 	}
 	addr, err := netip.ParseAddr(strings.TrimSpace(peer))
 	return err == nil && addr.Unmap().IsLoopback()
@@ -378,7 +376,7 @@ func (s *Server) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_public_key", err.Error())
 		return
 	}
-	if err := validateEncryptedValue(request.EncryptedName); err != nil {
+	if err := validateEncryptedName(request.EncryptedName); err != nil {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_encrypted_name", err.Error())
 		return
 	}
@@ -591,6 +589,10 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, authenticated stor
 		writeProblem(w, r, http.StatusConflict, "protocol_upgrade_required", "workspace tab writes require Candy Sync protocol v2")
 		return
 	}
+	if errors.Is(err, store.ErrDeviceNotFound) || errors.Is(err, store.ErrDeviceRevoked) {
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
+		return
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -756,6 +758,10 @@ func (s *Server) putTabs(w http.ResponseWriter, r *http.Request, authenticated s
 	}
 	if errors.Is(err, store.ErrDeviceNotFound) {
 		writeProblem(w, r, http.StatusNotFound, "target_device_not_found", "target device does not exist")
+		return
+	}
+	if errors.Is(err, store.ErrWriterDeviceRevoked) {
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 		return
 	}
 	if errors.Is(err, store.ErrDeviceRevoked) {

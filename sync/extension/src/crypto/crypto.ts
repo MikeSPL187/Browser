@@ -366,6 +366,7 @@ export async function decryptDeviceIcon(
 }
 
 async function derivePayloadKey(workspaceKey: Uint8Array, targetDeviceId: string): Promise<CryptoKey> {
+  if (workspaceKey.length !== 32) throw new Error("Workspace key must be 32 bytes");
   const baseKey = await crypto.subtle.importKey("raw", buffer(workspaceKey), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: buffer(utf8(targetDeviceId)), info: buffer(utf8("candy-sync/v1/payload/tabs")) },
@@ -413,11 +414,15 @@ export async function encryptTabSnapshot(
 
 export async function decryptTabSnapshot(workspaceKey: Uint8Array, change: EncryptedChange): Promise<unknown> {
   const { nonce, ciphertext, ...aadFields } = change;
+  const nonceBytes = base64UrlToBytes(nonce);
+  const ciphertextBytes = base64UrlToBytes(ciphertext);
+  if (nonceBytes.length !== 12) throw new Error("Invalid tab snapshot nonce");
+  if (ciphertextBytes.length < 16 || ciphertextBytes.length > 524_288) throw new Error("Invalid tab snapshot ciphertext size");
   const key = await derivePayloadKey(workspaceKey, change.entityId);
   const plaintext = new Uint8Array(await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: buffer(base64UrlToBytes(nonce)), additionalData: buffer(changeAad(aadFields)) },
+    { name: "AES-GCM", iv: buffer(nonceBytes), additionalData: buffer(changeAad(aadFields)) },
     key,
-    buffer(base64UrlToBytes(ciphertext)),
+    buffer(ciphertextBytes),
   ));
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plaintext));

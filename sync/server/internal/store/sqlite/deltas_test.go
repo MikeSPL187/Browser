@@ -210,6 +210,86 @@ func TestV2CheckpointCompactionAndCursorReset(t *testing.T) {
 	}
 }
 
+func TestV2OutOfOrderCheckpointDoesNotDeleteChangesAheadOfCompactedPrefix(t *testing.T) {
+	repository := enrolledTestStore(t)
+	ctx := context.Background()
+	if _, err := repository.EnrollDevice(ctx, testEnrollment("device_b", "selector_b")); err != nil {
+		t.Fatal(err)
+	}
+	authA, err := repository.DefaultAuthContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authA.DeviceID = "device_a"
+	authB := authA
+	authB.DeviceID = "device_b"
+
+	// Device A pushes seq 1, Device B pushes seq 2.
+	if _, _, err := repository.PushDelta(ctx, authA, testDelta("c_oo_a1", "m_oo_a1", "device_a", 0, "ct_a1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repository.PushDelta(ctx, authB, testDelta("c_oo_b1", "m_oo_b1", "device_b", 0, "ct_b1")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Device B checkpoints rev 1 while Device A's seq 1 is still uncovered.
+	resB, err := repository.PutCheckpoint(ctx, authB, store.Checkpoint{
+		WorkspaceID: authB.WorkspaceID, TargetDeviceID: "device_b", Revision: 1,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_b", Ciphertext: "cp_b1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resB.CompactedBeforeSequence != 0 {
+		t.Fatalf("compactedBeforeSequence = %d, want 0", resB.CompactedBeforeSequence)
+	}
+
+	// Pulling from after=0 MUST still return both seq 1 (device_a) and seq 2 (device_b).
+	pulled, err := repository.PullDeltas(ctx, authA, "", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled.Changes) != 2 || pulled.Changes[0].EntityID != "device_a" || pulled.Changes[1].EntityID != "device_b" {
+		t.Fatalf("pull after out-of-order checkpoint missed deltas: %+v", pulled.Changes)
+	}
+
+	// Pulling from after=1 MUST return seq 2 (device_b).
+	pulledAfter1, err := repository.PullDeltas(ctx, authA, "", 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulledAfter1.Changes) != 1 || pulledAfter1.Changes[0].EntityID != "device_b" {
+		t.Fatalf("pull after=1 missed device_b delta: %+v", pulledAfter1.Changes)
+	}
+
+	// Cross-device checkpoint must fail at store layer too.
+	if _, err := repository.PutCheckpoint(ctx, authB, store.Checkpoint{
+		WorkspaceID: authB.WorkspaceID, TargetDeviceID: "device_a", Revision: 1,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_x", Ciphertext: "cp_x",
+	}); !errors.Is(err, store.ErrForbidden) {
+		t.Fatalf("cross-device PutCheckpoint error = %v, want ErrForbidden", err)
+	}
+
+	// Now Device A checkpoints rev 1 -> both seq 1 and seq 2 are covered and compacted.
+	resA, err := repository.PutCheckpoint(ctx, authA, store.Checkpoint{
+		WorkspaceID: authA.WorkspaceID, TargetDeviceID: "device_a", Revision: 1,
+		SchemaVersion: 2, CryptoVersion: 1, KeyVersion: 1, Nonce: "nonce_a", Ciphertext: "cp_a1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resA.CompactedBeforeSequence != 2 {
+		t.Fatalf("compactedBeforeSequence after both checkpoint = %d, want 2", resA.CompactedBeforeSequence)
+	}
+	pulledAfterAll, err := repository.PullDeltas(ctx, authA, "", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulledAfterAll.Changes) != 0 || pulledAfterAll.CompactedBeforeSequence != 2 {
+		t.Fatalf("expected all covered rows compacted: %+v", pulledAfterAll)
+	}
+}
+
 func testDelta(changeID, mutationID, targetID string, baseRevision int64, ciphertext string) store.Change {
 	return store.Change{
 		ChangeID:      changeID,

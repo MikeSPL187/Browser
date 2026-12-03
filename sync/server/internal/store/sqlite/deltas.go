@@ -208,6 +208,9 @@ func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, check
 	if err := requireActiveDevice(ctx, tx, auth.WorkspaceID, auth.AccountID, auth.DeviceID); err != nil {
 		return store.CheckpointResult{}, err
 	}
+	if checkpoint.TargetDeviceID != auth.DeviceID {
+		return store.CheckpointResult{}, store.ErrForbidden
+	}
 	if err := requireActiveTarget(ctx, tx, auth.WorkspaceID, checkpoint.TargetDeviceID); err != nil {
 		return store.CheckpointResult{}, err
 	}
@@ -256,21 +259,21 @@ func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, check
 		return store.CheckpointResult{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM v2_changes
-		WHERE workspace_id = ? AND target_device_id = ? AND revision <= ?`,
-		auth.WorkspaceID, checkpoint.TargetDeviceID, checkpoint.Revision,
-	); err != nil {
-		return store.CheckpointResult{}, err
-	}
-
-	var minRemainingSeq int64
+	// Compute the contiguous compacted prefix: a v2_changes row is covered once a
+	// checkpoint for its target_device_id exists at revision >= change.revision.
+	// Never delete rows beyond compacted_before_sequence, or pull consumers would
+	// silently skip deleted deltas without triggering 410 cursor_reset.
+	var minUncoveredSeq int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(MIN(sequence), 0)
-		FROM v2_changes
-		WHERE workspace_id = ?`,
+		SELECT COALESCE(MIN(c.sequence), 0)
+		FROM v2_changes c
+		LEFT JOIN v2_checkpoints cp
+			ON cp.workspace_id = c.workspace_id
+			AND cp.target_device_id = c.target_device_id
+		WHERE c.workspace_id = ?
+			AND (cp.revision IS NULL OR c.revision > cp.revision)`,
 		auth.WorkspaceID,
-	).Scan(&minRemainingSeq); err != nil {
+	).Scan(&minUncoveredSeq); err != nil {
 		return store.CheckpointResult{}, err
 	}
 
@@ -284,12 +287,9 @@ func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, check
 		return store.CheckpointResult{}, err
 	}
 
-	// Advance compacted_before_sequence only across the contiguous compacted prefix:
-	// when uncompacted deltas remain, never advance past minRemainingSeq - 1 so
-	// paginated pull from after=0 never encounters a 410 mid-stream.
 	safeCompactedPrefix := headSeq
-	if minRemainingSeq > 0 {
-		safeCompactedPrefix = minRemainingSeq - 1
+	if minUncoveredSeq > 0 {
+		safeCompactedPrefix = minUncoveredSeq - 1
 	}
 
 	var compactedBefore int64
@@ -300,6 +300,14 @@ func (s *Store) PutCheckpoint(ctx context.Context, auth store.AuthContext, check
 		RETURNING compacted_before_sequence`,
 		safeCompactedPrefix, auth.WorkspaceID,
 	).Scan(&compactedBefore); err != nil {
+		return store.CheckpointResult{}, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM v2_changes
+		WHERE workspace_id = ? AND sequence <= ?`,
+		auth.WorkspaceID, compactedBefore,
+	); err != nil {
 		return store.CheckpointResult{}, err
 	}
 
@@ -364,7 +372,7 @@ func requireActiveDevice(ctx context.Context, tx *sql.Tx, workspaceID, accountID
 		return err
 	}
 	if revoked.Valid {
-		return store.ErrDeviceRevoked
+		return fmt.Errorf("%w: %w", store.ErrWriterDeviceRevoked, store.ErrDeviceRevoked)
 	}
 	return nil
 }

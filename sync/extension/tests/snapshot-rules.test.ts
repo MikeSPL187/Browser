@@ -40,3 +40,17 @@ test("prefers a syncable pending navigation over the previous internal URL", () 
   assert.equal(snapshot.tabs[0]?.candyId, "stable-tab");
   assert.equal(snapshot.tabs[0]?.url, "https://destination.example/path");
 });
+
+test("excludes URLs exceeding 16384 chars and caps snapshots at 1000 tabs", () => {
+  const longUrl = `https://example.com/${"a".repeat(16_385)}`;
+  const tabs = [
+    { id: 1, windowId: 1, index: 0, active: false, pinned: false, incognito: false, url: longUrl, title: "Too Long" },
+    ...Array.from({ length: 1_005 }, (_, idx) => ({
+      id: idx + 2, windowId: 1, index: idx + 1, active: idx === 0, pinned: false, incognito: false,
+      url: `https://example.com/t/${idx}`, title: `Tab ${idx}`,
+    })),
+  ];
+  const snapshot = snapshotFromTabs(tabs, "2026-09-03T08:00:00.000Z");
+  assert.equal(snapshot.tabs.length, 1_000);
+  assert.equal(snapshot.tabs.some((tab) => tab.url.length > 16_384), false);
+});

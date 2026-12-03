@@ -71,7 +71,9 @@ test("options UI shows 401 auth recovery, revokes device via DELETE, and disconn
     async trigger(type: string, event: unknown = { preventDefault() {} }): Promise<void> {
       for (const fn of this.listeners.get(type) ?? []) await fn(event);
     }
-    setAttribute(): void {}
+    attrs = new Map<string, string>();
+    setAttribute(name: string, value: string): void { this.attrs.set(name, value); }
+    getAttribute(name: string): string | null { return this.attrs.get(name) ?? null; }
     focus(): void {}
     append(...nodes: FakeElement[]): void { this.children.push(...nodes); }
     replaceChildren(...nodes: FakeElement[]): void { this.children = [...nodes]; }
@@ -83,7 +85,7 @@ test("options UI shows 401 auth recovery, revokes device via DELETE, and disconn
     "sync-tabs", "sync-bookmarks", "sync-groups", "connect", "unlock", "save-selection",
     "sync-now", "lock", "disconnect", "disconnect-confirm", "confirm-disconnect", "cancel-disconnect",
     "auth-recovery-banner", "feedback", "status-card", "status-code", "status-message",
-    "transport-warning", "devices", "refresh-devices", "devices-locked-hint", "devices-list",
+    "transport-warning", "devices", "devices-nav-link", "refresh-devices", "devices-locked-hint", "devices-list",
     "revoke-box", "revoke-target-label", "revoke-password", "confirm-revoke", "cancel-revoke", "devices-feedback",
   ]) {
     const el = new FakeElement();
@@ -172,8 +174,10 @@ test("options UI shows 401 auth recovery, revokes device via DELETE, and disconn
 
     const listItems = elements.get("devices-list")!.children;
     assert.equal(listItems.length, 2);
+    assert.equal(elements.get("devices-nav-link")!.hidden, false);
     const otherActions = listItems[1]!.children[1]!;
     const revokeBtn = otherActions.children[1]!;
+    assert.equal(revokeBtn.getAttribute("aria-label"), "Revoke Phone Peer");
     await revokeBtn.trigger("click");
     assert.equal(elements.get("revoke-box")!.hidden, false);
     elements.get("revoke-password")!.value = "server-password-16plus";
@@ -188,6 +192,17 @@ test("options UI shows 401 auth recovery, revokes device via DELETE, and disconn
     assert.equal(session.size, 0);
     assert.deepEqual(removedOrigins, ["https://options.sync.example/*"]);
     assert.equal(elements.get("connect")!.hidden, false);
+    assert.equal(elements.get("devices-nav-link")!.hidden, true);
+
+    // Clicking Lock while unconfigured must NOT overwrite status with 'locked'.
+    await elements.get("lock")!.trigger("click");
+    assert.equal(local.has("candySyncStatusV1"), false);
+
+    // Submitting setup with empty capabilities must be rejected before permission request.
+    elements.get("sync-tabs")!.checked = false;
+    elements.get("sync-groups")!.checked = false;
+    await elements.get("setup-form")!.trigger("submit");
+    assert.match(elements.get("feedback")!.textContent, /at least one data type/u);
   } finally {
     globalThis.fetch = originalFetch;
     (globalThis as typeof globalThis & { chrome?: typeof chrome }).chrome = originalChrome;

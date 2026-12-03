@@ -317,6 +317,22 @@ func (s *Store) RevokeDeviceForWorkspace(ctx context.Context, workspaceID, devic
 	return tx.Commit()
 }
 
+func (s *Store) IsDeviceActive(ctx context.Context, workspaceID, deviceID string) (bool, error) {
+	var revokedAt sql.NullInt64
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT revoked_at FROM devices
+		WHERE workspace_id = ? AND id = ?`,
+		workspaceID, deviceID,
+	).Scan(&revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !revokedAt.Valid, nil
+}
+
 func isConstraintError(err error) bool {
 	return strings.Contains(err.Error(), "constraint failed") || strings.Contains(err.Error(), "UNIQUE constraint")
 }

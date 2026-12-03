@@ -66,6 +66,9 @@ func (s *Server) pushDelta(w http.ResponseWriter, r *http.Request, authenticated
 	case errors.Is(err, store.ErrDeviceNotFound):
 		writeProblem(w, r, http.StatusNotFound, "target_device_not_found", "target device does not exist in authenticated workspace")
 		return
+	case errors.Is(err, store.ErrWriterDeviceRevoked):
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
+		return
 	case errors.Is(err, store.ErrDeviceRevoked):
 		writeProblem(w, r, http.StatusConflict, "target_device_revoked", "target device is revoked")
 		return
@@ -157,6 +160,10 @@ func (s *Server) putCheckpoint(w http.ResponseWriter, r *http.Request, authentic
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", "invalid targetDeviceId")
 		return
 	}
+	if request.TargetDeviceID != authenticated.DeviceID {
+		writeProblem(w, r, http.StatusForbidden, "forbidden_target_device", "targetDeviceId must match authenticated device")
+		return
+	}
 	rev, err := parseRevision(request.Revision)
 	if err != nil {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_checkpoint", err.Error())
@@ -185,8 +192,14 @@ func (s *Server) putCheckpoint(w http.ResponseWriter, r *http.Request, authentic
 		Ciphertext:     request.Ciphertext,
 	})
 	switch {
+	case errors.Is(err, store.ErrForbidden):
+		writeProblem(w, r, http.StatusForbidden, "forbidden_target_device", "targetDeviceId must match authenticated device")
+		return
 	case errors.Is(err, store.ErrDeviceNotFound):
 		writeProblem(w, r, http.StatusNotFound, "target_device_not_found", "target device does not exist in authenticated workspace")
+		return
+	case errors.Is(err, store.ErrWriterDeviceRevoked):
+		writeProblem(w, r, http.StatusUnauthorized, "invalid_token", "valid device token required")
 		return
 	case errors.Is(err, store.ErrDeviceRevoked):
 		writeProblem(w, r, http.StatusConflict, "target_device_revoked", "target device is revoked")

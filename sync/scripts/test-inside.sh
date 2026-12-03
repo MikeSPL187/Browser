@@ -61,10 +61,10 @@ for canary in \
     'E2E Device' \
     'Recovered E2E Device' \
     '"schemaVersion":1' \
-    '"kind":"desktop"' \
-    '"kind":"laptop"' \
-    '"accentHue":' \
-    '"glyphVariant":'; do
+    '"catalogId":' \
+    '"catalogId":"computer"' \
+    '"catalogId":"phone"' \
+    '"accentHue":'; do
     if grep -a -F "$canary" "$database_path" "$database_path-wal" "$database_path-shm" "$server_log" 2>/dev/null; then
         echo "secret/plaintext canary leaked into server persistence or logs: $canary" >&2
         exit 1

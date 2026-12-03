@@ -5,14 +5,19 @@ import (
 	"crypto/elliptic"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/sk2andy/candy-browser/sync/server/internal/config"
 	"github.com/sk2andy/candy-browser/sync/server/internal/store"
+	"github.com/sk2andy/candy-browser/sync/server/internal/store/sqlite"
 )
 
 func TestV2DeltaCommitsBeforeWorkspaceFanoutAndPullRecovers(t *testing.T) {
@@ -442,7 +447,8 @@ func TestV2MultiDeviceCompactionDoesNotDeadlockPaginatedPull(t *testing.T) {
 		}
 	}
 
-	// Device B pushes 1 delta (seq 4) and checkpoints at rev 1 (deletes seq 4; seq 1..3 remain).
+	// Device B pushes 1 delta (seq 4) and checkpoints at rev 1. Because seq 1..3
+	// remain uncovered, seq 4 must NOT be deleted ahead of compactedBeforeSequence.
 	respB := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devB.Token, "change_md_pg_b_0", map[string]any{
 		"changes": []any{v2Envelope(devB.WorkspaceID, devB.DeviceID, devB.DeviceID, "change_md_pg_b_0", "mut_md_pg_b_0", "0")},
 	})
@@ -463,7 +469,8 @@ func TestV2MultiDeviceCompactionDoesNotDeadlockPaginatedPull(t *testing.T) {
 		t.Fatalf("compactedBeforeSequence = %q, want 0 while seq 1..3 remain", cpBody.CompactedBeforeSequence)
 	}
 
-	// Paginated pull from after="" with limit=2 must complete without mid-stream 410.
+	// Paginated pull from after="" with limit=2 must complete without mid-stream 410
+	// and MUST still deliver devB's seq 4 delta (no silent missed deltas).
 	page1 := get(t, server.URL+"/v2/sync/pull?after=&limit=2", devA.Token)
 	var p1 struct {
 		Changes                 []v2ChangeDTO `json:"changes"`
@@ -488,11 +495,12 @@ func TestV2MultiDeviceCompactionDoesNotDeadlockPaginatedPull(t *testing.T) {
 		HasMore    bool          `json:"hasMore"`
 	}
 	decodeResponse(t, page2, &p2)
-	if len(p2.Changes) != 1 || p2.Changes[0].Revision != "3" || p2.HasMore {
+	if len(p2.Changes) != 2 || p2.Changes[0].EntityID != devA.DeviceID || p2.Changes[0].Revision != "3" ||
+		p2.Changes[1].EntityID != devB.DeviceID || p2.Changes[1].Revision != "1" || p2.HasMore {
 		t.Fatalf("unexpected page2: %+v", p2)
 	}
 
-	// Now Device A checkpoints rev 2 (deletes seq 1..2; seq 3 remains) -> compactedBeforeSequence advances to 2.
+	// Now Device A checkpoints rev 2 (deletes seq 1..2; seq 3..4 remain) -> compactedBeforeSequence advances to 2.
 	cpRespA := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devA.Token, "", map[string]any{
 		"workspaceId": devA.WorkspaceID, "targetDeviceId": devA.DeviceID,
 		"revision": "2", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
@@ -505,6 +513,80 @@ func TestV2MultiDeviceCompactionDoesNotDeadlockPaginatedPull(t *testing.T) {
 	if cpABody.CompactedBeforeSequence != "2" {
 		t.Fatalf("after A checkpoint rev 2, compactedBeforeSequence = %q, want 2", cpABody.CompactedBeforeSequence)
 	}
+
+	// Once Device A checkpoints rev 3, both seq 3 and already-checkpointed seq 4 are covered -> compactedBeforeSequence advances to 4.
+	cpRespA3 := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devA.Token, "", map[string]any{
+		"workspaceId": devA.WorkspaceID, "targetDeviceId": devA.DeviceID,
+		"revision": "3", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+		"nonce": testNonce, "ciphertext": testCiphertext,
+	})
+	var cpA3Body struct {
+		CompactedBeforeSequence string `json:"compactedBeforeSequence"`
+	}
+	decodeResponse(t, cpRespA3, &cpA3Body)
+	if cpA3Body.CompactedBeforeSequence != "4" {
+		t.Fatalf("after A checkpoint rev 3, compactedBeforeSequence = %q, want 4", cpA3Body.CompactedBeforeSequence)
+	}
+}
+
+func TestV2PutCheckpointEnforcesDeviceOwnership(t *testing.T) {
+	server := newTestServer(t, 1<<20)
+	devA := enrollV2Device(t, server.URL, true)
+	devB := enrollV2Device(t, server.URL, false)
+
+	pushResp := bearerJSON(t, http.MethodPost, server.URL+"/v2/sync/push", devA.Token, "change_own_1", map[string]any{
+		"changes": []any{v2Envelope(devA.WorkspaceID, devA.DeviceID, devA.DeviceID, "change_own_1", "mut_own_1", "0")},
+	})
+	pushResp.Body.Close()
+	if pushResp.StatusCode != http.StatusOK {
+		t.Fatalf("push status = %d", pushResp.StatusCode)
+	}
+
+	// Device B must NOT be allowed to checkpoint Device A's stream.
+	crossResp := bearerJSON(t, http.MethodPut, server.URL+"/v2/sync/checkpoint", devB.Token, "", map[string]any{
+		"workspaceId": devA.WorkspaceID, "targetDeviceId": devA.DeviceID,
+		"revision": "1", "schemaVersion": 2, "cryptoVersion": 1, "keyVersion": 1,
+		"nonce": testNonce, "ciphertext": testCiphertext,
+	})
+	defer crossResp.Body.Close()
+	if crossResp.StatusCode != http.StatusForbidden {
+		body, _ := io.ReadAll(crossResp.Body)
+		t.Fatalf("cross-device checkpoint status = %d body=%s, want 403", crossResp.StatusCode, body)
+	}
+}
+
+func TestRealtimeRejectsRevokedDeviceTicketEvenIfTicketNotEvicted(t *testing.T) {
+	repo, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "realtime-revoked.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	apiServer := New(config.Config{
+		Username: testUsername, Password: testPassword, MaxBodyBytes: 1 << 20, MaxBatch: 250,
+	}, repo, logger)
+	server := httptest.NewServer(apiServer)
+	t.Cleanup(server.Close)
+
+	dev := enrollV2Device(t, server.URL, true)
+	ticket := createTicket(t, server.URL, dev.Token)
+
+	// Revoke directly in the store without evicting in-memory tickets so the
+	// realtime handler must reach the s.store.IsDeviceActive check after consume.
+	if err := repo.RevokeDeviceForWorkspace(t.Context(), dev.WorkspaceID, dev.DeviceID); err != nil {
+		t.Fatalf("RevokeDeviceForWorkspace: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, wsResp, err := websocket.Dial(ctx, realtimeURL(server.URL, ticket), nil)
+	if err == nil {
+		t.Fatal("revoked device ticket unexpectedly connected")
+	}
+	if wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked realtime dial resp=%v err=%v", wsResp, err)
+	}
+	wsResp.Body.Close()
 }
 
 type v2EnrolledDevice struct {

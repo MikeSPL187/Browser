@@ -45,13 +45,19 @@ printf 'no\n' | "$avdmanager" create avd \
 serial=""
 port=""
 emulator_pid=""
+log_file=""
 cleanup() {
   if [[ -n "$serial" ]]; then
     "$adb" -s "$serial" emu kill >/dev/null 2>&1 || true
-  elif [[ -n "$emulator_pid" ]]; then
+  fi
+  if [[ -n "$emulator_pid" ]] && kill -0 "$emulator_pid" 2>/dev/null; then
     kill "$emulator_pid" >/dev/null 2>&1 || true
+    wait "$emulator_pid" >/dev/null 2>&1 || true
   fi
   "$avdmanager" delete avd --name "$avd_name" >/dev/null 2>&1 || true
+  if [[ -n "$log_file" && -f "$log_file" ]]; then
+    rm -f -- "$log_file"
+  fi
   if [[ -n "$build_root" && -d "$build_root" && "$(basename "$build_root")" == candy-sync-gradle.* ]]; then
     rm -rf -- "$build_root"
   fi

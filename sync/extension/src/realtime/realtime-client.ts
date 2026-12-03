@@ -56,13 +56,29 @@ export class CandySyncRealtimeClient {
     if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
     this.reconnectTimer = null;
     this.keepaliveTimer = null;
+    this.eventTail = Promise.resolve();
     const socket = this.socket;
     this.socket = null;
-    if (socket && socket.readyState < 2) socket.close(1000, "client stopped");
+    if (socket) this.safeClose(socket, 1000, "client stopped");
+  }
+
+  private safeClose(socket: WebSocket, code?: number, reason?: string): void {
+    if (socket.readyState >= 2) return;
+    try {
+      if (code !== undefined) socket.close(code, reason);
+      else socket.close();
+    } catch {
+      try {
+        socket.close();
+      } catch {
+        // Ignore close failures on already-closing sockets.
+      }
+    }
   }
 
   private async connect(): Promise<void> {
     if (!this.running) return;
+    this.eventTail = Promise.resolve();
     try {
       const ticket = await this.api.createRealtimeTicket(this.token);
       if (!this.running) return;
@@ -78,9 +94,12 @@ export class CandySyncRealtimeClient {
       socket.addEventListener("message", (event) => {
         if (socket !== this.socket) return;
         this.eventTail = this.eventTail.then(async () => {
+          if (socket !== this.socket) return;
           const frame = parseRealtimeFrame(event.data);
           if (frame) await this.onChange(frame);
-        }).catch(() => { socket.close(1011, "invalid event"); });
+        }).catch(() => {
+          this.safeClose(socket, 3008, "invalid event");
+        });
       });
       socket.addEventListener("close", () => {
         if (socket !== this.socket) return;
@@ -89,7 +108,7 @@ export class CandySyncRealtimeClient {
         this.keepaliveTimer = null;
         this.scheduleReconnect();
       });
-      socket.addEventListener("error", () => { socket.close(); });
+      socket.addEventListener("error", () => { this.safeClose(socket, 1000, "socket error"); });
     } catch {
       this.scheduleReconnect();
     }

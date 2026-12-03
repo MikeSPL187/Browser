@@ -2,11 +2,13 @@ import type { DeviceTabSnapshot, TabSnapshotEntry } from "./models.js";
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const MAX_TABS = 1_000;
+const MAX_URL_LENGTH = 16_384;
 
 export function isSyncableTabUrl(candidate: string | undefined): candidate is string {
-  if (!candidate) return false;
+  if (!candidate || candidate.length > MAX_URL_LENGTH) return false;
   try {
-    return ALLOWED_PROTOCOLS.has(new URL(candidate).protocol);
+    const parsed = new URL(candidate);
+    return ALLOWED_PROTOCOLS.has(parsed.protocol) && parsed.href.length <= MAX_URL_LENGTH;
   } catch {
     return false;
   }
@@ -53,7 +55,7 @@ export function snapshotFromTabs(
     }];
   });
   normalized.sort((left, right) => left.windowId - right.windowId || left.index - right.index);
-  return { schemaVersion: 1, capturedAt, tabs: normalized };
+  return { schemaVersion: 1, capturedAt, tabs: normalized.slice(0, MAX_TABS) };
 }
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {

@@ -102,3 +102,14 @@ test("opt-in reconciliation emits explicit cross-client mutations for the curren
     { type: "reorder", orderedCandyIds: ["tab-1", "tab-3"] },
   ]);
 });
+
+test("outbox coalesces consecutive set-pinned and reorder mutations", () => {
+  assert.deepEqual(
+    nextOutboxAction([{ mutationType: "set-pinned", candyId: "tab-1" }], { type: "set-pinned", candyId: "tab-1", pinned: false }),
+    { keep: 0, skipIncoming: false },
+  );
+  assert.deepEqual(
+    nextOutboxAction([{ mutationType: "reorder" }], { type: "reorder", orderedCandyIds: ["tab-2", "tab-1"] }),
+    { keep: 0, skipIncoming: false },
+  );
+});
