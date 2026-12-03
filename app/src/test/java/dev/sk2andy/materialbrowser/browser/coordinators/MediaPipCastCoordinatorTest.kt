@@ -263,7 +263,14 @@ class MediaPipCastCoordinatorTest {
         harness.coordinator.onGeckoMediaState(
             "t1",
             session,
-            GeckoMediaSessionState(isActive = true, isPlaying = true, isFullscreen = true, videoTrackCount = 1),
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = true,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
         )
         harness.selectedTabId = "t1"
         harness.coordinator.prepareForPictureInPicture()
@@ -353,6 +360,8 @@ class MediaPipCastCoordinatorTest {
                 isPlaying = true,
                 isFullscreen = true,
                 videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
                 sourceUrl = "https://cdn.example/clip.mp4",
             ),
         )
@@ -391,7 +400,14 @@ class MediaPipCastCoordinatorTest {
         harness.coordinator.onGeckoMediaState(
             "t1",
             session,
-            GeckoMediaSessionState(isActive = true, isPlaying = true, isFullscreen = true, videoTrackCount = 1),
+            GeckoMediaSessionState(
+                isActive = true,
+                isPlaying = true,
+                isFullscreen = true,
+                videoTrackCount = 1,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
         )
         harness.coordinator.prepareForPictureInPicture()
         harness.coordinator.onPictureInPictureModeChanged(true)

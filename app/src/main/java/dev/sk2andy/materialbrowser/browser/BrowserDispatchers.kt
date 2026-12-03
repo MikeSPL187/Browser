@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -77,15 +78,31 @@ internal object BrowserDispatchers {
                 return
             }
             val settled = AtomicBoolean(false)
-            val job = scope.launch(dispatcher) {
-                if (settled.compareAndSet(false, true)) {
-                    task.run()
+            val cancelGate = Job(scope.coroutineContext[Job])
+            cancelGate.invokeOnCompletion { cause ->
+                if (cause != null && settled.compareAndSet(false, true)) {
+                    onCancelled()
                 }
             }
-            job.invokeOnCompletion {
+            try {
+                val job = scope.launch(dispatcher) {
+                    if (settled.compareAndSet(false, true)) {
+                        cancelGate.complete()
+                        task.run()
+                    }
+                }
+                job.invokeOnCompletion {
+                    cancelGate.complete()
+                    if (settled.compareAndSet(false, true)) {
+                        onCancelled()
+                    }
+                }
+            } catch (error: Throwable) {
+                cancelGate.complete()
                 if (settled.compareAndSet(false, true)) {
                     onCancelled()
                 }
+                throw error
             }
         }
     }

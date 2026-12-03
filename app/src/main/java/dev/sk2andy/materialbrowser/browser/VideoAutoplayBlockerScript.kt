@@ -73,11 +73,11 @@ internal object VideoAutoplayBlockerScript {
               const targetVideoType = targetWin.HTMLVideoElement;
               if (!targetProto || !targetVideoType || guardedPrototypes.has(targetProto)) return;
               guardedPrototypes.add(targetProto);
-              const targetPlayDesc = Object.getOwnPropertyDescriptor(targetProto, 'play');
-              const targetOriginalPlay = targetProto.play;
-              const targetBlockedPlay = function(...args) {
+              const playDescriptor = Object.getOwnPropertyDescriptor(targetProto, 'play');
+              const originalPlay = targetProto.play;
+              const blockedPlay = function(...args) {
                 const isVideo = this instanceof videoType || this instanceof targetVideoType;
-                if (!isVideo) return targetOriginalPlay.apply(this, args);
+                if (!isVideo) return originalPlay.apply(this, args);
                 if (!hasCurrentTrustedActivation() && !consumePlaybackGrant(this)) {
                   return Promise.reject(
                     new DOMException('Video playback requires user interaction.', 'NotAllowedError')
@@ -85,7 +85,7 @@ internal object VideoAutoplayBlockerScript {
                 }
                 grantPlayback(this);
                 try {
-                  const result = targetOriginalPlay.apply(this, args);
+                  const result = originalPlay.apply(this, args);
                   result?.then?.(undefined, () => playbackGrants.delete(this));
                   return result;
                 } catch (error) {
@@ -93,10 +93,10 @@ internal object VideoAutoplayBlockerScript {
                   throw error;
                 }
               };
-              if (targetPlayDesc) {
-                Object.defineProperty(targetProto, 'play', { ...targetPlayDesc, value: targetBlockedPlay });
+              if (playDescriptor) {
+                Object.defineProperty(targetProto, 'play', { ...playDescriptor, value: blockedPlay });
               } else {
-                targetProto.play = targetBlockedPlay;
+                targetProto.play = blockedPlay;
               }
             } catch (_) {}
           };

@@ -4,6 +4,7 @@ import android.net.Uri
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.integration.ExternalAppHandoff
 import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationGrant
+import java.net.URI
 import java.util.Locale
 
 /*
@@ -18,23 +19,40 @@ internal data class FirefoxExtensionOptionsTabChrome(
     val port: Int,
 ) {
     fun owns(url: String): Boolean {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
-        return uri.scheme?.lowercase(Locale.ROOT) == scheme &&
-            uri.host?.lowercase(Locale.ROOT) == host &&
-            uri.port == port
+        val origin = parseOrigin(url) ?: return false
+        return origin.scheme == scheme &&
+            origin.host == host &&
+            origin.port == port
     }
 
     companion object {
+        private data class ParsedOrigin(
+            val scheme: String,
+            val host: String,
+            val port: Int,
+        )
+
+        private fun parseOrigin(url: String): ParsedOrigin? {
+            val androidUri = runCatching { Uri.parse(url) }.getOrNull()
+            val androidScheme = androidUri?.scheme?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank)
+            val androidHost = androidUri?.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank)
+            if (androidScheme != null && androidHost != null) {
+                return ParsedOrigin(androidScheme, androidHost, androidUri.port)
+            }
+            val javaUri = runCatching { URI(url) }.getOrNull() ?: return null
+            val scheme = javaUri.scheme?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
+            val host = javaUri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
+            return ParsedOrigin(scheme, host, javaUri.port)
+        }
+
         fun create(title: String, url: String): FirefoxExtensionOptionsTabChrome? {
-            val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-            val host = uri.host?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return null
-            if (scheme != "moz-extension") return null
+            val origin = parseOrigin(url) ?: return null
+            if (origin.scheme != "moz-extension") return null
             return FirefoxExtensionOptionsTabChrome(
                 title = title,
-                scheme = scheme,
-                host = host,
-                port = uri.port,
+                scheme = origin.scheme,
+                host = origin.host,
+                port = origin.port,
             )
         }
     }
