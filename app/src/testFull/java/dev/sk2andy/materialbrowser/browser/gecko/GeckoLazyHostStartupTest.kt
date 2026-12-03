@@ -305,14 +305,14 @@ class GeckoLazyHostStartupTest {
             session = FakeToppingSessionHandle(),
             tabId = "tab-1",
             isPrivate = false,
-            contentKind = BrowserEngineContentKind.Page,
+            contentKind = BrowserEngineContentKind.RegularTab,
             token = "token-tab-1",
         )
         val tab2Binding = host.bindSessionHandle(
             session = FakeToppingSessionHandle(),
             tabId = "tab-2",
             isPrivate = false,
-            contentKind = BrowserEngineContentKind.Page,
+            contentKind = BrowserEngineContentKind.RegularTab,
             token = "token-tab-2",
         )
 
