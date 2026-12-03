@@ -18,6 +18,22 @@ internal fun Executor.executeIfRunning(task: () -> Unit) {
 }
 
 /**
+ * Runs [task] on this executor, or invokes [onCancelled] if the executor is shut down or its
+ * backing coroutine scope is cancelled before [task] starts.
+ */
+internal fun Executor.executeOrCancel(task: () -> Unit, onCancelled: () -> Unit) {
+    if (this is BrowserDispatchers.ScopedExecutor) {
+        executeOrCancel(Runnable(task), onCancelled)
+        return
+    }
+    try {
+        execute(task)
+    } catch (_: RejectedExecutionException) {
+        onCancelled()
+    }
+}
+
+/**
  * Waits for a Web Push clean-up on the calling background thread, at most [timeoutMillis]. The
  * history executor runs it and every history write shares that thread, so a clean-up that hangs
  * counts as failed rather than holding the history back.

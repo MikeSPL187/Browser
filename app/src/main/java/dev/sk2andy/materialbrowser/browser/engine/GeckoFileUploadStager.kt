@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.engine
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.browser.FileChooserRules
 import java.io.File
 import java.util.UUID
@@ -15,53 +16,82 @@ internal class GeckoFileUploadStager(context: Context) {
     private val retained = mutableMapOf<String, MutableList<File>>()
 
     fun clearOrphans() {
-        root.listFiles()?.forEach(File::deleteRecursively)
+        val protectedNames = synchronized(STATE_LOCK) {
+            buildSet {
+                retained.values.forEach { dirs -> dirs.forEach { add(it.name) } }
+                inProgressDirectories.forEach(::add)
+            }
+        }
+        root.listFiles()?.forEach { child ->
+            if (child.name !in protectedNames) {
+                child.deleteRecursively()
+            }
+        }
     }
 
     fun stage(uris: Array<Uri>): StagedUpload? {
         if (uris.isEmpty() || uris.size > FileChooserRules.MAX_SELECTED_FILES) return null
-        val directory = File(root, UUID.randomUUID().toString())
-        if (!directory.mkdirs()) return null
-        return runCatching {
-            var totalBytes = root.walkTopDown()
-                .filter(File::isFile)
-                .sumOf(File::length)
-            val files = uris.mapIndexed { index, uri ->
-                val slot = File(directory, index.toString())
-                check(slot.mkdir())
-                val file = File(slot, safeName(uri))
-                val input = resolver.openInputStream(uri) ?: error("Selected file is unreadable")
-                input.use { source ->
-                    file.outputStream().use { output ->
-                        val buffer = ByteArray(COPY_BUFFER_SIZE)
-                        while (true) {
-                            val count = source.read(buffer)
-                            if (count < 0) break
-                            totalBytes += count
-                            check(totalBytes <= MAX_CACHE_BYTES && root.usableSpace > MIN_FREE_BYTES)
-                            output.write(buffer, 0, count)
+        val directoryName = UUID.randomUUID().toString()
+        val directory = File(root, directoryName)
+        synchronized(STATE_LOCK) { inProgressDirectories += directoryName }
+        var succeeded = false
+        return try {
+            if (!directory.mkdirs()) return null
+            runCatching {
+                var totalBytes = root.walkTopDown()
+                    .filter(File::isFile)
+                    .sumOf(File::length)
+                val files = uris.mapIndexed { index, uri ->
+                    val slot = File(directory, index.toString())
+                    check(slot.mkdir())
+                    val file = File(slot, safeName(uri))
+                    val input = resolver.openInputStream(uri) ?: error("Selected file is unreadable")
+                    input.use { source ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(COPY_BUFFER_SIZE)
+                            while (true) {
+                                val count = source.read(buffer)
+                                if (count < 0) break
+                                totalBytes += count
+                                check(totalBytes <= MAX_CACHE_BYTES && root.usableSpace > MIN_FREE_BYTES)
+                                output.write(buffer, 0, count)
+                            }
                         }
                     }
+                    Uri.fromFile(file)
                 }
-                Uri.fromFile(file)
+                succeeded = true
+                StagedUpload(directory, files.toTypedArray())
+            }.getOrElse {
+                directory.deleteRecursively()
+                null
             }
-            StagedUpload(directory, files.toTypedArray())
-        }.getOrElse {
-            directory.deleteRecursively()
-            null
+        } finally {
+            if (!succeeded) {
+                synchronized(STATE_LOCK) { inProgressDirectories -= directoryName }
+            }
         }
     }
 
     fun retain(tabId: String, upload: StagedUpload) {
-        retained.getOrPut(tabId, ::mutableListOf).add(upload.directory)
+        synchronized(STATE_LOCK) {
+            retained.getOrPut(tabId, ::mutableListOf).add(upload.directory)
+            inProgressDirectories -= upload.directory.name
+        }
     }
 
     fun release(tabId: String) {
-        retained.remove(tabId)?.forEach(File::deleteRecursively)
+        val directories = synchronized(STATE_LOCK) { retained.remove(tabId)?.toList() } ?: return
+        deleteAsync(directories)
     }
 
     fun releaseAll() {
-        retained.keys.toList().forEach(::release)
+        val directories = synchronized(STATE_LOCK) {
+            val all = retained.values.flatten()
+            retained.clear()
+            all
+        }
+        if (directories.isNotEmpty()) deleteAsync(directories)
     }
 
     private fun safeName(uri: Uri): String {
@@ -104,11 +134,26 @@ internal class GeckoFileUploadStager(context: Context) {
 
     internal data class StagedUpload(val directory: File, val uris: Array<Uri>) {
         fun delete() {
-            directory.deleteRecursively()
+            synchronized(STATE_LOCK) { inProgressDirectories -= directory.name }
+            deleteAsync(listOf(directory))
         }
     }
 
     private companion object {
+        val STATE_LOCK = Any()
+        val inProgressDirectories = hashSetOf<String>()
+        val deleteExecutor by lazy { BrowserDispatchers.asExecutor(BrowserDispatchers.singleLane()) }
+
+        fun deleteAsync(directories: List<File>) {
+            runCatching {
+                deleteExecutor.execute {
+                    directories.forEach { directory -> runCatching { directory.deleteRecursively() } }
+                }
+            }.onFailure {
+                directories.forEach { directory -> runCatching { directory.deleteRecursively() } }
+            }
+        }
+
         const val CACHE_DIRECTORY = "gecko-file-uploads"
         const val MAX_NAME_LENGTH = 120
         const val COPY_BUFFER_SIZE = 64 * 1024

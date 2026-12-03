@@ -22,6 +22,7 @@ internal class UserScriptRepository private constructor(
         emptyList()
     }
 
+    /** Loads userscripts off the main thread; [onComplete] runs on this repository's background lane. */
     fun loadAsync(onComplete: (List<UserScript>) -> Unit) {
         executor.execute {
             val loaded = runCatching { store.load() }.getOrElse { error ->
@@ -32,6 +33,7 @@ internal class UserScriptRepository private constructor(
         }
     }
 
+    /** Persists [scripts] off the main thread; [onComplete] runs on this repository's background lane. */
     fun save(scripts: List<UserScript>, onComplete: (Boolean) -> Unit) {
         val snapshot = scripts.toList()
         executor.execute {
@@ -41,6 +43,7 @@ internal class UserScriptRepository private constructor(
         }
     }
 
+    /** Resolves script dependencies off the main thread; [onComplete] runs on this repository's background lane. */
     fun resolveDependencies(
         script: UserScript,
         onComplete: (UserScriptDependencyResolution) -> Unit,

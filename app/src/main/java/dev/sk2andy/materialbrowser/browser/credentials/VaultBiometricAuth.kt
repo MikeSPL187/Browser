@@ -5,7 +5,11 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import dev.sk2andy.materialbrowser.BrowsingHistoryLifecycle
 import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.browser.credentials.vault.CredentialVaultSession
 import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreBiometricKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.KeystoreVaultKeyWrapper
 import dev.sk2andy.materialbrowser.browser.credentials.vault.VaultKeyWrapper
@@ -282,6 +286,28 @@ internal object VaultBiometricPromptRunner {
         }
     }
 
+    private fun beginPromptExternalFlow(activity: FragmentActivity): () -> Unit {
+        val endHistory = BrowsingHistoryLifecycle.beginTransientExternalFlow()
+        val endVault = CredentialVaultSession.beginExternalFlow()
+        var released = false
+        var observer: DefaultLifecycleObserver? = null
+        val release: () -> Unit = {
+            if (!released) {
+                released = true
+                observer?.let(activity.lifecycle::removeObserver)
+                endVault()
+                endHistory()
+            }
+        }
+        observer = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                release()
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        return release
+    }
+
     private fun showBiometricCryptoPrompt(
         activity: FragmentActivity,
         cipher: javax.crypto.Cipher,
@@ -291,6 +317,7 @@ internal object VaultBiometricPromptRunner {
         onFallback: () -> Unit,
         onError: (Int?) -> Unit,
     ) {
+        val endExternalFlow = beginPromptExternalFlow(activity)
         val negativeText = activity.getString(
             if (hasFallback) R.string.passwords_use_screen_lock else R.string.action_cancel,
         )
@@ -300,11 +327,13 @@ internal object VaultBiometricPromptRunner {
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    endExternalFlow()
                     onPromptUpdated(null)
                     onSucceeded(result.cryptoObject?.cipher)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    endExternalFlow()
                     onPromptUpdated(null)
                     val shouldFallback = hasFallback && (
                         errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
@@ -331,6 +360,7 @@ internal object VaultBiometricPromptRunner {
                 BiometricPrompt.CryptoObject(cipher),
             )
         }.onFailure {
+            endExternalFlow()
             onPromptUpdated(null)
             onError(R.string.passwords_failed)
         }
@@ -343,16 +373,19 @@ internal object VaultBiometricPromptRunner {
         onSucceeded: () -> Unit,
         onError: (Int?) -> Unit,
     ) {
+        val endExternalFlow = beginPromptExternalFlow(activity)
         val prompt = BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    endExternalFlow()
                     onPromptUpdated(null)
                     onSucceeded()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    endExternalFlow()
                     onPromptUpdated(null)
                     onError(PasswordsRules.authenticationError(errorCode))
                 }
@@ -368,6 +401,7 @@ internal object VaultBiometricPromptRunner {
                     .build(),
             )
         }.onFailure {
+            endExternalFlow()
             onPromptUpdated(null)
             onError(R.string.passwords_failed)
         }

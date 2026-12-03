@@ -49,6 +49,18 @@ class RecallPageCaptureTest {
         assertNull(RecallPageCapture.document(null, identity, 7))
     }
 
+    @Test
+    fun `explicit json null fields are not indexed as literal null strings`() {
+        val raw = """{"sourceUrl":"https://example.com/page","title":null,"visibleText":null,"blocks":[{"text":null}]}"""
+        assertNull(RecallPageCapture.document(raw, identity, 7))
+
+        val withText = """{"sourceUrl":"https://example.com/page","title":null,"visibleText":"Real text","blocks":[]}"""
+        val doc = RecallPageCapture.document(withText, identity, 7)
+        assertEquals("https://example.com/page", doc?.url)
+        assertEquals("Real text", doc?.text)
+        assertEquals("https://example.com/page", doc?.title)
+    }
+
     private fun reader(
         url: String = "https://example.com/page#top",
         blocks: List<String>,

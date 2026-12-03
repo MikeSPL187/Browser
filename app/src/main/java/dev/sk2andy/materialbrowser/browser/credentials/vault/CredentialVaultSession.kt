@@ -7,8 +7,56 @@ import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import dev.sk2andy.materialbrowser.shared.credentials.CredentialVault
 import dev.sk2andy.materialbrowser.ui.passwords.VaultAutoLock
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Tracks active in-app system pickers/prompts so ProcessLifecycleOwner.onStop defers vault lock. */
+internal class VaultExternalFlowGate {
+    private var activeExternalFlows = 0
+    private var deferredBackgroundLock = false
+
+    fun beginExternalFlow(onDeferredLock: () -> Unit): () -> Unit {
+        activeExternalFlows += 1
+        val ended = AtomicBoolean(false)
+        return {
+            if (ended.compareAndSet(false, true)) {
+                activeExternalFlows = (activeExternalFlows - 1).coerceAtLeast(0)
+                if (activeExternalFlows == 0 && deferredBackgroundLock) {
+                    onDeferredLock()
+                }
+            }
+        }
+    }
+
+    /** Returns true if caller should lock immediately; false if deferred during an external flow. */
+    fun onAppBackgrounded(): Boolean {
+        if (activeExternalFlows > 0) {
+            deferredBackgroundLock = true
+            return false
+        }
+        deferredBackgroundLock = false
+        return true
+    }
+
+    fun onAppForegrounded() {
+        deferredBackgroundLock = false
+    }
+
+    /**
+     * Evaluates a posted deferred-lock check after the current activity-result/lifecycle turn settles.
+     * Returns true iff no external flow is active and no foreground transition cleared the deferral.
+     */
+    fun consumeDeferredLockIfStillBackgrounded(): Boolean {
+        if (activeExternalFlows == 0 && deferredBackgroundLock) {
+            deferredBackgroundLock = false
+            return true
+        }
+        return false
+    }
+}
 
 /**
  * Keeps the open vault open only while it is in use: every use restarts a five-minute timer, and
@@ -18,12 +66,45 @@ import dev.sk2andy.materialbrowser.ui.passwords.VaultAutoLock
 internal object CredentialVaultSession {
     private val handler = Handler(Looper.getMainLooper())
     private val autoLock = VaultAutoLock()
+    private val externalFlowGate = VaultExternalFlowGate()
     private var vault: CredentialVault? = null
     private val lockTask = Runnable { lockNow() }
+    private val deferredLockTask = Runnable {
+        val isForeground = ProcessLifecycleOwner.get().lifecycle.currentState
+            .isAtLeast(Lifecycle.State.STARTED)
+        if (isForeground) {
+            externalFlowGate.onAppForegrounded()
+        } else if (externalFlowGate.consumeDeferredLockIfStillBackgrounded()) {
+            lockNow()
+        }
+    }
 
     /** Changes every time the vault locks, so open screens fall back to the lock screen. */
     var lockGeneration by mutableIntStateOf(0)
         private set
+
+    @MainThread
+    fun beginExternalFlow(): () -> Unit = externalFlowGate.beginExternalFlow(::scheduleDeferredBackgroundLock)
+
+    @MainThread
+    private fun scheduleDeferredBackgroundLock() {
+        handler.removeCallbacks(deferredLockTask)
+        handler.post(deferredLockTask)
+    }
+
+    @MainThread
+    fun onAppBackgrounded() {
+        if (externalFlowGate.onAppBackgrounded()) {
+            lockNow()
+        }
+    }
+
+    @MainThread
+    fun onAppForegrounded() {
+        handler.removeCallbacks(deferredLockTask)
+        externalFlowGate.onAppForegrounded()
+        lockIfExpired()
+    }
 
     @MainThread
     fun touch(vault: CredentialVault) {
@@ -56,6 +137,7 @@ internal object CredentialVaultSession {
     @MainThread
     fun lockNow() {
         handler.removeCallbacks(lockTask)
+        handler.removeCallbacks(deferredLockTask)
         vault?.lock()
         autoLock.reset()
         lockGeneration++

@@ -17,15 +17,18 @@ internal object RecallExtractionParser {
             val document = RecallRules.sanitizeDocument(
                 RecallDocument(
                     profileId = profileId,
-                    url = root.optString("sourceUrl"),
-                    title = root.optString("title"),
-                    text = root.optString("text"),
+                    url = root.optionalString("sourceUrl"),
+                    title = root.optionalString("title"),
+                    text = root.optionalString("text"),
                     visitedAt = visitedAt,
                 ),
             )
             document?.takeIf { it.url == RecallRules.canonicalUrl(expectedUrl) }
         }.getOrNull()
     }
+
+    private fun JSONObject.optionalString(key: String): String =
+        if (has(key) && !isNull(key)) optString(key) else ""
 
     private fun decodeJavascriptString(result: String?): String? {
         val value = result?.takeIf { candidate ->

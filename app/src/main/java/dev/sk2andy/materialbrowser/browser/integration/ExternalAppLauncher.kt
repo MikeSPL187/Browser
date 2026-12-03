@@ -31,23 +31,20 @@ class ExternalAppLauncher(
         val browserPackages = runCatching {
             context.packageManager.queryIntentActivities(genericWebIntent, lookupFlags)
         }.getOrDefault(emptyList()).mapNotNull { it.activityInfo?.packageName }.toSet()
-        runCatching { context.packageManager.getInstalledApplications(0) }
-            .getOrDefault(emptyList())
-            .mapNotNull { it.packageName }
-            .filter { packageName ->
-                packageName != context.packageName &&
+        val queryIntent = Intent(Intent.ACTION_VIEW, target.data)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        runCatching {
+            context.packageManager.queryIntentActivities(queryIntent, lookupFlags)
+        }.getOrDefault(emptyList())
+            .filter { resolved ->
+                val packageName = resolved.activityInfo?.packageName
+                packageName != null &&
+                    packageName != context.packageName &&
                     packageName != ANDROID_FRAMEWORK_PACKAGE &&
-                    packageName !in browserPackages
+                    packageName !in browserPackages &&
+                    resolved.filter?.countDataAuthorities()?.let { it > 0 } == true
             }
-            .filter { packageName ->
-                val scopedTarget = Intent(target).setPackage(packageName)
-                runCatching {
-                    context.packageManager.queryIntentActivities(scopedTarget, lookupFlags)
-                }.getOrDefault(emptyList()).any { resolved ->
-                    resolved.activityInfo?.packageName == packageName &&
-                        resolved.filter?.countDataAuthorities()?.let { it > 0 } == true
-                }
-            }
+            .mapNotNull { it.activityInfo?.packageName }
             .distinct()
             .sorted()
     },

@@ -50,6 +50,20 @@ internal object UserScriptApi {
                 bridgeAlreadyDefined = script.grants.any(VALUE_GRANTS::contains),
             )
         }
+        if (
+            script.grants.any(MUTATING_VALUE_GRANTS::contains) ||
+            UserScriptGrant.RegisterMenuCommand in script.grants
+        ) {
+            definitions += """
+                if (__candyBridge) {
+                    addEventListener("pagehide", (event) => {
+                        if (!event.persisted) {
+                            __candyBridge.postMessage(JSON.stringify({ type: "dispose-document" }));
+                        }
+                    }, { once: true });
+                }
+            """.trimIndent()
+        }
         val promiseEntries = buildList {
             add("info: globalThis.GM_info")
             if (UserScriptGrant.AddStyle in script.grants) {
@@ -429,13 +443,6 @@ internal object UserScriptApi {
                     }
                 """.trimIndent(),
             )
-            functions += """
-                addEventListener("pagehide", (event) => {
-                    if (!event.persisted) {
-                        __candyBridge.postMessage(JSON.stringify({ type: "dispose-document" }));
-                    }
-                }, { once: true });
-            """.trimIndent()
         }
         if (UserScriptGrant.UnregisterMenuCommand in grants) {
             functions += defineFunction(

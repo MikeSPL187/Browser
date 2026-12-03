@@ -107,16 +107,19 @@ internal object AppDataTransferLock {
         }
     }
 
-    private fun <T> withGuard(stateDirectory: File, action: () -> T): T? = runCatching {
-        stateDirectory.mkdirs()
-        FileChannel.open(
-            guardFile(stateDirectory).toPath(),
-            StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE,
-        ).use { channel ->
-            channel.lock().use { action() }
+    private fun <T> withGuard(stateDirectory: File, action: () -> T): T? =
+        synchronized(IN_PROCESS_GUARD) {
+            runCatching {
+                stateDirectory.mkdirs()
+                FileChannel.open(
+                    guardFile(stateDirectory).toPath(),
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                ).use { channel ->
+                    channel.lock().use { action() }
+                }
+            }.getOrNull()
         }
-    }.getOrNull()
 
     private fun writeOwner(file: File, owner: Owner): Boolean = runCatching {
         val temporary = File(file.parentFile, "${file.name}.${owner.processId}.tmp")
@@ -176,6 +179,7 @@ internal object AppDataTransferLock {
         val processStartTicks: Long,
     )
 
+    private val IN_PROCESS_GUARD = Any()
     private const val FILE_NAME = "app_data_transfer.lock"
     private const val GUARD_FILE_NAME = "app_data_transfer.guard"
 }

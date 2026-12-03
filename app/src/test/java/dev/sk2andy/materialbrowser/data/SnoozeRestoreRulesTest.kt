@@ -112,6 +112,26 @@ class SnoozeRestoreRulesTest {
     }
 
     @Test
+    fun `unreadable stored profiles hold back tabs belonging to unknown workspaces`() {
+        val result = SnoozeRestoreRules.restoreDue(
+            tabs = emptyList(),
+            snoozedTabs = listOf(
+                snoozedTab("due-unknown", 90L, profileId = "unreadable-locked"),
+                snoozedTab("due-known", 90L, profileId = "work"),
+            ),
+            profiles = profiles,
+            activeProfileId = "candy",
+            nowMillis = 100L,
+            maxTabs = 10,
+            storedProfilesUnreadable = true,
+        )
+
+        assertEquals(listOf("due-known"), result.tabs.map { it.id })
+        assertEquals(setOf("due-known"), result.completedTabIds)
+        assertEquals(setOf("due-known"), result.restoredTabIds)
+    }
+
+    @Test
     fun `missing profile falls back to active profile`() {
         val result = restore(
             emptyList(),

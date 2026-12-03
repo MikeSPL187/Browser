@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseRules
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequest
 import dev.sk2andy.materialbrowser.data.BrowserDownloadRequestFactory
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
@@ -18,7 +19,7 @@ class BrowserDownloadManager(context: Context) {
     fun enqueue(request: BrowserDownloadRequest): DownloadActionResult {
         val safeRequest = BrowserDownloadRequestFactory.create(
             url = request.url,
-            contentDisposition = "attachment; filename=\"${request.fileName}\"",
+            contentDisposition = GeckoDownloadResponseRules.syntheticContentDisposition(request.fileName),
             mimeType = request.mimeType,
             userAgent = request.userAgent,
             cookies = request.cookies,

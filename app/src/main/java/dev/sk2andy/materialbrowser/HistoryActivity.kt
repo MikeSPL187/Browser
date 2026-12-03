@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -14,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import dev.sk2andy.materialbrowser.browser.integration.HistoryActivityContract
 import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutRules
@@ -38,25 +40,100 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
+internal class HistoryActivityViewModel : ViewModel() {
+    var history by mutableStateOf<List<HistoryEntry>>(emptyList())
+    var recallMatches by mutableStateOf<List<RecallMatch>>(emptyList())
+    val clearRequests = mutableListOf<HistoryClearRequest>()
+    var hasHistoryMutations = false
+    var accessibleProfileIds: Set<String> = emptySet()
+    var pendingCompletion: ((HistoryActivity) -> Unit)? = null
+    var activeHost: HistoryActivity? = null
+
+    val mutations = HistoryMutationQueue(
+        scope = ProcessLifecycleOwner.get().lifecycleScope,
+        mutex = mutationMutex,
+        onIdle = ::runPendingCompletion,
+    )
+
+    fun runPendingCompletion() {
+        val action = pendingCompletion ?: return
+        val host = activeHost?.takeUnless { it.isDestroyed } ?: return
+        pendingCompletion = null
+        action(host)
+    }
+
+    fun whenIdle(action: (HistoryActivity) -> Unit) {
+        if (mutations.isBusy) {
+            pendingCompletion = action
+        } else {
+            val host = activeHost?.takeUnless { it.isDestroyed } ?: return
+            action(host)
+        }
+    }
+
+    fun deleteEntries(
+        repository: BrowsingHistoryRepository,
+        entries: List<HistoryEntry>,
+        onFailed: () -> Unit,
+    ) {
+        mutations.enqueue {
+            val previous = history
+            val mutation = withContext(Dispatchers.IO) { repository.remove(entries) }
+            history = mutation.history.filter { entry -> entry.profileId in accessibleProfileIds }
+            if (!mutation.committed) {
+                onFailed()
+                return@enqueue
+            }
+            hasHistoryMutations = hasHistoryMutations || history != previous
+            val deletedKeys = entries.mapNotNullTo(hashSetOf()) { entry ->
+                RecallRules.canonicalUrl(entry.url)?.let { url -> "${entry.profileId}\u0000$url" }
+            }
+            recallMatches = recallMatches.filterNot { match ->
+                "${match.profileId}\u0000${match.url}" in deletedKeys
+            }
+        }
+    }
+
+    fun clearHistory(
+        repository: BrowsingHistoryRepository,
+        request: HistoryClearRequest,
+        onFailed: () -> Unit,
+    ) {
+        mutations.enqueue {
+            val previous = history
+            val mutation = withContext(Dispatchers.IO) { repository.clearRange(request) }
+            history = mutation.history.filter { entry -> entry.profileId in accessibleProfileIds }
+            if (!mutation.committed) {
+                onFailed()
+                return@enqueue
+            }
+            if (history != previous) {
+                hasHistoryMutations = true
+                clearRequests += request
+                activeHost?.takeUnless { it.isDestroyed }?.publishClearResult()
+            }
+            recallMatches = recallMatches.filterNot { match ->
+                match.profileId in request.profileIds &&
+                    match.visitedAt >= request.sinceInclusiveMillis &&
+                    match.visitedAt < request.untilExclusiveMillis
+            }
+        }
+    }
+
+    private companion object {
+        /** One History screen's edits never interleave with a recreated screen's. */
+        val mutationMutex = Mutex()
+    }
+}
+
 class HistoryActivity : ComponentActivity() {
+    private val model: HistoryActivityViewModel by viewModels()
     private val historyRepository by lazy { BrowsingHistoryRepository.get(this) }
     private val recallRepository by lazy { RecallRepository.get(this) }
-    private var history by mutableStateOf<List<HistoryEntry>>(emptyList())
-    private var recallMatches by mutableStateOf<List<RecallMatch>>(emptyList())
     // The articles saved offline, read only when the v5 library shows «Read later»; null until then.
     private var readLater by mutableStateOf<List<ReaderSnapshot>?>(null)
     private var recallRequestId = 0
-    private val clearRequests = mutableListOf<HistoryClearRequest>()
-    // Edits run in the process scope, so one confirmed as the screen closes is still saved.
-    private val mutations = HistoryMutationQueue(
-        scope = ProcessLifecycleOwner.get().lifecycleScope,
-        mutex = mutationMutex,
-        onIdle = ::runAfterMutations,
-    )
-    private var afterMutations: (() -> Unit)? = null
-    private var hasHistoryMutations = false
     private var isFullImmersiveModeEnabled = false
-    private var accessibleProfileIds: Set<String> = emptySet()
     private var recallEnabled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,12 +161,21 @@ class HistoryActivity : ComponentActivity() {
             return
         }
         setRecentsPreviewEnabled(profiles.none { profile -> profile.protection != null })
-        accessibleProfileIds = profiles.mapTo(hashSetOf()) { profile -> profile.id }
+        model.accessibleProfileIds = profiles.mapTo(hashSetOf()) { profile -> profile.id }
         val activeProfileId = storedActiveProfileId.takeIf { candidate ->
             profiles.any { profile -> profile.id == candidate }
         } ?: profiles.first().id
-        clearRequests += HistoryActivityContract.clearRequestsFrom(savedInstanceState)
-        history = accessibleHistory()
+        if (model.clearRequests.isEmpty()) {
+            model.clearRequests += HistoryActivityContract.clearRequestsFrom(savedInstanceState)
+        }
+        if (model.clearRequests.isNotEmpty() || model.hasHistoryMutations) {
+            publishClearResult()
+        }
+        if (!model.mutations.isBusy) {
+            model.history = accessibleHistory()
+        }
+        model.activeHost = this
+        model.runPendingCompletion()
         val appearanceSettings = store.loadAppearanceSettings()
         val workspaceAccent = store.loadActiveWorkspaceAccent()
         recallEnabled = store.loadRecallEnabled()
@@ -116,23 +202,23 @@ class HistoryActivity : ComponentActivity() {
                         onSwitch = { next ->
                             if (next == V5LibrarySegment.History) segment = next else switchLibrary(next)
                         },
-                        onClose = { whenMutationsSaved(::finishWithResult) },
+                        onClose = { whenMutationsSaved { it.finishWithResult() } },
                         isChangingConfigurations = { isChangingConfigurations },
                     )
                     return@V5ActivityRoot
                 }
                 HistoryLibraryV5(
                     profileId = activeProfileId,
-                    history = history,
-                    recallMatches = recallMatches,
+                    history = model.history,
+                    recallMatches = model.recallMatches,
                     onRecallQuery = ::searchRecall,
-                    onDelete = { entry -> mutations.enqueue { deleteEntries(listOf(entry)) } },
-                    onClear = { request -> mutations.enqueue { clearHistory(request) } },
+                    onDelete = { entry -> model.deleteEntries(historyRepository, listOf(entry), ::showMutationFailed) },
+                    onClear = { request -> model.clearHistory(historyRepository, request, ::showMutationFailed) },
                     onOpen = ::openEntry,
                     onSwitch = { next ->
                         if (next == V5LibrarySegment.ReadLater) segment = next else switchLibrary(next)
                     },
-                    onClose = { whenMutationsSaved(::finishWithResult) },
+                    onClose = { whenMutationsSaved { it.finishWithResult() } },
                     onNewTab = ::openNewTab,
                     profileName = profiles.takeIf { it.size > 1 }
                         ?.firstOrNull { profile -> profile.id == activeProfileId }
@@ -141,6 +227,11 @@ class HistoryActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (model.activeHost === this) model.activeHost = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -163,65 +254,32 @@ class HistoryActivity : ComponentActivity() {
                 }
                 .mapTo(hashSetOf()) { profile -> profile.id }
         }
-        if (currentAccessibleProfileIds != accessibleProfileIds) {
+        if (currentAccessibleProfileIds != model.accessibleProfileIds) {
             recreate()
             return
         }
-        history = accessibleHistory()
+        if (!model.mutations.isBusy) {
+            model.history = accessibleHistory()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        HistoryActivityContract.saveClearRequests(outState, clearRequests)
+        HistoryActivityContract.saveClearRequests(outState, model.clearRequests)
         super.onSaveInstanceState(outState)
     }
 
-    private suspend fun deleteEntries(entries: List<HistoryEntry>) {
-        val previous = history
-        val mutation = withContext(Dispatchers.IO) { historyRepository.remove(entries) }
-        history = mutation.history.filterAccessibleProfiles()
-        if (!mutation.committed) {
-            showMutationFailed()
-            return
-        }
-        hasHistoryMutations = hasHistoryMutations || history != previous
-        val deletedKeys = entries.mapNotNullTo(hashSetOf()) { entry ->
-            RecallRules.canonicalUrl(entry.url)?.let { url -> "${entry.profileId}\u0000$url" }
-        }
-        recallMatches = recallMatches.filterNot { match ->
-            "${match.profileId}\u0000${match.url}" in deletedKeys
-        }
-    }
-
-    private suspend fun clearHistory(request: HistoryClearRequest) {
-        val previous = history
-        val mutation = withContext(Dispatchers.IO) {
-            historyRepository.clearRange(request)
-        }
-        history = mutation.history.filterAccessibleProfiles()
-        if (!mutation.committed) {
-            showMutationFailed()
-            return
-        }
-        if (history != previous) {
-            hasHistoryMutations = true
-            clearRequests += request
-            setResult(
-                Activity.RESULT_OK,
-                HistoryActivityContract.resultIntent(clearRequests = clearRequests),
-            )
-        }
-        recallMatches = recallMatches.filterNot { match ->
-            match.profileId in request.profileIds &&
-                match.visitedAt >= request.sinceInclusiveMillis &&
-                match.visitedAt < request.untilExclusiveMillis
-        }
+    internal fun publishClearResult() {
+        setResult(
+            Activity.RESULT_OK,
+            HistoryActivityContract.resultIntent(clearRequests = model.clearRequests),
+        )
     }
 
     /** Pages whose text matches [query] («Page memory»), when it is on; a newer query wins. */
     private fun searchRecall(query: String, profileIds: Set<String>) {
         val requestId = ++recallRequestId
         val recallQuery = RecallRules.historyQuery(query)
-        recallMatches = emptyList()
+        model.recallMatches = emptyList()
         if (!recallEnabled || recallQuery == null) return
         recallRepository.search(
             profileIds = profileIds,
@@ -229,25 +287,25 @@ class HistoryActivity : ComponentActivity() {
             limit = RecallRules.MAX_HISTORY_RESULTS,
         ) { matches ->
             if (requestId == recallRequestId && !isFinishing) {
-                recallMatches = matches
+                model.recallMatches = matches
             }
         }
     }
 
-    private fun openEntry(entry: HistoryEntry) = whenMutationsSaved {
-        setResult(Activity.RESULT_OK, HistoryActivityContract.resultIntent(entry, clearRequests))
-        finish()
+    private fun openEntry(entry: HistoryEntry) = whenMutationsSaved { host ->
+        host.setResult(Activity.RESULT_OK, HistoryActivityContract.resultIntent(entry, host.model.clearRequests))
+        host.finish()
     }
 
-    private fun openReadLater(snapshot: ReaderSnapshot) = whenMutationsSaved {
-        setResult(
+    private fun openReadLater(snapshot: ReaderSnapshot) = whenMutationsSaved { host ->
+        host.setResult(
             Activity.RESULT_OK,
             HistoryActivityContract.resultIntent(
-                clearRequests = clearRequests,
+                clearRequests = host.model.clearRequests,
                 snapshotId = snapshot.id,
             ),
         )
-        finish()
+        host.finish()
     }
 
     private fun loadReadLater() {
@@ -263,14 +321,14 @@ class HistoryActivity : ComponentActivity() {
     }
 
     /** Another segment of the v5 library: the browser starts it once this screen's edits are saved. */
-    private fun switchLibrary(segment: V5LibrarySegment) = whenMutationsSaved {
-        setResult(
+    private fun switchLibrary(segment: V5LibrarySegment) = whenMutationsSaved { host ->
+        host.setResult(
             Activity.RESULT_OK,
-            LibrarySwitch.request(segment, HistoryActivityContract.resultIntent(clearRequests = clearRequests)),
+            LibrarySwitch.request(segment, HistoryActivityContract.resultIntent(clearRequests = host.model.clearRequests)),
         )
-        finish()
+        host.finish()
         @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+        host.overridePendingTransition(0, 0)
     }
 
     private fun showMutationFailed() {
@@ -278,43 +336,24 @@ class HistoryActivity : ComponentActivity() {
     }
 
     /** Leaves only once every confirmed edit is saved, so the result reports all of them. */
-    private fun whenMutationsSaved(action: () -> Unit) {
-        if (mutations.isBusy) afterMutations = action else action()
-    }
-
-    private fun runAfterMutations() {
-        val action = afterMutations ?: return
-        afterMutations = null
-        if (!isDestroyed) action()
-    }
+    private fun whenMutationsSaved(action: (HistoryActivity) -> Unit) = model.whenIdle(action)
 
     private fun accessibleHistory(): List<HistoryEntry> =
-        historyRepository.snapshot().filterAccessibleProfiles()
-
-    private fun List<HistoryEntry>.filterAccessibleProfiles(): List<HistoryEntry> =
-        filter { entry -> entry.profileId in accessibleProfileIds }
+        historyRepository.snapshot().filter { entry -> entry.profileId in model.accessibleProfileIds }
 
     /** The empty history's way back to browsing: a fresh tab, as the launcher's shortcut opens it. */
-    private fun openNewTab() = whenMutationsSaved {
-        finishWithResult()
-        startActivity(
-            Intent(this, MainActivity::class.java)
+    private fun openNewTab() = whenMutationsSaved { host ->
+        host.finishWithResult()
+        host.startActivity(
+            Intent(host, MainActivity::class.java)
                 .setAction(LauncherShortcutRules.ACTION_NEW_TAB),
         )
     }
 
     private fun finishWithResult() {
-        if (hasHistoryMutations || clearRequests.isNotEmpty()) {
-            setResult(
-                Activity.RESULT_OK,
-                HistoryActivityContract.resultIntent(clearRequests = clearRequests),
-            )
+        if (model.hasHistoryMutations || model.clearRequests.isNotEmpty()) {
+            publishClearResult()
         }
         finish()
-    }
-
-    private companion object {
-        /** One History screen's edits never interleave with a recreated screen's. */
-        val mutationMutex = Mutex()
     }
 }

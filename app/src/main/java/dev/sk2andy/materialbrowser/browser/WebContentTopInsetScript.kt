@@ -441,6 +441,11 @@ internal object WebContentTopInsetScript {
                 activePolicyKey = policyKey;
                 deferredLayoutChecks = 0;
                 consecutiveLayoutFailures = 0;
+                nativeFallbackRequested = false;
+                nativeTopHeaderRequested = false;
+                if (document.documentElement) {
+                  removeOwnedAttribute(document.documentElement, 'data-candy-browser-native-top-header');
+                }
               };
               const layoutQuietPeriodMs = () => {
                 const value = Number(

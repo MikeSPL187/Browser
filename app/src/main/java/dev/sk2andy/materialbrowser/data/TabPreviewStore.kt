@@ -43,6 +43,8 @@ class TabPreviewStore(context: Context) {
             atomicFile.openRead().use { input -> BitmapFactory.decodeStream(input, null, decodeOptions) }
         } catch (_: FileNotFoundException) {
             return null
+        } catch (_: OutOfMemoryError) {
+            return null
         } catch (_: Exception) {
             null
         }

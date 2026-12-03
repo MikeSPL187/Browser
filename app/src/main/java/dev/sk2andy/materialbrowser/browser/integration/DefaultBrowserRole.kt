@@ -10,6 +10,8 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 
 object DefaultBrowserRole {
     private const val REQUEST_KEY = "vola_default_browser_role"
@@ -40,7 +42,9 @@ object DefaultBrowserRole {
     }
 
     fun openSettings(context: Context): Boolean {
-        val intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+        val intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return try {
             context.startActivity(intent)
             true
@@ -55,26 +59,46 @@ object DefaultBrowserRole {
     private fun requestRole(activity: ComponentActivity, roleManager: RoleManager): Boolean {
         val startedAt = SystemClock.elapsedRealtime()
         pending?.unregister()
+        pending = null
         var launcher: ActivityResultLauncher<Intent>? = null
+        var destroyObserver: DefaultLifecycleObserver? = null
+        val cleanup = {
+            destroyObserver?.let(activity.lifecycle::removeObserver)
+            destroyObserver = null
+            launcher?.unregister()
+            if (pending === launcher) pending = null
+            launcher = null
+        }
         launcher = activity.activityResultRegistry.register(
             REQUEST_KEY,
             ActivityResultContracts.StartActivityForResult(),
         ) {
-            launcher?.unregister()
-            if (pending === launcher) pending = null
+            cleanup()
+            if (activity.isFinishing || activity.isDestroyed) return@register
             val fallBack = DefaultBrowserRoleRules.openSettingsAfterAnswer(
                 roleHeld = isHeld(activity),
                 answeredAfterMillis = SystemClock.elapsedRealtime() - startedAt,
             )
             if (fallBack) openSettings(activity)
         }
+        destroyObserver = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                cleanup()
+            }
+        }
+        activity.lifecycle.addObserver(destroyObserver!!)
         pending = launcher
         return try {
-            launcher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+            launcher!!.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
             true
         } catch (_: ActivityNotFoundException) {
-            launcher.unregister()
-            pending = null
+            cleanup()
+            false
+        } catch (_: SecurityException) {
+            cleanup()
+            false
+        } catch (_: IllegalStateException) {
+            cleanup()
             false
         }
     }

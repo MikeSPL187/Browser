@@ -12,16 +12,18 @@ class TabPreviewRepository private constructor(
     private val store = TabPreviewStore(context.applicationContext)
 
     fun restore(validTabIds: Set<String>, onLoaded: (String, Bitmap) -> Unit) {
+        val retainedIds = validTabIds.toSet()
         executor.execute {
-            store.prune(validTabIds)
-            validTabIds.forEach { tabId ->
+            store.prune(retainedIds)
+            retainedIds.forEach { tabId ->
                 store.load(tabId)?.let { bitmap -> onLoaded(tabId, bitmap) }
             }
         }
     }
 
     fun prune(validTabIds: Set<String>) {
-        executor.execute { store.prune(validTabIds) }
+        val retainedIds = validTabIds.toSet()
+        executor.execute { store.prune(retainedIds) }
     }
 
     fun load(
@@ -29,13 +31,14 @@ class TabPreviewRepository private constructor(
         onLoaded: (String, Bitmap) -> Unit,
         onComplete: () -> Unit = {},
     ) {
-        if (tabIds.isEmpty()) {
+        val targetIds = tabIds.toList()
+        if (targetIds.isEmpty()) {
             onComplete()
             return
         }
         executor.execute {
             try {
-                tabIds.forEach { tabId ->
+                targetIds.forEach { tabId ->
                     store.load(tabId)?.let { bitmap -> onLoaded(tabId, bitmap) }
                 }
             } finally {

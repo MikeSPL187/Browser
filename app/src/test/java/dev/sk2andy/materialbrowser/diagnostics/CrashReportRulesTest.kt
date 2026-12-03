@@ -76,6 +76,20 @@ class CrashReportRulesTest {
     }
 
     @Test
+    fun reportRedactsUrlsInsideThreadNameTitle() {
+        val report = CrashReportRules.forThrowable(
+            header = header,
+            timeMillis = 0,
+            processLabel = "main",
+            threadName = "OkHttp WebSocket https://push.secret.example/sub/token123",
+            stackTrace = "java.lang.RuntimeException: boom",
+        )
+
+        assertFalse(report.contains("push.secret.example"))
+        assertTrue(report.startsWith("Process main stopped: uncaught exception on thread \"OkHttp WebSocket https:<address removed>\""))
+    }
+
+    @Test
     fun nativeCrashReportNamesProcessSignalAndBacktrace() {
         val exit = exit(ExitKind.NativeCrash, processName = "$PACKAGE:tab3", status = 11)
         val tombstone = TombstoneSummary(

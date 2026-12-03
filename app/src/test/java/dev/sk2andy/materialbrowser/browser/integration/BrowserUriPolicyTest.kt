@@ -31,6 +31,9 @@ class BrowserUriPolicyTest {
         assertNull(BrowserUriPolicy.normalizeHttpUrl("https:///missing-host"))
         assertNull(BrowserUriPolicy.normalizeHttpUrl("https://example.com/line\nbreak"))
         assertNull(BrowserUriPolicy.normalizeHttpUrl("https://user:secret@example.com/private"))
+        assertNull(BrowserUriPolicy.normalizeHttpUrl("https://trusted.example\\@attacker.example/path"))
+        assertNull(BrowserUriPolicy.normalizeHttpUrl("https://trusted.example\\path"))
+        assertEquals("", BrowserUriPolicy.displayHttpHost("https://trusted.example\\@attacker.example/path"))
         assertNull(BrowserUriPolicy.normalizeHttpUrl("data:text/html,unsafe"))
         assertEquals("", BrowserUriPolicy.displayHttpHost("javascript:alert(1)"))
     }

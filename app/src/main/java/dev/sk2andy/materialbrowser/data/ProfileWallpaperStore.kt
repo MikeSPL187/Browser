@@ -71,7 +71,7 @@ class ProfileWallpaperStore(context: Context) {
             } catch (_: Exception) {
                 null
             } catch (_: OutOfMemoryError) {
-                null
+                return null
             }
             if (bitmap == null || !isValidBitmap(bitmap)) {
                 bitmap?.recycle()

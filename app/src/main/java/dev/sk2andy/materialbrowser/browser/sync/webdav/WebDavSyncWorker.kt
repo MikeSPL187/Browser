@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.browser.sync.webdav
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.shared.sync.webdav.RemoteSyncFailure
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -16,6 +17,9 @@ public class WebDavSyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (AppDataTransferLock.isActive(applicationContext)) {
+            return Result.retry()
+        }
         val outcome = withTimeoutOrNull(SYNC_TIMEOUT_MILLIS) {
             VolaRemoteSync.syncHeadlessAndAwait(applicationContext)
         }

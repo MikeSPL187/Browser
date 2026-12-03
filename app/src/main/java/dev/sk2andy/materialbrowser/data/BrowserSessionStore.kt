@@ -363,8 +363,30 @@ class BrowserSessionStore internal constructor(
             }
             val committed = runCatching { editor.commit() }.getOrDefault(false)
             synchronized(STORE_LOCK) {
-                if (!committed && encodedProfiles != null) {
-                    lastWrittenProfilesRaw = null
+                if (!committed) {
+                    if (encodedProfiles != null) {
+                        lastWrittenProfilesRaw = null
+                    }
+                    val currentPending = pendingSessionSnapshot
+                    if (currentPending == null) {
+                        pendingSessionSnapshot = snapshot.copySnapshot()
+                    } else {
+                        if (snapshot.hasTabsUpdate && !currentPending.hasTabsUpdate) {
+                            currentPending.tabs = snapshot.tabs
+                            currentPending.selectedTabId = snapshot.selectedTabId
+                            currentPending.hasTabsUpdate = true
+                        }
+                        if (snapshot.hasTabStacksUpdate && !currentPending.hasTabStacksUpdate) {
+                            currentPending.tabStacks = snapshot.tabStacks
+                            currentPending.tabStacksReferenceTabs = snapshot.tabStacksReferenceTabs
+                            currentPending.hasTabStacksUpdate = true
+                        }
+                        if (snapshot.hasProfilesUpdate && !currentPending.hasProfilesUpdate) {
+                            currentPending.profiles = snapshot.profiles
+                            currentPending.activeProfileId = snapshot.activeProfileId
+                            currentPending.hasProfilesUpdate = true
+                        }
+                    }
                 }
                 if (inFlightSessionSnapshot === snapshot) {
                     inFlightSessionSnapshot = null
@@ -1987,8 +2009,8 @@ class BrowserSessionStore internal constructor(
     companion object {
         // Process-wide lock shared across all BrowserSessionStore instances (activities, workers)
         // to serialize in-memory state and read-modify-write sequences.
-        private val STORE_LOCK = Any()
-        private val COMMIT_LOCK = Any()
+        internal val STORE_LOCK = Any()
+        internal val COMMIT_LOCK = Any()
         @OptIn(ExperimentalCoroutinesApi::class)
         private val DEFAULT_IO_DISPATCHER: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         internal const val DEFAULT_PERSIST_DEBOUNCE_MILLIS = 150L

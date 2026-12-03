@@ -314,16 +314,17 @@ internal class DownloadsPermissionsCoordinator(
     }
 
     fun onRuntimePermissionResult(results: Map<String, Boolean>) {
-        pendingGeckoAndroidPermissionRequest?.let { pending ->
+        val pendingGecko = pendingGeckoAndroidPermissionRequest
+        if (pendingGecko != null && (results.isEmpty() || pendingGecko.request.permissions.any(results::containsKey))) {
             pendingGeckoAndroidPermissionRequest = null
             val isCurrent = host.isEngineRendererCurrent(
-                tabId = pending.tabId,
-                session = pending.session,
-                navigationGeneration = pending.navigationGeneration,
+                tabId = pendingGecko.tabId,
+                session = pendingGecko.session,
+                navigationGeneration = pendingGecko.navigationGeneration,
                 requireSelected = true,
             )
-            pending.request.response.complete(
-                isCurrent && pending.request.permissions.all { permission ->
+            pendingGecko.request.response.complete(
+                isCurrent && pendingGecko.request.permissions.all { permission ->
                     results[permission] == true || host.hasRuntimePermission(permission)
                 },
             )
@@ -346,13 +347,17 @@ internal class DownloadsPermissionsCoordinator(
                 pending.captureOutput?.let { output -> add(output.uri.toString()) }
                 data?.data?.let { add(it.toString()) }
                 data?.clipData?.let { clip ->
-                    repeat(clip.itemCount) { index -> add(clip.getItemAt(index).uri.toString()) }
+                    repeat(clip.itemCount) { index ->
+                        clip.getItemAt(index)?.uri?.toString()?.let(::add)
+                    }
                 }
             }
         } else {
             emptyList()
         }
-        val shouldStageForGecko = host.usesGeckoEngine
+        val isPrivateCapture = pending.captureOutput != null &&
+            host.tab(pending.identity.tabId)?.isIncognito != false
+        val shouldStageUpload = host.usesGeckoEngine || isPrivateCapture
         runCatching {
             fileChooserValidationExecutor.executeIfRunning {
                 val safeUris = FileChooserRules.sanitizedUris(parsed, pending.allowMultiple)
@@ -362,12 +367,12 @@ internal class DownloadsPermissionsCoordinator(
                     }
                     .toTypedArray()
                     .takeIf(Array<Uri>::isNotEmpty)
-                val stagedUpload = if (shouldStageForGecko && safeUris != null) {
+                val stagedUpload = if (shouldStageUpload && safeUris != null) {
                     geckoFileUploadStager.stage(safeUris)
                 } else {
                     null
                 }
-                val deliverUris = if (shouldStageForGecko) stagedUpload?.uris else safeUris
+                val deliverUris = if (shouldStageUpload) stagedUpload?.uris else safeUris
                 host.postToMainThread {
                     if (
                         pendingFileChooser !== pending ||
@@ -504,7 +509,7 @@ internal class DownloadsPermissionsCoordinator(
         request: BrowserEngineAndroidPermissionRequest,
     ) {
         val generation = host.navigationGeneration(tabId)
-        if (!host.isEngineRendererCurrent(tabId, session, generation, true)) {
+        if (permissionAccess.isBusy || !host.isEngineRendererCurrent(tabId, session, generation, true)) {
             request.response.complete(false)
             return
         }
@@ -638,6 +643,8 @@ internal class DownloadsPermissionsCoordinator(
 
     fun cancelPendingForClearBrowsingData() {
         permissionAccess.cancelPending()
+        pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
+        pendingGeckoAndroidPermissionRequest = null
         cancelPendingHttpAuthChallenge()
         cancelPendingFileChooser()
         cancelPendingWebPrompt()
@@ -656,8 +663,6 @@ internal class DownloadsPermissionsCoordinator(
 
     fun onStop() {
         permissionAccess.cancelPendingUnlessAwaitingRuntime()
-        pendingGeckoAndroidPermissionRequest?.request?.response?.complete(false)
-        pendingGeckoAndroidPermissionRequest = null
         cancelPendingHttpAuthChallenge()
         cancelPendingWebPrompt()
         permissionAccess.clearActive()
@@ -746,7 +751,7 @@ internal class DownloadsPermissionsCoordinator(
         grant: (Set<SitePermission>) -> Unit,
         deny: () -> Unit,
     ) {
-        if (permissionAccess.isBusy) {
+        if (permissionAccess.isBusy || pendingGeckoAndroidPermissionRequest != null) {
             deny()
             return
         }

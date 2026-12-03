@@ -31,6 +31,7 @@ internal class ClosedTabUndo<B : Any>(
     private val expiry = Runnable { onExpired() }
 
     fun keep(token: ClosedTabUndoToken, snapshot: Snapshot<B>) {
+        removeCallbacks(expiry)
         offer = token
         this.snapshot = snapshot
         postDelayed(expiry, ClosedTabUndoRules.DURATION_MILLIS)

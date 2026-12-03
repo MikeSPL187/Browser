@@ -6,13 +6,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import dev.sk2andy.materialbrowser.browser.BrowserDispatchers
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowsingHistoryRepository
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.RecallRepository
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class BrowsingHistoryExitGate {
@@ -65,55 +66,93 @@ internal class BrowsingHistoryExitGate {
     fun isGenerationCurrent(generation: Long): Boolean = foregroundGeneration == generation
 }
 
+internal class TransientExternalFlowStore {
+    private val pendingFlows = mutableMapOf<String, () -> Unit>()
+
+    fun begin(key: String, onBeginFlow: () -> () -> Unit) {
+        release(key)
+        pendingFlows[key] = onBeginFlow()
+    }
+
+    fun release(key: String) {
+        pendingFlows.remove(key)?.invoke()
+    }
+
+    fun releaseAll() {
+        val flows = pendingFlows.values.toList()
+        pendingFlows.clear()
+        flows.forEach { it() }
+    }
+}
+
+internal class TransientExternalFlowViewModel : ViewModel() {
+    val store = TransientExternalFlowStore()
+
+    override fun onCleared() {
+        store.releaseAll()
+    }
+}
+
 internal class TransientExternalActivityLauncher<I>(
     private val delegate: ActivityResultLauncher<I>,
+    private val launcherKey: String,
+    private val flowStore: () -> TransientExternalFlowStore,
     private val onBeginFlow: () -> () -> Unit,
 ) {
-    private var pendingFlowEnd: (() -> Unit)? = null
-
     fun launch(input: I) {
-        releasePendingFlow()
-        val endFlow = onBeginFlow()
-        pendingFlowEnd = endFlow
+        val store = flowStore()
+        store.begin(launcherKey, onBeginFlow)
         try {
             delegate.launch(input)
         } catch (error: Throwable) {
-            releasePendingFlow()
+            store.release(launcherKey)
             throw error
         }
     }
 
     internal fun releasePendingFlow() {
-        val endFlow = pendingFlowEnd ?: return
-        pendingFlowEnd = null
-        endFlow()
+        flowStore().release(launcherKey)
     }
+}
+
+private val transientLauncherOrdinals = WeakHashMap<ComponentActivity, Int>()
+
+private fun nextTransientLauncherKey(activity: ComponentActivity): String {
+    val ordinal = transientLauncherOrdinals[activity] ?: 0
+    transientLauncherOrdinals[activity] = ordinal + 1
+    return "transient_external_launcher_$ordinal"
 }
 
 internal fun <I, O> ComponentActivity.registerTransientExternalLauncher(
     contract: ActivityResultContract<I, O>,
+    extraFlow: (() -> () -> Unit)? = null,
     onResult: (O) -> Unit,
 ): TransientExternalActivityLauncher<I> {
-    var wrapper: TransientExternalActivityLauncher<I>? = null
+    val launcherKey = nextTransientLauncherKey(this)
+    val flowStore = {
+        ViewModelProvider(this)[TransientExternalFlowViewModel::class.java].store
+    }
+    val beginCombinedFlow: () -> () -> Unit = {
+        val endHistoryFlow = BrowsingHistoryLifecycle.beginTransientExternalFlow()
+        val endExtraFlow = extraFlow?.invoke()
+        val ended = AtomicBoolean(false)
+        {
+            if (ended.compareAndSet(false, true)) {
+                endExtraFlow?.invoke()
+                endHistoryFlow()
+            }
+        }
+    }
     val launcher = registerForActivityResult(contract) { result ->
-        wrapper?.releasePendingFlow()
+        flowStore().release(launcherKey)
         onResult(result)
     }
-    val transientLauncher = TransientExternalActivityLauncher(
+    return TransientExternalActivityLauncher(
         delegate = launcher,
-        onBeginFlow = BrowsingHistoryLifecycle::beginTransientExternalFlow,
+        launcherKey = launcherKey,
+        flowStore = flowStore,
+        onBeginFlow = beginCombinedFlow,
     )
-    wrapper = transientLauncher
-    lifecycle.addObserver(
-        object : DefaultLifecycleObserver {
-            override fun onDestroy(owner: LifecycleOwner) {
-                if (!isChangingConfigurations) {
-                    transientLauncher.releasePendingFlow()
-                }
-            }
-        },
-    )
-    return transientLauncher
 }
 
 internal object BrowsingHistoryLifecycle {

@@ -48,6 +48,7 @@ internal class MediaLayoutRestorer<V : Any>(private val frames: Frames<V>) {
     var isPending by mutableStateOf(false)
         private set
     private var insetTimeout: Runnable? = null
+    private var frameTimeout: Runnable? = null
 
     /**
      * Starts restoring [view]: [restore] runs once the insets are ready (or after a timeout) and
@@ -83,6 +84,7 @@ internal class MediaLayoutRestorer<V : Any>(private val frames: Frames<V>) {
         insetTimeout?.let(frames::removeCallbacks)
         insetTimeout = null
         requestLayoutBeforeRestore(pending.view) {
+            if (this.pending !== pending) return@requestLayoutBeforeRestore
             pending.restore {
                 if (this.pending !== pending) return@restore false
                 // The content ACK only confirms DOM geometry. Keep the cover until the Gecko
@@ -90,6 +92,8 @@ internal class MediaLayoutRestorer<V : Any>(private val frames: Frames<V>) {
                 fun finishAfterHostFrames() {
                     if (this.pending === pending && gate.complete(pending.request)) {
                         this.pending = null
+                        frameTimeout?.let(frames::removeCallbacks)
+                        frameTimeout = null
                         isPending = false
                     }
                 }
@@ -101,7 +105,10 @@ internal class MediaLayoutRestorer<V : Any>(private val frames: Frames<V>) {
                     }
                 }
                 awaitHostFrames(HOST_FRAMES)
-                frames.postDelayed({ finishAfterHostFrames() }, FRAME_TIMEOUT_MILLIS)
+                frameTimeout?.let(frames::removeCallbacks)
+                frameTimeout = Runnable { finishAfterHostFrames() }.also { timeout ->
+                    frames.postDelayed(timeout, FRAME_TIMEOUT_MILLIS)
+                }
                 true
             }
         }
@@ -120,6 +127,8 @@ internal class MediaLayoutRestorer<V : Any>(private val frames: Frames<V>) {
         pending = null
         insetTimeout?.let(frames::removeCallbacks)
         insetTimeout = null
+        frameTimeout?.let(frames::removeCallbacks)
+        frameTimeout = null
         isPending = false
         gate.cancel()
     }

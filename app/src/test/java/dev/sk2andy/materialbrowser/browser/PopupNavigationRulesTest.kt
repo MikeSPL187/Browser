@@ -78,6 +78,26 @@ class PopupNavigationRulesTest {
         )
     }
 
+    @Test
+    fun `unsolicited popup without user gesture is blocked when protection is enabled`() {
+        assertEquals(
+            PopupNavigationDecision.BlockListed,
+            PopupNavigationRules.decide(
+                pending.copy(hadUserGesture = false),
+                "https://ads.example/click",
+                blockerEnabled = true,
+            ) { _, _ -> PopupFilterDecision.Block },
+        )
+        assertEquals(
+            PopupNavigationDecision.BlockCrossSite,
+            PopupNavigationRules.decide(
+                pending.copy(hadUserGesture = false),
+                "https://outside.example/click",
+                blockerEnabled = true,
+            ) { _, _ -> PopupFilterDecision.NoMatch },
+        )
+    }
+
     private fun decide(
         targetUrl: String,
         enabled: Boolean = true,

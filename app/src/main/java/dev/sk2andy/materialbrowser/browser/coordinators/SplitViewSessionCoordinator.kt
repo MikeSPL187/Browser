@@ -107,7 +107,12 @@ internal class SplitViewSessionCoordinator(
 
     fun setSplitCompanionActive(active: Boolean) {
         splitView.companionTabId?.let(host::engineSession)
-            ?.setActive(active && !isSplitCompanionLocked)
+            ?.setActive(
+                active &&
+                    !isSplitCompanionLocked &&
+                    !host.isActiveProfileLocked &&
+                    !host.browsingDataClearPending,
+            )
     }
 
     fun openSplitView(companionTabId: String? = null): Boolean {

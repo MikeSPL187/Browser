@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -56,15 +57,43 @@ internal object BrowserDispatchers {
         dispatcher.dispatch(EmptyCoroutineContext, task)
     }
 
+    internal class ScopedExecutor(
+        private val scope: CoroutineScope,
+        private val dispatcher: CoroutineDispatcher,
+    ) : Executor {
+        override fun execute(task: Runnable) {
+            if (!scope.isActive) throw RejectedExecutionException("Controller scope is cancelled")
+            val job = scope.launch(dispatcher) {
+                task.run()
+            }
+            if (!scope.isActive && job.isCancelled) {
+                throw RejectedExecutionException("Controller scope is cancelled")
+            }
+        }
+
+        fun executeOrCancel(task: Runnable, onCancelled: () -> Unit) {
+            if (!scope.isActive) {
+                onCancelled()
+                return
+            }
+            val settled = AtomicBoolean(false)
+            val job = scope.launch(dispatcher) {
+                if (settled.compareAndSet(false, true)) {
+                    task.run()
+                }
+            }
+            job.invokeOnCompletion {
+                if (settled.compareAndSet(false, true)) {
+                    onCancelled()
+                }
+            }
+        }
+    }
+
     fun scopedExecutor(
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher = singleLane(),
-    ): Executor = Executor { task ->
-        if (!scope.isActive) throw RejectedExecutionException("Controller scope is cancelled")
-        scope.launch(dispatcher) {
-            task.run()
-        }
-    }
+    ): Executor = ScopedExecutor(scope, dispatcher)
 
     @VisibleForTesting
     fun setOverridesForTesting(

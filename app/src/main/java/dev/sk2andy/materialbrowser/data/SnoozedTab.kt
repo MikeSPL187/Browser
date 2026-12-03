@@ -196,6 +196,7 @@ internal object SnoozeRestoreRules {
         activeProfileId: String,
         nowMillis: Long,
         maxTabs: Int,
+        storedProfilesUnreadable: Boolean = false,
     ): SnoozeRestoreResult {
         val restored = tabs.toMutableList()
         val completedIds = linkedSetOf<String>()
@@ -213,6 +214,7 @@ internal object SnoozeRestoreRules {
                 when {
                     tab.isIncognito -> completedIds += tab.id
                     restored.any { it.id == tab.id } -> completedIds += tab.id
+                    storedProfilesUnreadable && tab.profileId !in profileIds -> Unit
                     restored.size >= maxTabs -> Unit
                     else -> {
                         restored += tab.copy(

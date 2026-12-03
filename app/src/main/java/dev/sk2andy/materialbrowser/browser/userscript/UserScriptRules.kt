@@ -40,8 +40,8 @@ internal object UserScriptRules {
         val webUrl = ParsedWebUrl.parse(url) ?: return false
         val included = script.matchPatterns.any { pattern ->
             UserScriptParser.parseMatchPattern(pattern)?.matches(webUrl) == true
-        } || script.includePatterns.any { pattern -> globMatches(pattern, webUrl.value) }
-        return included && script.excludePatterns.none { pattern -> globMatches(pattern, webUrl.value) }
+        } || script.includePatterns.any { pattern -> globMatches(normalizeGlobOrigin(pattern), webUrl.normalizedValue) }
+        return included && script.excludePatterns.none { pattern -> globMatches(normalizeGlobOrigin(pattern), webUrl.normalizedValue) }
     }
 
     fun allowedOriginRules(script: UserScript): Set<String> {
@@ -147,7 +147,13 @@ internal object UserScriptRules {
         return "^$schemeRegex://$hostRegex${globRegexBody(path)}$"
     }
 
-    private fun globJavascriptRegex(value: String): String = "^${globRegexBody(value)}$"
+    private fun normalizeGlobOrigin(value: String): String =
+        UserScriptParser.parseGlobPattern(value)?.let { parsed ->
+            "${parsed.scheme}://${parsed.authority}${parsed.path}"
+        } ?: value
+
+    private fun globJavascriptRegex(value: String): String =
+        "^${globRegexBody(normalizeGlobOrigin(value))}$"
 
     private fun globRegexBody(value: String): String = buildString {
         value.forEach { char ->
@@ -190,6 +196,7 @@ internal object UserScriptRules {
 
     private data class ParsedWebUrl(
         val value: String,
+        val normalizedValue: String,
         val scheme: String,
         val host: String,
         val pathAndSuffix: String,
@@ -211,8 +218,18 @@ internal object UserScriptRules {
                 val suffix = buildString {
                     uri.rawQuery?.let { query -> append('?').append(query) }
                 }
+                val schemeSep = value.indexOf("://")
+                val normalizedValue = if (schemeSep > 0) {
+                    val authStart = schemeSep + 3
+                    val authEnd = value.indexOfAny(charArrayOf('/', '?', '#'), authStart)
+                        .let { if (it >= 0) it else value.length }
+                    "$scheme://${value.substring(authStart, authEnd).lowercase(Locale.ROOT)}${value.substring(authEnd)}"
+                } else {
+                    value
+                }
                 return ParsedWebUrl(
                     value = value,
+                    normalizedValue = normalizedValue,
                     scheme = scheme,
                     host = host,
                     pathAndSuffix = path + suffix,

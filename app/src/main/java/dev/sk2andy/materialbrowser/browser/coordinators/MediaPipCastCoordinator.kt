@@ -5,7 +5,6 @@
 package dev.sk2andy.materialbrowser.browser.coordinators
 
 import android.graphics.Rect
-import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -43,6 +42,8 @@ import dev.sk2andy.materialbrowser.browser.PendingMediaLayoutRestoration
 import dev.sk2andy.materialbrowser.browser.cast.CastMediaCandidate
 import dev.sk2andy.materialbrowser.browser.cast.CastMediaIdentity
 import dev.sk2andy.materialbrowser.browser.cast.CastMediaRules
+import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import java.net.URI
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
 import dev.sk2andy.materialbrowser.browser.engine.GeckoInlineVideoGestureHaptic
 import dev.sk2andy.materialbrowser.browser.engine.GeckoInlineVideoGestureHapticPhase
@@ -108,7 +109,7 @@ internal class MediaPipCastCoordinator(
     private var inlineMediaPlayerOpenGeneration = 0L
     private var inlineMediaPlayerOpenSession: AndroidBrowserEngineSessionPort? = null
 
-    private val geckoMediaStates = mutableMapOf<String, GeckoMediaSessionState>()
+    private val geckoMediaStates = mutableStateMapOf<String, GeckoMediaSessionState>()
     private val inlineMediaPlayerReadyTabIds = mutableStateMapOf<String, Unit>()
     private val browserEngineContentFullscreenTabIds = mutableStateMapOf<String, Unit>()
     private val browserEngineMediaSessionIds = GeckoMediaSessionIdentityRegistry()
@@ -129,14 +130,17 @@ internal class MediaPipCastCoordinator(
 
     private var inlineVideoGestureHapticOwner: InlineVideoGestureHapticOwner? = null
 
-    private val mediaLayout = MediaLayoutRestorer(
+    private val layoutFrames: MediaLayoutRestorer.Frames<View> =
         mediaLayoutFrames ?: object : MediaLayoutRestorer.Frames<View> {
             override fun requestApplyInsets(view: View) = ViewCompat.requestApplyInsets(view)
             override fun requestLayout(view: View) {
                 ViewCompat.requestApplyInsets(view)
                 view.requestLayout()
                 view.invalidate()
-                (view.parent as? View)?.requestLayout()
+                (view.parent as? View)?.let { parent ->
+                    parent.requestLayout()
+                    parent.invalidate()
+                }
             }
             override fun postOnAnimation(view: View, block: () -> Unit) = view.postOnAnimation(block)
             override fun postOnWindowAnimation(block: () -> Unit) = host.postOnWindowAnimation(block)
@@ -151,8 +155,9 @@ internal class MediaPipCastCoordinator(
             override fun postDelayed(task: Runnable, delayMillis: Long) =
                 host.postDelayed(task, delayMillis)
             override fun removeCallbacks(task: Runnable) = host.removeCallbacks(task)
-        },
-    )
+        }
+
+    private val mediaLayout = MediaLayoutRestorer(layoutFrames)
 
     val pendingMediaLayoutRestoration: PendingMediaLayoutRestoration<View>?
         get() = mediaLayout.pending
@@ -412,20 +417,14 @@ internal class MediaPipCastCoordinator(
     fun expandFullscreenVideo() {
         val tabId = presentationTabId() ?: return
         val tab = host.tab(tabId) ?: return clearGeckoMediaPresentation()
-        geckoMediaPresentation?.minimizedByUser = false
-        fullscreenVideoInsideSafeDrawingHost = false
-        if (tab.profileId != host.selectedTab.profileId && tab.profileId in host.lockedProfileIds) {
-            host.requestProfileSelection(tab.profileId) { selected ->
-                if (selected) expandFullscreenVideo()
-            }
-            return
-        }
         if (tab.profileId != host.selectedTab.profileId || tab.profileId in host.lockedProfileIds) {
             host.requestProfileSelection(tab.profileId) { selected ->
                 if (selected) expandFullscreenVideo()
             }
             return
         }
+        geckoMediaPresentation?.minimizedByUser = false
+        fullscreenVideoInsideSafeDrawingHost = false
         host.selectTab(tab.id)
         publishFullscreenVideoState()
     }
@@ -433,7 +432,9 @@ internal class MediaPipCastCoordinator(
     fun exitFullscreenVideo() {
         val presentation = geckoMediaPresentation
         notifyGeckoPictureInPictureModeChanged(false)
+        pictureInPictureTransitionGeneration++
         pictureInPicturePlaybackRetryGeneration++
+        pictureInPictureTransitionPending = false
         pictureInPictureOwnerTabId = null
         pictureInPicturePlaybackExpected = false
         if (
@@ -800,30 +801,45 @@ internal class MediaPipCastCoordinator(
             view = presentation.view,
             onCancelled = ::completeReturn,
         ) { acceptCompletion ->
-            if (restoration == null || mediaLayout.pending !== restoration) {
+            val active = restoration ?: mediaLayout.pending?.also { restoration = it } ?: return@schedule
+            if (mediaLayout.pending !== active) {
                 return@schedule
             }
+            fun abortStaleReturn() {
+                if (!isInPictureInPicture && pictureInPictureTransitionPending) {
+                    pictureInPictureTransitionPending = false
+                    pictureInPictureOwnerTabId = null
+                    pictureInPicturePlaybackExpected = false
+                    if (geckoMediaPresentation === presentation) {
+                        clearGeckoMediaPresentation()
+                    }
+                    notifyMediaStateChanged()
+                }
+                if (mediaLayout.pending === active) mediaLayout.cancel() else completeReturn()
+            }
             val timeout = Runnable {
-                if (mediaLayout.pending !== restoration) return@Runnable
+                if (mediaLayout.pending !== active) return@Runnable
                 if (isCurrentReturn()) {
                     presentation.session.setPictureInPicturePlaybackExpected(false)
                     finishReturn()
+                    if (mediaLayout.pending === active) mediaLayout.cancel()
+                } else {
+                    abortStaleReturn()
                 }
-                if (mediaLayout.pending === restoration) mediaLayout.cancel()
             }
             returnTimeout = timeout
             host.postDelayed(timeout, MEDIA_LAYOUT_RESTORATION_POLICY_TIMEOUT_MILLIS)
             lateinit var requestRestoration: () -> Unit
             val restoreAfterPolicy: () -> Unit = restore@{
-                if (mediaLayout.pending !== restoration) return@restore
+                if (mediaLayout.pending !== active) return@restore
                 if (!isCurrentReturn()) {
-                    mediaLayout.cancel()
+                    abortStaleReturn()
                     return@restore
                 }
                 presentation.session.restorePictureInPicturePresentation restorationResult@{ restored ->
-                    if (mediaLayout.pending !== restoration) return@restorationResult
+                    if (mediaLayout.pending !== active) return@restorationResult
                     if (!isCurrentReturn()) {
-                        mediaLayout.cancel()
+                        abortStaleReturn()
                         return@restorationResult
                     }
                     if (!restored) {
@@ -837,7 +853,7 @@ internal class MediaPipCastCoordinator(
                 }
             }
             requestRestoration = request@{
-                if (mediaLayout.pending !== restoration) return@request
+                if (mediaLayout.pending !== active) return@request
                 if (!isCurrentReturn()) {
                     restoreAfterPolicy()
                 } else {
@@ -1176,15 +1192,24 @@ internal class MediaPipCastCoordinator(
 
     fun onSelectedTabChanged(newTabId: String) {
         publishFullscreenVideoState()
-        if (host.usesGeckoEngine) {
-            castMediaCandidate = geckoMediaStates[newTabId]?.let { state ->
-                geckoCastMediaCandidate(newTabId, state)
-            }
-            notifyMediaStateChanged()
+        castMediaCandidate = geckoMediaStates[newTabId]?.let { state ->
+            geckoCastMediaCandidate(newTabId, state)
         }
+        notifyMediaStateChanged()
     }
 
     fun clearTabMediaState(tabId: String) {
+        host.engineSession(tabId)?.let(::cancelPendingInlineMediaPlayerOpen)
+        if (pictureInPictureOwnerTabId == tabId) {
+            pictureInPictureTransitionGeneration++
+            pictureInPicturePlaybackRetryGeneration++
+            pictureInPictureTransitionPending = false
+            pictureInPictureOwnerTabId = null
+            pictureInPicturePlaybackExpected = false
+            isInPictureInPicture = false
+            notifyGeckoPictureInPictureModeChanged(false)
+            notifyMediaStateChanged()
+        }
         if (geckoMediaPresentation?.tabId == tabId) clearGeckoMediaPresentation()
         geckoMediaStates.remove(tabId)
         inlineMediaPlayerReadyTabIds.remove(tabId)
@@ -1262,11 +1287,12 @@ internal class MediaPipCastCoordinator(
             !isInPictureInPicture
         var restoration: PendingMediaLayoutRestoration<View>? = null
         mediaLayout.schedule(view = presentation.view) { acceptCompletion ->
-            if (restoration == null || mediaLayout.pending !== restoration) {
+            val active = restoration ?: mediaLayout.pending?.also { restoration = it } ?: return@schedule
+            if (mediaLayout.pending !== active) {
                 return@schedule
             }
             val policyTimeout = Runnable {
-                if (mediaLayout.pending === restoration) {
+                if (mediaLayout.pending === active) {
                     session.setPictureInPicturePlaybackExpected(false)
                     mediaLayout.cancel()
                 }
@@ -1274,12 +1300,12 @@ internal class MediaPipCastCoordinator(
             host.postDelayed(policyTimeout, MEDIA_LAYOUT_RESTORATION_POLICY_TIMEOUT_MILLIS)
             lateinit var requestRestoration: () -> Unit
             val restoreAfterPolicy: () -> Unit = restore@{
-                if (mediaLayout.pending !== restoration) return@restore
+                if (mediaLayout.pending !== active) return@restore
                 if (!isCurrentPresentation()) {
                     mediaLayout.cancel()
                 } else {
                     session.restorePictureInPicturePresentation restorationResult@{ restored ->
-                        if (mediaLayout.pending !== restoration) return@restorationResult
+                        if (mediaLayout.pending !== active) return@restorationResult
                         if (!isCurrentPresentation()) {
                             mediaLayout.cancel()
                             return@restorationResult
@@ -1301,7 +1327,7 @@ internal class MediaPipCastCoordinator(
                 }
             }
             requestRestoration = request@{
-                if (mediaLayout.pending !== restoration) return@request
+                if (mediaLayout.pending !== active) return@request
                 if (!isCurrentPresentation()) {
                     mediaLayout.cancel()
                     return@request
@@ -1434,20 +1460,14 @@ internal class MediaPipCastCoordinator(
     private fun requestMediaHostLayout(presentation: GeckoMediaPresentation) {
         val view = presentation.view
         host.dispatchCurrentWindowInsets(view, presentation.tabId, false)
-        ViewCompat.requestApplyInsets(view)
-        view.requestLayout()
-        view.invalidate()
-        (view.parent as? View)?.requestLayout()
-        view.postOnAnimation {
+        layoutFrames.requestLayout(view)
+        layoutFrames.postOnAnimation(view) {
             if (
                 host.engineSession(presentation.tabId) === presentation.session &&
                 geckoMediaPresentation === presentation
             ) {
                 host.dispatchCurrentWindowInsets(view, presentation.tabId, false)
-                ViewCompat.requestApplyInsets(view)
-                view.requestLayout()
-                view.invalidate()
-                (view.parent as? View)?.invalidate()
+                layoutFrames.requestLayout(view)
             }
         }
     }
@@ -1482,7 +1502,7 @@ internal class MediaPipCastCoordinator(
         return BrowserMediaState(
             tabId = tab.id,
             title = state.title?.take(MAX_WEB_MEDIA_TITLE_LENGTH) ?: tab.title,
-            origin = Uri.parse(tab.url).host?.removePrefix("www.").orEmpty(),
+            origin = urlHost(tab.url).removePrefix("www."),
             kind = if (video) BrowserMediaKind.Video else BrowserMediaKind.Audio,
             isPlaying = GeckoPictureInPictureRules.publishedPlaybackIsPlaying(
                 reportedIsPlaying = state.isPlaying,
@@ -1516,11 +1536,15 @@ internal class MediaPipCastCoordinator(
                 navigationGeneration = host.navigationGeneration(tabId) ?: 0,
                 documentId = state.sourceUrl.orEmpty(),
                 mediaId = state.sourceUrl.orEmpty(),
-                origin = Uri.parse(tab.url).host.orEmpty(),
+                origin = urlHost(tab.url),
             ),
             source = source,
         )
     }
+
+    private fun urlHost(url: String): String =
+        BrowserUriPolicy.parseHttpParts(url)?.host
+            ?: runCatching { URI(url).host }.getOrNull().orEmpty()
 
     fun notifyMediaStateChanged() {
         reconcileInlineVideoGestureHapticOwner()

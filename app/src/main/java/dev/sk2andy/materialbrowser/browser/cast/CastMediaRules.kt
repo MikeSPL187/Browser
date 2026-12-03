@@ -3,7 +3,6 @@ package dev.sk2andy.materialbrowser.browser.cast
 import dev.sk2andy.materialbrowser.browser.BrowserMediaKind
 import dev.sk2andy.materialbrowser.browser.BrowserMediaState
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
-import java.net.URI
 import java.util.Locale
 
 internal data class CastMediaSource(
@@ -63,7 +62,7 @@ internal object CastMediaRules {
     }
 
     private fun inferredContentType(url: String): String? {
-        val path = runCatching { URI(url).path.lowercase(Locale.ROOT) }.getOrNull() ?: return null
+        val path = BrowserUriPolicy.parseHttpParts(url)?.path?.lowercase(Locale.ROOT) ?: return null
         return when {
             path.endsWith(".m3u8") -> "application/x-mpegurl"
             path.endsWith(".mpd") -> "application/dash+xml"

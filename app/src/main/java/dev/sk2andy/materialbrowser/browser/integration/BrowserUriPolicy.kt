@@ -60,10 +60,10 @@ object BrowserUriPolicy {
         if (scheme != "http" && scheme != "https") return null
 
         val authorityStart = schemeSeparator + 3
-        val authorityEnd = candidate.indexOfAny(charArrayOf('/', '?', '#', '\\'), authorityStart)
+        val authorityEnd = candidate.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
             .let { if (it >= 0) it else candidate.length }
         val rawAuthority = candidate.substring(authorityStart, authorityEnd)
-        if (rawAuthority.isEmpty() || '@' in rawAuthority) return null
+        if (rawAuthority.isEmpty() || '@' in rawAuthority || '\\' in rawAuthority) return null
 
         val (host, asciiHost, port) = parseAuthority(rawAuthority) ?: return null
         return ParsedHttpUrl(

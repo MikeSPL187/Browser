@@ -63,7 +63,7 @@ class BrowserMediaPlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         trace("lifecycle:on-start-command")
-        BrowserMediaServiceRegistry.applyPending(this)
+        BrowserMediaServiceRegistry.attach(this)
         return START_NOT_STICKY
     }
 
@@ -135,8 +135,12 @@ class BrowserMediaPlaybackService : MediaSessionService() {
         // can still observe the initial IDLE immediately after a valid Gecko publication and
         // tear down the service before Media3 posts the playing session notification.
         if (!player.hasPublishedMedia()) {
-            trace("stop-if-idle:stop-self")
-            stopSelf()
+            if (BrowserMediaServiceRegistry.beginStopIfIdle(this)) {
+                trace("stop-if-idle:stop-self")
+                stopSelf()
+            } else {
+                trace("stop-if-idle:retain-republished")
+            }
         } else {
             trace("stop-if-idle:retain")
         }
@@ -451,6 +455,15 @@ private object BrowserMediaServiceRegistry {
         this.service = service
         trace(action = "attach")
         applyPending(service)
+    }
+
+    @Synchronized
+    fun beginStopIfIdle(service: BrowserMediaPlaybackService): Boolean {
+        if (this.service !== service) return true
+        if (publication != null) return false
+        this.service = null
+        trace(action = "begin-stop-if-idle")
+        return true
     }
 
     fun detachAndClear(service: BrowserMediaPlaybackService) {

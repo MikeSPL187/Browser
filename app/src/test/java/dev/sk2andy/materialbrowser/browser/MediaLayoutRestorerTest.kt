@@ -126,4 +126,18 @@ class MediaLayoutRestorerTest {
 
         assertFalse(restorer.isPending)
     }
+
+    @Test
+    fun cancellingAfterStartSkipsQueuedRestoreCallbackAndRemovesFrameTimeout() {
+        insetsReady = false
+        var restored = 0
+        restorer.schedule("video") { restored++ }
+        restorer.start()
+        // Two animation frames are queued before pending.restore runs; cancel before they draw.
+        restorer.cancel()
+        drawFrames()
+
+        assertEquals(0, restored)
+        assertTrue(delayed.isEmpty())
+    }
 }

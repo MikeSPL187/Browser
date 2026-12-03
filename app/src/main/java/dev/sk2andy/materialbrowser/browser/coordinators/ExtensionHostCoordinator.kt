@@ -95,7 +95,7 @@ internal class ExtensionHostCoordinator(
     var firefoxExtensionPopupView by mutableStateOf<View?>(null)
         private set
     var firefoxExtensionPopupIdentity: GeckoExtensionPopupIdentity? = null
-    val firefoxExtensionOptionsTabs = mutableMapOf<String, FirefoxExtensionOptionsTabChrome>()
+    val firefoxExtensionOptionsTabs = mutableStateMapOf<String, FirefoxExtensionOptionsTabChrome>()
     val userScriptCommandsByTab = mutableStateMapOf<String, List<UserScriptMenuCommand>>()
     private var userScriptMutationPending = false
 
@@ -140,7 +140,11 @@ internal class ExtensionHostCoordinator(
         return chrome.owns(host.tab(tabId)?.url.orEmpty())
     }
 
-    fun isOptionsTab(tabId: String): Boolean = tabId in firefoxExtensionOptionsTabs
+    fun isOptionsTab(tabId: String): Boolean {
+        val chrome = firefoxExtensionOptionsTabs[tabId] ?: return false
+        val tabUrl = host.tab(tabId)?.url.orEmpty()
+        return tabUrl.isEmpty() || tabUrl == BLANK_URL || chrome.owns(tabUrl)
+    }
 
     fun removeTab(tabId: String) {
         firefoxExtensionOptionsTabs.remove(tabId)
@@ -199,10 +203,12 @@ internal class ExtensionHostCoordinator(
                         if (!host.automaticTabSortingEnabled &&
                             request.index?.let { index -> !host.tabOrder.positionCreatedTab(tabId, index) } == true
                         ) {
+                            if (request.pinned) host.tabOrder.setPinned(tabId, false)
                             host.closeTab(tabId)
                             return null
                         }
                         if (!factory.prepareSession(tabId, session)) {
+                            if (request.pinned) host.tabOrder.setPinned(tabId, false)
                             host.closeTab(tabId)
                             return null
                         }
@@ -379,6 +385,10 @@ internal class ExtensionHostCoordinator(
                         return@postToMainThread
                     }
                 }
+                if (id != null && host.userScripts.none { it.id == id }) {
+                    onComplete(UserScriptSaveOutcome.Missing)
+                    return@postToMainThread
+                }
                 val proposed = host.userScripts.toMutableList()
                 val index = proposed.indexOfFirst { it.id == resolved.id }
                 if (index >= 0) proposed[index] = resolved else proposed += resolved
@@ -474,11 +484,11 @@ internal class ExtensionHostCoordinator(
         userScriptMutationPending = true
         val snapshot = proposed.toList()
         userScriptRepository.save(snapshot) { persisted ->
-            if (persisted) onPersisted()
             host.postToMainThread {
                 if (host.isDestroyed) return@postToMainThread
                 userScriptMutationPending = false
                 if (persisted) {
+                    onPersisted()
                     host.userScripts.clear()
                     host.userScripts += snapshot
                     host.updateEngineUserScripts(snapshot)

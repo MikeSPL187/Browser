@@ -1,6 +1,8 @@
 package dev.sk2andy.materialbrowser.browser.userscript
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import androidx.webkit.JavaScriptExecutionWorld
 import androidx.webkit.JavaScriptExecutionException
@@ -25,6 +27,7 @@ internal class UserScriptRuntime(
     private val onMenuCommandsChanged: (String, List<UserScriptMenuCommand>) -> Unit = { _, _ -> },
     private val onOpenTab: (UserScriptOpenTabRequest) -> Unit = {},
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val installed = mutableMapOf<WebView, List<InstalledRegistration>>()
 
     fun install(
@@ -139,7 +142,19 @@ internal class UserScriptRuntime(
 
     fun clearValues(scriptId: String) {
         valueStore.clear(scriptId)
-        broadcastValuesUpdated(scriptId = scriptId, storageScope = null, isPrivate = null, encodedSnapshot = "{}")
+        val broadcast = {
+            broadcastValuesUpdated(
+                scriptId = scriptId,
+                storageScope = null,
+                isPrivate = null,
+                encodedSnapshot = "{}",
+            )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            broadcast()
+        } else {
+            mainHandler.post(broadcast)
+        }
     }
 
     fun clearMenuCommands(webView: WebView) {
@@ -268,7 +283,13 @@ internal class UserScriptRuntime(
                         ) return
                         val document = bindDocument(registration, replyProxy, frame.url)
                         val succeeded = applyMessage(registration, document, request)
-                        if (document.menuCommands.isEmpty()) {
+                        val retainsForValueBroadcasts =
+                            registration.script.grants.any(MUTATING_VALUE_GRANTS::contains)
+                        if (
+                            request !is UserScriptBridgeRequest.DisposeDocument &&
+                            document.menuCommands.isEmpty() &&
+                            !retainsForValueBroadcasts
+                        ) {
                             registration.documents.remove(replyProxy)
                         }
                         request.requestId()?.let { requestId ->

@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
@@ -196,6 +199,17 @@ internal class PasswordsViewModel : ViewModel() {
     var statusBeforeCheck = LeakCheckStatus.Off
     var systemAutofillSupported by mutableStateOf(false)
     var systemAutofillEnabled by mutableStateOf(false)
+    var autofillSettingsFlowEnd: (() -> Unit)? = null
+
+    fun releaseAutofillSettingsFlow() {
+        val end = autofillSettingsFlowEnd ?: return
+        autofillSettingsFlowEnd = null
+        end()
+    }
+
+    override fun onCleared() {
+        releaseAutofillSettingsFlow()
+    }
 }
 
 /**
@@ -208,13 +222,17 @@ class PasswordsActivity : FragmentActivity() {
     private val vault: LocalCredentialVault by lazy { AndroidCredentialVault.get(this) }
     private val passwordCheck: PasswordCheck = PwnedPasswordCheck()
     private val random = SecureRandom()
-    private val exportPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    private val exportPicker = registerTransientExternalLauncher(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        extraFlow = CredentialVaultSession::beginExternalFlow,
+    ) { uris ->
         importFrom(uris)
     }
 
     /** Where «Export passwords» writes its CSV; the system asks, Vola never picks a folder itself. */
-    private val exportTarget = registerForActivityResult(
-        ActivityResultContracts.CreateDocument(PasswordExportRules.MIME_TYPE),
+    private val exportTarget = registerTransientExternalLauncher(
+        contract = ActivityResultContracts.CreateDocument(PasswordExportRules.MIME_TYPE),
+        extraFlow = CredentialVaultSession::beginExternalFlow,
     ) { uri -> uri?.let(::exportTo) }
 
     /** System WebView fills sites through Android's autofill service; the screen says so. */
@@ -255,6 +273,8 @@ class PasswordsActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.releaseAutofillSettingsFlow()
+        CredentialVaultSession.onAppForegrounded()
         CredentialVaultSession.lockIfExpired(vault)
         SensitiveClipboard.clearIfExpired(this)
         refreshSystemAutofillState()
@@ -279,7 +299,7 @@ class PasswordsActivity : FragmentActivity() {
     private fun Content() {
         val route = model.route ?: return
         val lockGeneration = CredentialVaultSession.lockGeneration
-        LaunchedEffect(lockGeneration) {
+        LaunchedEffect(lockGeneration, route) {
             if (!CredentialVaultSession.isOpen(vault) && model.route?.needsOpenVault == true) model.route = PasswordsRoute.Locked
         }
         // Files that waited for the vault come in as soon as it is open and nothing else runs.
@@ -465,8 +485,10 @@ class PasswordsActivity : FragmentActivity() {
             PasswordsRoute.Import -> if (model.launchedForImport) {
                 finish()
                 return
-            } else {
+            } else if (CredentialVaultSession.isOpen(vault)) {
                 PasswordsRoute.Logins
+            } else {
+                PasswordsRoute.Locked
             }
             is PasswordsRoute.ImportGuide -> PasswordsRoute.Import
             // Bookmarks alone, or no open vault: nothing to show here, back to where the user came from.
@@ -552,11 +574,20 @@ class PasswordsActivity : FragmentActivity() {
         val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
             data = Uri.parse("package:$packageName")
         }
+        model.releaseAutofillSettingsFlow()
+        val endHistory = BrowsingHistoryLifecycle.beginTransientExternalFlow()
+        val endVault = CredentialVaultSession.beginExternalFlow()
+        model.autofillSettingsFlowEnd = {
+            endVault()
+            endHistory()
+        }
         try {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
+            model.releaseAutofillSettingsFlow()
             Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
+            model.releaseAutofillSettingsFlow()
             Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
         }
     }
@@ -1097,13 +1128,36 @@ class PasswordsActivity : FragmentActivity() {
         BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
 
     private fun authenticate(onSuccess: () -> Unit) {
+        if (lifecycle.currentState == Lifecycle.State.DESTROYED) return
+        val endHistory = BrowsingHistoryLifecycle.beginTransientExternalFlow()
+        val endVault = CredentialVaultSession.beginExternalFlow()
+        var released = false
+        var observer: DefaultLifecycleObserver? = null
+        val release = {
+            if (!released) {
+                released = true
+                observer?.let(lifecycle::removeObserver)
+                endVault()
+                endHistory()
+            }
+        }
+        observer = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                release()
+            }
+        }
+        lifecycle.addObserver(observer)
         val prompt = BiometricPrompt(
             this,
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    release()
+                    onSuccess()
+                }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    release()
                     val text = PasswordsRules.authenticationError(errorCode) ?: return
                     // The lock and intro pages show the line; on the others (export, say) a toast does.
                     when (model.route) {
@@ -1113,13 +1167,17 @@ class PasswordsActivity : FragmentActivity() {
                 }
             },
         )
-        prompt.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle(getString(R.string.passwords_prompt_title))
-                .setSubtitle(getString(R.string.passwords_prompt_subtitle))
-                .setAllowedAuthenticators(AUTHENTICATORS)
-                .build(),
-        )
+        runCatching {
+            prompt.authenticate(
+                BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(getString(R.string.passwords_prompt_title))
+                    .setSubtitle(getString(R.string.passwords_prompt_subtitle))
+                    .setAllowedAuthenticators(AUTHENTICATORS)
+                    .build(),
+            )
+        }.onFailure {
+            release()
+        }
     }
 
     private companion object {

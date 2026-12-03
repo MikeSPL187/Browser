@@ -83,4 +83,14 @@ class TlsErrorRulesTest {
         assertFalse(TlsErrorRules.isForMainFrame("not a url", listOf("https://news.example/")))
         assertFalse(TlsErrorRules.isForMainFrame("data:text/plain,error", listOf("data:text/plain,error")))
     }
+
+    @Test
+    fun `whatwg valid query characters match main frame TLS errors`() {
+        assertTrue(
+            TlsErrorRules.isForMainFrame(
+                errorUrl = "https://shop.example/search?q=[1]|{2}&off=50%#top",
+                currentMainFrameUrls = listOf("https://shop.example:443/search?q=[1]|{2}&off=50%"),
+            ),
+        )
+    }
 }
