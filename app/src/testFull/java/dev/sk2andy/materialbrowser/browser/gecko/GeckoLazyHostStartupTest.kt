@@ -3,11 +3,15 @@ package dev.sk2andy.materialbrowser.browser.gecko
 import dev.sk2andy.materialbrowser.browser.BrowserViewportRect
 import dev.sk2andy.materialbrowser.browser.TextInputOcclusionProbeMode
 import dev.sk2andy.materialbrowser.browser.TextInputOcclusionProbeResult
+import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineContentKind
 import dev.sk2andy.materialbrowser.browser.engine.CandyPrivacyHostContract
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
+import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingInteractionDelegate
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
+import dev.sk2andy.materialbrowser.browser.userscript.UserScriptMenuCommand
+import dev.sk2andy.materialbrowser.browser.userscript.UserScriptOpenTabRequest
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParseResult
 import dev.sk2andy.materialbrowser.browser.userscript.UserScriptParser
 import kotlinx.coroutines.CompletableDeferred
@@ -205,6 +209,193 @@ class GeckoLazyHostStartupTest {
     }
 
     @Test
+    fun `single privacy binding timeout fails only that binding without poisoning host or siblings`() {
+        val privacyEdge = FakePrivacyHostEdge()
+        val privacyHost = GeckoViewPrivacyHostRuntime(
+            edge = privacyEdge,
+            initializationBarrier = null,
+        )
+        privacyHost.markReadyForTesting()
+        assertTrue(privacyHost.isAvailable)
+        assertEquals(0, privacyEdge.scheduledTimeouts.size)
+
+        val failures1 = mutableListOf<String>()
+        val failures2 = mutableListOf<String>()
+        val failures3 = mutableListOf<String>()
+
+        val binding1 = privacyHost.bindHandle(
+            session = FakePrivacySessionHandle(),
+            policy = GeckoPrivacyPolicy.Disabled,
+            sink = GeckoPrivacyEventSink { },
+            onScrollMetrics = {},
+            onMainFrameResponse = {},
+            onInlineVideoState = {},
+            onInlineVideoOpenRequest = {},
+            onInlineVideoGestureHaptic = {},
+            onBound = {},
+            onFailure = { failures1 += it },
+        )
+        val timeout1 = privacyEdge.scheduledTimeouts.single()
+
+        val binding2 = privacyHost.bindHandle(
+            session = FakePrivacySessionHandle(),
+            policy = GeckoPrivacyPolicy.Disabled,
+            sink = GeckoPrivacyEventSink { },
+            onScrollMetrics = {},
+            onMainFrameResponse = {},
+            onInlineVideoState = {},
+            onInlineVideoOpenRequest = {},
+            onInlineVideoGestureHaptic = {},
+            onBound = {},
+            onFailure = { failures2 += it },
+        )
+        assertEquals(2, privacyHost.activeBindingCountForTesting())
+        assertEquals(2, privacyEdge.scheduledTimeouts.size)
+
+        // Fire ONLY binding1's 15s binding timeout.
+        timeout1.run()
+
+        assertEquals(1, failures1.size)
+        assertTrue(failures1.single().contains("timed out"))
+        assertTrue(failures2.isEmpty())
+        assertTrue(privacyHost.isAvailable)
+        assertEquals(1, privacyHost.activeBindingCountForTesting())
+
+        // A newly rebound session (e.g., retry or eviction recovery) still binds cleanly.
+        val binding3 = privacyHost.bindHandle(
+            session = FakePrivacySessionHandle(),
+            policy = GeckoPrivacyPolicy.Disabled,
+            sink = GeckoPrivacyEventSink { },
+            onScrollMetrics = {},
+            onMainFrameResponse = {},
+            onInlineVideoState = {},
+            onInlineVideoOpenRequest = {},
+            onInlineVideoGestureHaptic = {},
+            onBound = {},
+            onFailure = { failures3 += it },
+        )
+        assertTrue(failures3.isEmpty())
+        assertEquals(2, privacyHost.activeBindingCountForTesting())
+
+        // Closing bindings (as on LMK onKill) cancels their pending timeouts immediately.
+        binding1.close()
+        binding2.close()
+        binding3.close()
+        assertEquals(0, privacyHost.activeBindingCountForTesting())
+        assertTrue(privacyEdge.scheduledTimeouts.isEmpty())
+    }
+
+    @Test
+    fun `topping host clearDocuments and MV3 port disconnect clear stale menu commands and restore quota`() {
+        val edge = FakeToppingHostEdge()
+        val host = GeckoViewToppingHostRuntime(edge)
+        val commandsByTab = mutableMapOf<String, List<UserScriptMenuCommand>>()
+        host.setInteractionDelegate(
+            object : GeckoToppingInteractionDelegate {
+                override fun onMenuCommandsChanged(tabId: String, commands: List<UserScriptMenuCommand>) {
+                    commandsByTab[tabId] = commands
+                }
+
+                override fun onOpenTab(request: UserScriptOpenTabRequest) = Unit
+            },
+        )
+        host.reconcile(listOf(sampleMenuScript(id = "menu-script")))
+
+        val tab1Binding = host.bindSessionHandle(
+            session = FakeToppingSessionHandle(),
+            tabId = "tab-1",
+            isPrivate = false,
+            contentKind = BrowserEngineContentKind.Page,
+            token = "token-tab-1",
+        )
+        val tab2Binding = host.bindSessionHandle(
+            session = FakeToppingSessionHandle(),
+            tabId = "tab-2",
+            isPrivate = false,
+            contentKind = BrowserEngineContentKind.Page,
+            token = "token-tab-2",
+        )
+
+        // Exhaust the 32-command per-script quota on tab-1 across navigations without document-disconnected.
+        repeat(32) { idx ->
+            assertTrue(
+                host.registerMenuCommandForTesting(
+                    bindingToken = "token-tab-1",
+                    geckoTabId = 1L,
+                    frameId = 0L,
+                    documentId = "doc-$idx",
+                    scriptId = "menu-script",
+                    commandId = "cmd-$idx",
+                    caption = "Cmd $idx",
+                ),
+            )
+        }
+        assertFalse(
+            host.registerMenuCommandForTesting(
+                bindingToken = "token-tab-1",
+                geckoTabId = 1L,
+                frameId = 0L,
+                documentId = "doc-32",
+                scriptId = "menu-script",
+                commandId = "cmd-32",
+                caption = "Cmd 32",
+            ),
+        )
+        assertTrue(
+            host.registerMenuCommandForTesting(
+                bindingToken = "token-tab-2",
+                geckoTabId = 2L,
+                frameId = 0L,
+                documentId = "doc-tab2",
+                scriptId = "menu-script",
+                commandId = "cmd-tab2",
+                caption = "Tab 2 Cmd",
+            ),
+        )
+
+        // Top-level navigation / LMK kill on tab-1 clears tab-1 commands only and restores quota.
+        tab1Binding.clearDocuments()
+        assertEquals(emptyList<UserScriptMenuCommand>(), commandsByTab["tab-1"])
+        assertEquals(1, commandsByTab["tab-2"]?.size)
+        assertTrue(
+            host.registerMenuCommandForTesting(
+                bindingToken = "token-tab-1",
+                geckoTabId = 3L,
+                frameId = 0L,
+                documentId = "doc-after-nav",
+                scriptId = "menu-script",
+                commandId = "cmd-fresh",
+                caption = "Fresh Cmd",
+            ),
+        )
+        assertEquals(1, commandsByTab["tab-1"]?.size)
+
+        // MV3 event page sleep (port disconnect) clears all stale commands across all tabs.
+        host.simulatePortDisconnectForTesting()
+        assertEquals(emptyList<UserScriptMenuCommand>(), commandsByTab["tab-1"])
+        assertEquals(emptyList<UserScriptMenuCommand>(), commandsByTab["tab-2"])
+
+        // MV3 background reconnect arriving before old port's onDisconnect also clears stale commands.
+        assertTrue(
+            host.registerMenuCommandForTesting(
+                bindingToken = "token-tab-1",
+                geckoTabId = 4L,
+                frameId = 0L,
+                documentId = "doc-before-reconnect",
+                scriptId = "menu-script",
+                commandId = "cmd-before-reconnect",
+                caption = "Before Reconnect",
+            ),
+        )
+        assertEquals(1, commandsByTab["tab-1"]?.size)
+        host.simulatePortReconnectForTesting()
+        assertEquals(emptyList<UserScriptMenuCommand>(), commandsByTab["tab-1"])
+
+        tab1Binding.close()
+        tab2Binding.close()
+    }
+
+    @Test
     fun `defaultExtensionStartup starts asynchronously only after privacy host readiness`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
@@ -248,6 +439,19 @@ class GeckoLazyHostStartupTest {
         val parsed = (UserScriptParser.parse(id = id, source = source)
             as UserScriptParseResult.Accepted).script
         return parsed.copy(enabled = enabled)
+    }
+
+    private fun sampleMenuScript(id: String = "menu-script"): UserScript {
+        val source = """
+            // ==UserScript==
+            // @name Menu $id
+            // @match https://example.com/*
+            // @grant GM_registerMenuCommand
+            // ==/UserScript==
+            GM_registerMenuCommand('Run', () => {});
+        """.trimIndent()
+        return (UserScriptParser.parse(id = id, source = source)
+            as UserScriptParseResult.Accepted).script
     }
 
     private fun sampleDefaultExtension() = GeckoDefaultExtension(
@@ -336,7 +540,7 @@ class GeckoLazyHostStartupTest {
     private class FakePrivacyHostEdge : GeckoPrivacyHostEdge {
         var ensureBuiltInCalls = 0
         var lastEnsureBuiltInArgs: Pair<String, String>? = null
-        private val scheduledTimeouts = mutableListOf<Runnable>()
+        val scheduledTimeouts = mutableListOf<Runnable>()
         private var onError: ((Throwable?) -> Unit)? = null
 
         override fun ensureBuiltIn(
@@ -388,6 +592,16 @@ class GeckoLazyHostStartupTest {
             delegate: WebExtension.MessageDelegate?,
             nativeApp: String,
         ) = Unit
+        override fun matches(session: GeckoSession?): Boolean = false
+    }
+
+    private class FakeToppingSessionHandle : GeckoToppingSessionHandle {
+        override fun setMessageDelegate(
+            extension: WebExtension,
+            delegate: WebExtension.MessageDelegate?,
+            nativeApp: String,
+        ) = Unit
+
         override fun matches(session: GeckoSession?): Boolean = false
     }
 

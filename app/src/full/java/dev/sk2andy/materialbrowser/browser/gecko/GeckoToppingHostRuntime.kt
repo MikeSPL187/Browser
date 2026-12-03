@@ -305,33 +305,95 @@ internal class GeckoViewToppingHostRuntime internal constructor(
         contentKind: BrowserEngineContentKind,
         profileId: String,
         isolationEnabled: Boolean,
+    ): GeckoToppingSessionBinding = bindSessionHandle(
+        session = AndroidGeckoToppingSessionHandle(session),
+        tabId = tabId,
+        isPrivate = isPrivate,
+        contentKind = contentKind,
+        profileId = profileId,
+        isolationEnabled = isolationEnabled,
+    )
+
+    internal fun bindSessionHandle(
+        session: GeckoToppingSessionHandle,
+        tabId: String,
+        isPrivate: Boolean,
+        contentKind: BrowserEngineContentKind,
+        profileId: String = DEFAULT_PROFILE_ID,
+        isolationEnabled: Boolean = false,
+        token: String = UUID.randomUUID().toString(),
     ): GeckoToppingSessionBinding {
-        val token = UUID.randomUUID().toString()
         val storageScope = UserScriptValueStore.storageScope(profileId, isolationEnabled)
         val binding = SessionBinding(token, session, tabId, isPrivate, contentKind, storageScope)
         sessionBindings[token] = binding
         extension?.let { installed -> attachSessionDelegate(installed, binding) }
-        return GeckoToppingSessionBinding {
-            if (sessionBindings.remove(token) !== binding) return@GeckoToppingSessionBinding
-            extension?.let { installed ->
-                runCatching {
-                    session.webExtensionController.setMessageDelegate(
-                        installed,
-                        null,
-                        CandyToppingHostContract.NATIVE_APP,
-                    )
+        return object : GeckoToppingSessionBinding {
+            override fun clearDocuments() {
+                if (sessionBindings[token] !== binding) return
+                val affected = menuCommands.keys.removeAll { key -> key.document.bindingToken == token }
+                if (affected) publishCommands(tabId)
+            }
+
+            override fun reattachSessionDelegate() {
+                if (sessionBindings[token] !== binding) return
+                extension?.let { installed -> attachSessionDelegate(installed, binding) }
+            }
+
+            override fun close() {
+                if (sessionBindings.remove(token) !== binding) return
+                extension?.let { installed ->
+                    runCatching {
+                        session.setMessageDelegate(
+                            installed,
+                            null,
+                            CandyToppingHostContract.NATIVE_APP,
+                        )
+                    }
                 }
+                if (binding.isPrivate && sessionBindings.values.none { other ->
+                    other.isPrivate && other.storageScope == binding.storageScope
+                }) {
+                    edge.clearPrivateScope(binding.storageScope)
+                }
+                val affected = menuCommands.keys.removeAll { key -> key.document.bindingToken == token }
+                rateWindows.keys.removeAll { key -> key.first == token }
+                openTabRateWindows.keys.removeAll { key -> key.first == token }
+                if (affected) publishCommands(tabId)
             }
-            if (binding.isPrivate && sessionBindings.values.none { other ->
-                other.isPrivate && other.storageScope == binding.storageScope
-            }) {
-                edge.clearPrivateScope(binding.storageScope)
-            }
-            val affected = menuCommands.keys.removeAll { key -> key.document.bindingToken == token }
-            rateWindows.keys.removeAll { key -> key.first == token }
-            openTabRateWindows.keys.removeAll { key -> key.first == token }
-            if (affected) publishCommands(tabId)
         }
+    }
+
+    internal fun registerMenuCommandForTesting(
+        bindingToken: String,
+        geckoTabId: Long,
+        frameId: Long,
+        documentId: String,
+        scriptId: String,
+        commandId: String,
+        caption: String,
+    ): Boolean {
+        val binding = sessionBindings[bindingToken] ?: return false
+        val script = scriptsById[scriptId] ?: return false
+        val response = applyBridgeRequest(
+            document = GeckoToppingDocumentKey(
+                bindingToken = bindingToken,
+                geckoTabId = geckoTabId,
+                frameId = frameId,
+                documentId = documentId,
+            ),
+            binding = binding,
+            script = script,
+            request = UserScriptBridgeRequest.RegisterMenu(commandId, caption),
+        )
+        return response.optBoolean("ok", false)
+    }
+
+    internal fun simulatePortDisconnectForTesting() {
+        clearAllMenuCommands()
+    }
+
+    internal fun simulatePortReconnectForTesting() {
+        clearAllMenuCommands()
     }
 
     private fun ensureHost() {
@@ -669,11 +731,22 @@ internal class GeckoViewToppingHostRuntime internal constructor(
     }
 
     private fun attachSessionDelegate(extension: WebExtension, binding: SessionBinding) {
-        binding.session.webExtensionController.setMessageDelegate(
-            extension,
-            SessionMessageDelegate(binding),
-            CandyToppingHostContract.NATIVE_APP,
-        )
+        runCatching {
+            binding.session.setMessageDelegate(
+                extension,
+                SessionMessageDelegate(binding),
+                CandyToppingHostContract.NATIVE_APP,
+            )
+        }
+    }
+
+    private fun clearAllMenuCommands() {
+        if (menuCommands.isEmpty()) return
+        val affectedTabs = menuCommands.keys.mapNotNull { key ->
+            sessionBindings[key.document.bindingToken]?.candyTabId
+        }.toSet()
+        menuCommands.clear()
+        affectedTabs.forEach(::publishCommands)
     }
 
     private fun fail(error: Throwable) {
@@ -699,6 +772,9 @@ internal class GeckoViewToppingHostRuntime internal constructor(
             // which disconnects it with the old page. Disconnecting it here as well crashes when
             // Gecko's own disconnect is already queued: GeckoView then shuts the port's dispatcher
             // down twice (NullHandle in EventDispatcher.shutdownNative). Its messages are ignored.
+            // A fresh MV3 background instance always starts with an empty userScriptPorts map, so
+            // clear any stale menu commands immediately even if the old port's onDisconnect arrives late.
+            clearAllMenuCommands()
             port = connectedPort
             connectedPort.setDelegate(
                 object : WebExtension.PortDelegate {
@@ -709,6 +785,9 @@ internal class GeckoViewToppingHostRuntime internal constructor(
                     override fun onDisconnect(sourcePort: WebExtension.Port) {
                         if (port === sourcePort) {
                             port = null
+                            // MV3 event page unload drops in-memory userScriptPorts in JS, so
+                            // previously registered commands can never be invoked or disconnected.
+                            clearAllMenuCommands()
                             if (hasEverBeenReady && gate.state == GeckoToppingHostState.Initializing) {
                                 edge.removeCallbacks(timeout)
                                 pendingPublish = true
@@ -749,7 +828,7 @@ internal class GeckoViewToppingHostRuntime internal constructor(
             val allowed = nativeApp == CandyToppingHostContract.NATIVE_APP &&
                 sender.webExtension.id == CandyToppingHostContract.EXTENSION_ID &&
                 sender.environmentType == WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT &&
-                sender.session === binding.session &&
+                binding.session.matches(sender.session) &&
                 sessionBindings[binding.token] === binding &&
                 value?.optString("type") == "authorize-session" &&
                 value.optInt("protocolVersion", -1) == CandyToppingHostContract.PROTOCOL_VERSION &&
@@ -797,9 +876,33 @@ internal class GeckoViewToppingHostRuntime internal constructor(
     }
 }
 
+internal interface GeckoToppingSessionHandle {
+    fun setMessageDelegate(
+        extension: WebExtension,
+        delegate: WebExtension.MessageDelegate?,
+        nativeApp: String,
+    )
+
+    fun matches(session: GeckoSession?): Boolean
+}
+
+private class AndroidGeckoToppingSessionHandle(
+    private val session: GeckoSession,
+) : GeckoToppingSessionHandle {
+    override fun setMessageDelegate(
+        extension: WebExtension,
+        delegate: WebExtension.MessageDelegate?,
+        nativeApp: String,
+    ) {
+        session.webExtensionController.setMessageDelegate(extension, delegate, nativeApp)
+    }
+
+    override fun matches(session: GeckoSession?): Boolean = this.session === session
+}
+
 private data class SessionBinding(
     val token: String,
-    val session: GeckoSession,
+    val session: GeckoToppingSessionHandle,
     val candyTabId: String,
     val isPrivate: Boolean,
     val contentKind: BrowserEngineContentKind,

@@ -1,10 +1,12 @@
 package dev.sk2andy.materialbrowser.browser.gecko.webpush
 
+import java.lang.reflect.Proxy
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.WebSocket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -113,5 +115,78 @@ class FossWebPushProtocolTest {
             FossWebPushTransport.DecodedPayload.Invalid,
             FossWebPushTransport.decodePayload(oversized),
         )
+    }
+
+    @Test
+    fun `removeProfileSubscriptions trims pendingUnregister to cap instead of failing profile deletion`() {
+        val dummyKeys = WebPushKeyMaterial(
+            publicKey = ByteArray(65) { 1 },
+            privateKeyPkcs8 = ByteArray(32) { 2 },
+            authSecret = ByteArray(16) { 3 },
+        )
+        val alphaScope1 = "https://site1.example/sw/^geckoViewSessionContextId=gvctx616c706861"
+        val alphaScope2 = "https://site2.example/sw/^geckoViewSessionContextId=gvctx616c706861"
+        val otherScope = "https://site3.example/sw/^geckoViewSessionContextId=gvctx62657461"
+        val existingPending = List(FossWebPushTransport.MAX_PENDING_UNREGISTER) { idx -> "old-$idx" }
+        val state = FossWebPushState(
+            uaid = "0123456789abcdef0123456789abcdef",
+            subscriptions = listOf(
+                FossPushSubscription(alphaScope1, "https://push.example/1", "ch-alpha-1", null, dummyKeys),
+                FossPushSubscription(alphaScope2, "https://push.example/2", "ch-alpha-2", null, dummyKeys),
+                FossPushSubscription(otherScope, "https://push.example/3", "ch-other-1", null, dummyKeys),
+            ),
+            pendingUnregister = existingPending,
+            deliveredVersions = mapOf(
+                "ch-alpha-1" to listOf("v1"),
+                "ch-other-1" to listOf("v2"),
+            ),
+        )
+
+        val (updated, removedScopes) = FossWebPushTransport.removeProfileSubscriptionsFromState(state, "alpha")
+
+        assertEquals(listOf(alphaScope1, alphaScope2), removedScopes)
+        assertEquals(listOf("ch-other-1"), updated.subscriptions.map(FossPushSubscription::channelId))
+        assertEquals(FossWebPushTransport.MAX_PENDING_UNREGISTER, updated.pendingUnregister.size)
+        assertEquals(listOf("ch-alpha-1", "ch-alpha-2"), updated.pendingUnregister.takeLast(2))
+        assertFalse("old-0" in updated.pendingUnregister)
+        assertFalse("old-1" in updated.pendingUnregister)
+        assertFalse("ch-alpha-1" in updated.deliveredVersions)
+        assertEquals(listOf("v2"), updated.deliveredVersions["ch-other-1"])
+    }
+
+    @Test
+    fun `web push client sets connectTimeout and non-graceful close cancels socket immediately`() {
+        val client = FossWebPushTransport.newWebSocketClient()
+        assertEquals(FossWebPushTransport.OPEN_TIMEOUT_MILLIS.toInt(), client.connectTimeoutMillis)
+
+        var closeCount = 0
+        var cancelCount = 0
+        var lastCloseCode: Int? = null
+        val fakeSocket = Proxy.newProxyInstance(
+            WebSocket::class.java.classLoader,
+            arrayOf(WebSocket::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "close" -> {
+                    closeCount++
+                    lastCloseCode = args?.getOrNull(0) as? Int
+                    true
+                }
+                "cancel" -> {
+                    cancelCount++
+                    Unit
+                }
+                else -> null
+            }
+        } as WebSocket
+
+        FossWebPushTransport.closeSocket(fakeSocket, graceful = false)
+        assertEquals(1, cancelCount)
+        assertEquals(0, closeCount)
+
+        FossWebPushTransport.closeSocket(fakeSocket, graceful = true)
+        assertEquals(1, cancelCount)
+        assertEquals(1, closeCount)
+        assertEquals(1000, lastCloseCode)
     }
 }

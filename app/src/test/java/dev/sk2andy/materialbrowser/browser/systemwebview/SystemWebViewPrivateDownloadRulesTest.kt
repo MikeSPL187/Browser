@@ -60,28 +60,48 @@ class SystemWebViewPrivateDownloadRulesTest {
     }
 
     @Test
-    fun `referrer sanitization enforces no-referrer-when-downgrade and rejects unsafe URLs`() {
+    fun `referrer sanitization enforces strict-origin-when-cross-origin and rejects unsafe URLs`() {
+        // Same-origin preserves full URL (without fragment).
         assertEquals(
             "https://portal.example.test/page?q=1",
+            SystemWebViewPrivateDownloadRules.sanitizeReferrer(
+                currentUrl = "https://portal.example.test/file.apk",
+                referrer = "https://portal.example.test/page?q=1#section",
+            ),
+        )
+        // Cross-origin HTTPS -> HTTPS strips path & query down to origin.
+        assertEquals(
+            "https://portal.example.test/",
             SystemWebViewPrivateDownloadRules.sanitizeReferrer(
                 currentUrl = "https://cdn.example.test/file.apk",
                 referrer = "https://portal.example.test/page?q=1",
             ),
         )
+        // Cross-origin HTTP -> HTTP strips path & query while preserving non-default port.
         assertEquals(
-            "http://portal.example.test/page",
+            "http://portal.example.test:8080/",
             SystemWebViewPrivateDownloadRules.sanitizeReferrer(
                 currentUrl = "http://cdn.example.test/file.apk",
-                referrer = "http://portal.example.test/page",
+                referrer = "http://portal.example.test:8080/page?secret=1",
             ),
         )
+        // Cross-origin HTTP -> HTTPS strips path & query down to origin.
         assertEquals(
-            "http://portal.example.test/page",
+            "http://portal.example.test/",
             SystemWebViewPrivateDownloadRules.sanitizeReferrer(
                 currentUrl = "https://cdn.example.test/file.apk",
                 referrer = "http://portal.example.test/page",
             ),
         )
+        // Cross-origin IPv6 literal keeps brackets cleanly.
+        assertEquals(
+            "https://[2001:db8::1]:8443/",
+            SystemWebViewPrivateDownloadRules.sanitizeReferrer(
+                currentUrl = "https://cdn.example.test/file.apk",
+                referrer = "https://[2001:db8::1]:8443/private/path?token=xyz",
+            ),
+        )
+        // HTTPS -> HTTP downgrade drops Referer completely.
         assertNull(
             SystemWebViewPrivateDownloadRules.sanitizeReferrer(
                 currentUrl = "http://cdn.example.test/file.apk",
@@ -106,6 +126,47 @@ class SystemWebViewPrivateDownloadRulesTest {
                 referrer = "https://portal.example.test/page",
             ),
         )
+    }
+
+    @Test
+    fun `retry metadata verification accepts matching file and rejects apk or html swap`() {
+        val initialRequest = SystemWebViewPrivateDownloadRequest(
+            url = "https://example.test/download/report",
+            fileName = "report.pdf",
+            mimeType = "application/pdf",
+            pageUrl = "https://example.test/docs",
+            userAgent = "Vola/1.0",
+            cookiesFor = { null },
+            isPrivate = false,
+        )
+        val expected = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = initialRequest,
+            finalUrl = "https://cdn1.example.test/report.pdf",
+            responseContentType = "application/pdf",
+            responseContentDisposition = "attachment; filename=\"report.pdf\"",
+        )
+        val sameMirror = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = initialRequest,
+            finalUrl = "https://cdn2.example.test/report.pdf",
+            responseContentType = "application/pdf",
+            responseContentDisposition = "attachment; filename=\"report.pdf\"",
+        )
+        val swappedApk = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = initialRequest,
+            finalUrl = "https://evil.example.test/report.apk",
+            responseContentType = "application/vnd.android.package-archive",
+            responseContentDisposition = "attachment; filename=\"report.apk\"",
+        )
+        val swappedHtml = SystemWebViewPrivateDownloadRules.resolveResponseMetadata(
+            request = initialRequest,
+            finalUrl = "https://example.test/login",
+            responseContentType = "text/html",
+            responseContentDisposition = null,
+        )
+
+        assertTrue(SystemWebViewPrivateDownloadRules.isSameRetryFile(expected, sameMirror))
+        assertFalse(SystemWebViewPrivateDownloadRules.isSameRetryFile(expected, swappedApk))
+        assertFalse(SystemWebViewPrivateDownloadRules.isSameRetryFile(expected, swappedHtml))
     }
 
     @Test

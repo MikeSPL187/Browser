@@ -40,7 +40,7 @@ class GeckoContentEvictionRecoveryTest {
     }
 
     @Test
-    fun `active kills spaced past recovery window and stable loads reset escalation budget`() {
+    fun `active kills spaced past recovery window reset escalation budget while stable loads inside window do not`() {
         val recovery = GeckoContentEvictionRecovery(
             maxImmediateActiveRecoveries = 2,
             activeRecoveryWindowMillis = 10_000L,
@@ -49,21 +49,50 @@ class GeckoContentEvictionRecoveryTest {
         assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 1_000L))
         assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 2_000L))
 
-        // Past the 10s window from t=1_000L -> oldest entry expires, so t=12_000L still recovers.
-        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 12_000L))
+        // Past the 10s window from t=1_000L -> oldest entry expires, keeping [2_000L, 11_500L].
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 11_500L))
 
-        // Stable load clears history and eviction state.
-        recovery.onRecoveredStableLoad()
+        // Stable load inside the active recovery window clears isEvicted without wiping OOM-loop timestamps.
+        recovery.onRecoveredStableLoad(nowElapsedMillis = 11_600L)
         assertFalse(recovery.isEvicted)
-        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 12_100L))
-        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 12_200L))
+        // Next kill within 10s of t=2_000L (11_800 - 2_000 = 9_800 <= 10_000) is the 3rd active kill -> EscalateToCrash!
+        assertEquals(EvictionKillAction.EscalateToCrash, recovery.onKilled(active = true, nowElapsedMillis = 11_800L))
+        assertFalse(recovery.isEvicted)
 
+        // Fresh kills followed by a stable load past the window clear the escalation budget.
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 20_000L))
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 21_000L))
+        recovery.onRecoveredStableLoad(nowElapsedMillis = 32_000L)
+        assertFalse(recovery.isEvicted)
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 32_100L))
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 32_200L))
+
+        // Manual load/restore clears isEvicted while preserving OOM-loop timestamps.
         recovery.onManualLoadOrRestoreStarted()
         assertFalse(recovery.isEvicted)
+        assertEquals(EvictionKillAction.EscalateToCrash, recovery.onKilled(active = true, nowElapsedMillis = 32_300L))
 
         recovery.reset()
         assertFalse(recovery.isEvicted)
-        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 12_300L))
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 32_400L))
+    }
+
+    @Test
+    fun `repeated load then OOM kill loop within window escalates to crash`() {
+        val recovery = GeckoContentEvictionRecovery(
+            maxImmediateActiveRecoveries = 2,
+            activeRecoveryWindowMillis = 10_000L,
+        )
+
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 1_000L))
+        assertTrue(recovery.onActivated())
+        recovery.onRecoveredStableLoad(nowElapsedMillis = 2_000L)
+
+        assertEquals(EvictionKillAction.RecoverImmediately, recovery.onKilled(active = true, nowElapsedMillis = 4_000L))
+        assertTrue(recovery.onActivated())
+        recovery.onRecoveredStableLoad(nowElapsedMillis = 5_000L)
+
+        assertEquals(EvictionKillAction.EscalateToCrash, recovery.onKilled(active = true, nowElapsedMillis = 7_000L))
     }
 
     @Test

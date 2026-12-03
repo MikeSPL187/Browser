@@ -132,10 +132,15 @@ class SystemWebViewTopInsetBridgeTest {
     }
 
     @Test
-    fun `script installs frozen bridge global with token isolated in closure`() {
+    fun `script installs frozen bridge global with token and JSON stringify postMessage captured in closure`() {
         val script = SystemWebViewTopInsetBridge.script(validToken, sampleState)
 
         assertTrue(script.contains(SystemWebViewTopInsetBridge.NAME))
+        assertTrue(script.contains("const stringify = JSON.stringify;"))
+        assertTrue(script.contains("const parse = JSON.parse;"))
+        assertTrue(script.contains("const post = bridge.postMessage.bind(bridge);"))
+        assertTrue(script.contains("post(stringify({"))
+        assertFalse(script.contains("bridge.postMessage(JSON.stringify("))
         assertTrue(script.contains("globalThis.${WebContentTopInsetScript.bridgeName} = Object.freeze("))
         assertTrue(script.contains("__candySystemTopInsetBridgeInstalled"))
         assertTrue(script.contains("__candyReconfigureContentTopInset"))

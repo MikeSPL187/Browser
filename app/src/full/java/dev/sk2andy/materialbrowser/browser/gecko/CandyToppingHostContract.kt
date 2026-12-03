@@ -399,11 +399,17 @@ internal interface GeckoToppingHostRuntime {
     ): GeckoToppingSessionBinding = GeckoToppingSessionBinding.None
 }
 
-internal fun interface GeckoToppingSessionBinding {
+internal interface GeckoToppingSessionBinding {
+    fun clearDocuments() = Unit
+
+    fun reattachSessionDelegate() = Unit
+
     fun close()
 
     companion object {
-        val None = GeckoToppingSessionBinding {}
+        val None = object : GeckoToppingSessionBinding {
+            override fun close() = Unit
+        }
     }
 }
 

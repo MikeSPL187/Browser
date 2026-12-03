@@ -98,27 +98,15 @@ internal class UserScriptRuntime(
                 rollback()
                 return
             }
-            registration.handlers += handler
+            registration.guardHandler = handler
         }
         registrations.forEach { registration ->
-            val injectionEvent = when (registration.script.runAt) {
-                UserScriptRunAt.DocumentStart -> WebViewCompat.INJECTION_EVENT_DOCUMENT_START
-                UserScriptRunAt.DocumentEnd -> WebViewCompat.INJECTION_EVENT_DOCUMENT_END
-            }
-            val handler = runCatching {
-                WebViewCompat.addJavaScriptOnEvent(
-                    webView,
-                    registration.sources.userSource,
-                    injectionEvent,
-                    registration.allowedOrigins,
-                    registration.executionWorld,
-                )
-            }.getOrNull()
+            val handler = registerUserHandler(webView, registration, registration.sources.userSource)
             if (handler == null) {
                 rollback()
                 return
             }
-            registration.handlers += handler
+            registration.userHandler = handler
         }
         if (active.isNotEmpty()) installed[webView] = active
     }
@@ -143,6 +131,11 @@ internal class UserScriptRuntime(
     fun clearValues(scriptId: String) {
         valueStore.clear(scriptId)
         val broadcast = {
+            refreshUserHandlers(
+                scriptId = scriptId,
+                storageScope = null,
+                isPrivate = null,
+            )
             broadcastValuesUpdated(
                 scriptId = scriptId,
                 storageScope = null,
@@ -157,10 +150,14 @@ internal class UserScriptRuntime(
         }
     }
 
-    fun clearMenuCommands(webView: WebView) {
+    fun clearMenuCommands(webView: WebView, startingUrl: String? = null) {
         val registrations = installed[webView].orEmpty()
         registrations.forEach { registration ->
+            // Always evict prior document proxies so same-URL reload / BFCache never retains dead
+            // proxies or duplicates commands; in-flight DOCUMENT_START messages for startingUrl are
+            // reconciled via generation + lastPageStartedUrl when frame validation completes.
             registration.generation++
+            registration.lastPageStartedUrl = startingUrl
             registration.documents.clear()
             registration.proxyGenerations.clear()
         }
@@ -260,28 +257,44 @@ internal class UserScriptRuntime(
             (isMainFrame || registration.script.effectiveFrameScope == ToppingFrameScope.SameOrigin) &&
             !expectedPageUrl.isNullOrBlank() &&
             !sameOrigin(expectedPageUrl, sourceOrigin)
-        ) return
+        ) {
+            request.requestId()?.let { requestId ->
+                reply(replyProxy, requestId, succeeded = false)
+            }
+            return
+        }
         runCatching {
             replyProxy.executeJavaScript(
                 UserScriptInjection.frameValidationSource(registration.script.id),
                 object : WebViewOutcomeReceiver<String, JavaScriptExecutionException> {
                     override fun onResult(result: String) {
-                        val frame = parseFrameValidation(result) ?: return
+                        val frame = parseFrameValidation(result)
                         val currentPageUrl = expectedView.url
-                        if (
+                        val valid = frame != null &&
                             installed[sourceView]?.any { candidate ->
                                 candidate === registration
-                            } != true ||
-                            registration.generation != registrationGeneration ||
-                            (registration.proxyGenerations[replyProxy] ?: 0L) != proxyGeneration ||
-                            !frame.allowed ||
-                            !sameOrigin(frame.url, sourceOrigin) ||
-                            ((isMainFrame || registration.script.effectiveFrameScope == ToppingFrameScope.SameOrigin) &&
+                            } == true &&
+                            UserScriptRuntimeRules.isGenerationValidForFrame(
+                                capturedGeneration = registrationGeneration,
+                                currentGeneration = registration.generation,
+                                frameUrl = frame.url,
+                                lastPageStartedUrl = registration.lastPageStartedUrl,
+                            ) &&
+                            (registration.proxyGenerations[replyProxy] ?: 0L) == proxyGeneration &&
+                            frame.allowed &&
+                            sameOrigin(frame.url, sourceOrigin) &&
+                            !((isMainFrame || registration.script.effectiveFrameScope == ToppingFrameScope.SameOrigin) &&
                                 !currentPageUrl.isNullOrBlank() &&
-                                !sameOrigin(currentPageUrl, sourceOrigin)) ||
-                            !UserScriptRules.matches(registration.script, frame.url)
-                        ) return
-                        val document = bindDocument(registration, replyProxy, frame.url)
+                                !sameOrigin(currentPageUrl, sourceOrigin)) &&
+                            UserScriptRules.matches(registration.script, frame.url)
+                        if (!valid) {
+                            request.requestId()?.let { requestId ->
+                                reply(replyProxy, requestId, succeeded = false)
+                            }
+                            return
+                        }
+                        val validFrame = requireNotNull(frame)
+                        val document = bindDocument(registration, replyProxy, validFrame.url)
                         val succeeded = applyMessage(registration, document, request)
                         val retainsForValueBroadcasts =
                             registration.script.grants.any(MUTATING_VALUE_GRANTS::contains)
@@ -309,6 +322,11 @@ internal class UserScriptRuntime(
                                 encodedSnapshot = encodedSnapshot,
                             )
                             if (encodedSnapshot != null) {
+                                refreshUserHandlers(
+                                    scriptId = registration.script.id,
+                                    storageScope = registration.storageScope,
+                                    isPrivate = registration.isPrivate,
+                                )
                                 broadcastValuesUpdated(
                                     scriptId = registration.script.id,
                                     storageScope = registration.storageScope,
@@ -319,8 +337,18 @@ internal class UserScriptRuntime(
                             }
                         }
                     }
+
+                    override fun onError(error: JavaScriptExecutionException) {
+                        request.requestId()?.let { requestId ->
+                            reply(replyProxy, requestId, succeeded = false)
+                        }
+                    }
                 },
             )
+        }.onFailure {
+            request.requestId()?.let { requestId ->
+                reply(replyProxy, requestId, succeeded = false)
+            }
         }
     }
 
@@ -503,12 +531,64 @@ internal class UserScriptRuntime(
         -> null
     }
 
+    private fun registerUserHandler(
+        webView: WebView,
+        registration: InstalledRegistration,
+        userSource: String,
+    ): ScriptHandler? {
+        val injectionEvent = when (registration.script.runAt) {
+            UserScriptRunAt.DocumentStart -> WebViewCompat.INJECTION_EVENT_DOCUMENT_START
+            UserScriptRunAt.DocumentEnd -> WebViewCompat.INJECTION_EVENT_DOCUMENT_END
+        }
+        return runCatching {
+            WebViewCompat.addJavaScriptOnEvent(
+                webView,
+                userSource,
+                injectionEvent,
+                registration.allowedOrigins,
+                registration.executionWorld,
+            )
+        }.getOrNull()
+    }
+
+    private fun refreshUserHandlers(
+        scriptId: String,
+        storageScope: String?,
+        isPrivate: Boolean?,
+    ) {
+        installed.forEach { (webView, registrations) ->
+            registrations.forEach { registration ->
+                if (registration.script.id != scriptId) return@forEach
+                if (storageScope != null && registration.storageScope != storageScope) return@forEach
+                if (isPrivate != null && registration.isPrivate != isPrivate) return@forEach
+                val updatedSources = UserScriptInjection.sources(
+                    script = registration.script,
+                    encodedValues = valueStore.snapshot(
+                        scriptId = registration.script.id,
+                        scope = registration.storageScope,
+                        isPrivate = registration.isPrivate,
+                    ),
+                ) ?: return@forEach
+                registration.userHandler?.let { existing -> runCatching(existing::remove) }
+                registration.userHandler = null
+                val replacement = registerUserHandler(webView, registration, updatedSources.userSource)
+                if (replacement != null) {
+                    registration.sources = updatedSources
+                    registration.userHandler = replacement
+                }
+            }
+        }
+    }
+
     private fun remove(webView: WebView, registration: InstalledRegistration) {
         registration.documents.clear()
         registration.proxyGenerations.clear()
         registration.generation++
-        registration.handlers.forEach { handler -> runCatching(handler::remove) }
-        registration.handlers.clear()
+        registration.lastPageStartedUrl = null
+        registration.guardHandler?.let { handler -> runCatching(handler::remove) }
+        registration.guardHandler = null
+        registration.userHandler?.let { handler -> runCatching(handler::remove) }
+        registration.userHandler = null
         if (registration.bridgeInstalled) {
             runCatching {
                 WebViewCompat.removeWebMessageListener(
@@ -555,10 +635,11 @@ internal class UserScriptRuntime(
         val storageScope: String,
         val isPrivate: Boolean,
         val allowedOrigins: Set<String>,
-        val sources: UserScriptInjectionSources,
+        var sources: UserScriptInjectionSources,
         val executionWorld: JavaScriptExecutionWorld,
         val needsBridge: Boolean,
-        val handlers: MutableList<ScriptHandler> = mutableListOf(),
+        var guardHandler: ScriptHandler? = null,
+        var userHandler: ScriptHandler? = null,
         val rateWindow: MessageRateWindow = MessageRateWindow(),
         val openTabRateWindow: MessageRateWindow = MessageRateWindow(
             maxMessages = MAX_OPEN_TABS_PER_WINDOW,
@@ -567,6 +648,7 @@ internal class UserScriptRuntime(
         val documents: MutableMap<JavaScriptReplyProxy, InstalledDocument> = IdentityHashMap(),
         val proxyGenerations: MutableMap<JavaScriptReplyProxy, Long> = WeakHashMap(),
         var generation: Long = 0L,
+        var lastPageStartedUrl: String? = null,
         var bridgeInstalled: Boolean = false,
     )
 
@@ -620,5 +702,29 @@ internal class UserScriptRuntime(
             UserScriptGrant.RegisterMenuCommand,
             UserScriptGrant.UnregisterMenuCommand,
         )
+    }
+}
+
+internal object UserScriptRuntimeRules {
+    /**
+     * Validates a bridge message's captured generation against the registration's current
+     * generation. Allows an in-flight `DOCUMENT_START` message to commit across a single
+     * intervening `WebViewClient.onPageStarted` IPC when the validated [frameUrl] matches
+     * [lastPageStartedUrl] (ignoring `#fragment`), while rejecting messages from older pages
+     * or after further navigations.
+     */
+    fun isGenerationValidForFrame(
+        capturedGeneration: Long,
+        currentGeneration: Long,
+        frameUrl: String,
+        lastPageStartedUrl: String?,
+    ): Boolean {
+        if (currentGeneration == capturedGeneration) return true
+        if (currentGeneration != capturedGeneration + 1L) return false
+        val normalizedStart = lastPageStartedUrl?.let(BrowserUriPolicy::normalizeHttpUrl)?.substringBefore('#')
+            ?: return false
+        val normalizedFrame = BrowserUriPolicy.normalizeHttpUrl(frameUrl)?.substringBefore('#')
+            ?: return false
+        return normalizedFrame == normalizedStart
     }
 }

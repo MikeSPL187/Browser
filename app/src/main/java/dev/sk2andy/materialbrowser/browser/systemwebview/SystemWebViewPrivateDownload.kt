@@ -9,6 +9,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadFailure
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadMetadataDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseRules
+import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadRetryRules
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamEntry
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadStreamSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
@@ -66,8 +67,13 @@ internal class SystemWebViewPrivateDownloadTransfer(
     @Volatile
     private var detached = false
 
-    /** The requests of this tab's rows that may start again, by transfer id. */
-    private val retryRequests = ConcurrentHashMap<Int, SystemWebViewPrivateDownloadRequest>()
+    private data class RetryTicket(
+        val request: SystemWebViewPrivateDownloadRequest,
+        val expected: GeckoDownloadTransferMetadata,
+    )
+
+    /** The requests and approved metadata of this tab's rows that may start again, by transfer id. */
+    private val retryRequests = ConcurrentHashMap<Int, RetryTicket>()
 
     fun start(
         request: SystemWebViewPrivateDownloadRequest,
@@ -92,11 +98,15 @@ internal class SystemWebViewPrivateDownloadTransfer(
         io.shutdown()
     }
 
-    /** Lets the failed or cancelled row of [id] start again with the same [request]. */
-    private fun offerRetry(id: Int, request: SystemWebViewPrivateDownloadRequest) {
+    /** Lets the failed or cancelled row of [id] start again with the same [request] and [expected] metadata. */
+    private fun offerRetry(
+        id: Int,
+        request: SystemWebViewPrivateDownloadRequest,
+        expected: GeckoDownloadTransferMetadata,
+    ) {
         // Rows the registry stopped remembering, or the user cleared, drop their requests.
         retryRequests.keys.retainAll(DownloadRuntimeRegistry.retryableTransferIds())
-        retryRequests[id] = request
+        retryRequests[id] = RetryTicket(request = request, expected = expected)
         if (!DownloadRuntimeRegistry.offerRetry(id) { retry(id) }) retryRequests.remove(id)
         // The tab may have closed meanwhile; then close() has not seen this row.
         if (detached && forgetRetriesOnClose) forgetRetry(id)
@@ -109,8 +119,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
 
     /** Fetches the failed row [failedId] again; its row stays until the new one starts writing. */
     private fun retry(failedId: Int): Boolean {
-        val request = retryRequests[failedId]
-        if (detached || request == null) {
+        val ticket = retryRequests[failedId]
+        if (detached || ticket == null) {
             retryRequests.remove(failedId)
             val reason = if (detached && forgetRetriesOnClose) PRIVATE_CLOSED else NOT_REMEMBERED
             DownloadRuntimeRegistry.retryFailed(failedId, System.currentTimeMillis(), reason)
@@ -118,7 +128,16 @@ internal class SystemWebViewPrivateDownloadTransfer(
         }
         val id = DownloadRuntimeRegistry.nextTransferId()
         if (detached || io.isShutdown || runCatching {
-                io.execute { transfer(id, request, RetryListener, AtomicBoolean(false), replaces = failedId) }
+                io.execute {
+                    transfer(
+                        id = id,
+                        request = ticket.request,
+                        listener = RetryListener,
+                        cancelled = AtomicBoolean(false),
+                        replaces = failedId,
+                        expectedMetadata = ticket.expected,
+                    )
+                }
             }.isFailure
         ) {
             val reason = if (forgetRetriesOnClose) PRIVATE_CLOSED else NOT_REMEMBERED
@@ -138,10 +157,13 @@ internal class SystemWebViewPrivateDownloadTransfer(
         listener: GeckoDownloadTransferListener,
         cancelled: AtomicBoolean,
         replaces: Int? = null,
+        expectedMetadata: GeckoDownloadTransferMetadata? = null,
     ) {
         var entry: GeckoDownloadStreamEntry? = null
         var started = false
         var metadataAborted = false
+        var responseChanged = false
+        var approvedMetadata: GeckoDownloadTransferMetadata? = null
         val failure = try {
             val connection = connect(request, cancelled)
             try {
@@ -153,6 +175,12 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     responseContentDisposition = connection.getHeaderField("Content-Disposition"),
                 )
                 val approved = if (listener === RetryListener) {
+                    if (
+                        expectedMetadata == null ||
+                        !SystemWebViewPrivateDownloadRules.isSameRetryFile(expectedMetadata, metadata)
+                    ) {
+                        throw ResponseChangedFailure()
+                    }
                     true
                 } else {
                     SystemWebViewPrivateDownloadRules.awaitMetadataDecision(
@@ -167,6 +195,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     metadataAborted = true
                     throw MetadataAbortedFailure()
                 }
+                approvedMetadata = metadata
                 val opened = try {
                     sink.open(metadata.fileName, metadata.mimeType)
                 } catch (cause: Exception) {
@@ -215,6 +244,9 @@ internal class SystemWebViewPrivateDownloadTransfer(
             } finally {
                 connection.disconnect()
             }
+        } catch (error: ResponseChangedFailure) {
+            responseChanged = true
+            null
         } catch (error: MetadataAbortedFailure) {
             null
         } catch (error: InvalidRequestFailure) {
@@ -227,6 +259,20 @@ internal class SystemWebViewPrivateDownloadTransfer(
             if (cancelled.get()) GeckoDownloadFailure.Cancelled else GeckoDownloadFailure.Network
         }
         if (metadataAborted) return
+        if (responseChanged) {
+            if (replaces != null) {
+                retryRequests.remove(replaces)
+                DownloadRuntimeRegistry.retryFailed(
+                    id = replaces,
+                    updatedAt = System.currentTimeMillis(),
+                    retry = DownloadRetry.Unavailable(
+                        DownloadRetryUnavailable.ResponseChanged,
+                        pageUrl = request.pageUrl.takeUnless { request.isPrivate },
+                    ),
+                )
+            }
+            return
+        }
         if (failure != null) {
             runCatching { entry?.abort() }
             if (started) {
@@ -236,7 +282,7 @@ internal class SystemWebViewPrivateDownloadTransfer(
                     updatedAt = System.currentTimeMillis(),
                 )
                 notifier.cancel(id)
-                offerRetry(id, request)
+                approvedMetadata?.let { expected -> offerRetry(id, request, expected) }
             } else if (replaces != null) {
                 DownloadRuntimeRegistry.retryFailed(
                     id = replaces,
@@ -326,6 +372,8 @@ internal class SystemWebViewPrivateDownloadTransfer(
     }
 
     private class MetadataAbortedFailure : IOException()
+
+    private class ResponseChangedFailure : IOException()
 
     private class InvalidRequestFailure : IOException()
 
@@ -454,16 +502,29 @@ internal object SystemWebViewPrivateDownloadRules {
     fun sanitizeHeaderValue(value: String?): String? =
         value?.trim()?.takeIf { it.isNotEmpty() && it.none { ch -> ch == '\r' || ch == '\n' || ch == '\u0000' } }
 
+    /** Returns true only when a retry response matches the originally approved file and MIME type. */
+    fun isSameRetryFile(
+        expected: GeckoDownloadTransferMetadata,
+        actual: GeckoDownloadTransferMetadata,
+    ): Boolean = GeckoDownloadRetryRules.isSameFile(expected, actual)
+
     /**
-     * Validates an HTTP(S) referrer and enforces `no-referrer-when-downgrade` (drops `https://`
-     * referrer when the current hop is `http://`).
+     * Validates an HTTP(S) referrer and enforces `strict-origin-when-cross-origin`:
+     * drops `https://` referrers on `http://` hops, keeps full URL (minus fragment) on same-origin,
+     * and strips path/query down to origin (`scheme://host[:port]/`) on cross-origin hops.
      */
     fun sanitizeReferrer(currentUrl: String, referrer: String?): String? {
         val normalizedReferrer = BrowserUriPolicy.normalizeHttpUrl(referrer) ?: return null
         val referrerParts = BrowserUriPolicy.parseHttpParts(normalizedReferrer) ?: return null
         val currentParts = BrowserUriPolicy.parseHttpParts(currentUrl) ?: return null
         if (referrerParts.scheme == "https" && currentParts.scheme != "https") return null
-        return normalizedReferrer
+        val sameOrigin = referrerParts.scheme == currentParts.scheme &&
+            referrerParts.asciiHost == currentParts.asciiHost &&
+            referrerParts.effectivePort == currentParts.effectivePort
+        if (sameOrigin) return normalizedReferrer.substringBefore('#')
+        val defaultPort = if (referrerParts.scheme == "https") 443 else 80
+        val portSuffix = referrerParts.port?.takeIf { it != defaultPort }?.let { ":$it" }.orEmpty()
+        return "${referrerParts.scheme}://${referrerParts.asciiHost}$portSuffix/"
     }
 
     /**

@@ -575,8 +575,10 @@ internal class GeckoViewExtensionChrome(
 
     private fun clearSessionDelegates(session: GeckoSession) {
         extensions.values.forEach { extension ->
-            session.webExtensionController.setActionDelegate(extension, null)
-            session.webExtensionController.setTabDelegate(extension, null)
+            runCatching {
+                session.webExtensionController.setActionDelegate(extension, null)
+                session.webExtensionController.setTabDelegate(extension, null)
+            }
         }
     }
 

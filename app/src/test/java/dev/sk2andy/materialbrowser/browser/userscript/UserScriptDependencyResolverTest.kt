@@ -1,7 +1,12 @@
 package dev.sk2andy.materialbrowser.browser.userscript
 
+import dev.sk2andy.materialbrowser.blocking.SsrfSafeDns
+import dev.sk2andy.materialbrowser.blocking.SsrfSafeOkHttp
+import dev.sk2andy.materialbrowser.data.UserScriptDependencyClient
+import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.MessageDigest
@@ -151,6 +156,27 @@ class UserScriptDependencyResolverTest {
         assertEquals(UserScriptDependencyFailureReason.Network, (result as UserScriptDependencyResolution.Failed).reason)
         assertEquals("https://cdn.example/a.js", result.dependencyUrl)
         assertFalse(result.toString().contains("network details"))
+    }
+
+    @Test
+    fun `dependency client delegates IP validation to SsrfAddressValidator and blocks SSRF via OkHttp DNS`() {
+        val client = UserScriptDependencyClient(
+            SsrfSafeOkHttp.newClient(
+                dns = SsrfSafeDns { listOf(InetAddress.getByName("127.0.0.1")) },
+            ),
+        )
+
+        assertTrue(client.isPublicAddress(InetAddress.getByName("93.184.216.34")))
+        assertTrue(client.isPublicAddress(InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("127.0.0.1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("10.0.0.1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("fc00::1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("::ffff:127.0.0.1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("64:ff9b::127.0.0.1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("2002:0a00:0001::1")))
+        assertFalse(client.isPublicAddress(InetAddress.getByName("2001:0000::1")))
+
+        assertNull(client.fetch("https://cdn.jsdelivr.net/npm/pkg/index.js", maxBytes = 1_024))
     }
 
     private fun script(metadata: String): UserScript {

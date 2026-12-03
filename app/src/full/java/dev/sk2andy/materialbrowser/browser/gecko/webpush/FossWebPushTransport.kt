@@ -25,9 +25,7 @@ internal class FossWebPushTransport(
 ) {
     private val store = FossWebPushStore(context)
     private val mutex = Mutex()
-    private val client = OkHttpClient.Builder()
-        .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private val client = newWebSocketClient()
 
     suspend fun subscribe(
         scope: String,
@@ -51,6 +49,7 @@ internal class FossWebPushTransport(
             ) return@withContext null
 
             val session = openSession() ?: return@withContext null
+            var completedNormally = false
             try {
                 repeat(2) {
                     if (session.state.subscriptions.size >= MAX_SUBSCRIPTIONS ||
@@ -97,12 +96,12 @@ internal class FossWebPushTransport(
                         return@withContext null
                     }
                     session.state = updated
-                    session.drainPending()
+                    completedNormally = session.drainPending()
                     return@withContext subscription.copyOf()
                 }
                 null
             } finally {
-                session.close()
+                session.close(graceful = completedNormally)
             }
         }
     }
@@ -126,20 +125,10 @@ internal class FossWebPushTransport(
         withContext(Dispatchers.IO) {
             if (profileId.isEmpty()) return@withContext emptyList()
             val state = store.load()
-            val removed = state.subscriptions.filter { subscription ->
-                FossWebPushScopeRules.belongsToIsolatedProfile(subscription.scope, profileId)
-            }
-            if (removed.isEmpty()) return@withContext emptyList()
-            val removedChannels = removed.map(FossPushSubscription::channelId)
-            val pending = (state.pendingUnregister + removedChannels).distinct()
-            if (pending.size > MAX_PENDING_UNREGISTER) return@withContext null
-            val updated = state.copy(
-                subscriptions = state.subscriptions.filterNot { it.channelId in removedChannels },
-                pendingUnregister = pending,
-                deliveredVersions = state.deliveredVersions - removedChannels.toSet(),
-            )
+            val (updated, removedScopes) = removeProfileSubscriptionsFromState(state, profileId)
+            if (removedScopes.isEmpty()) return@withContext emptyList()
             if (!store.save(updated)) return@withContext null
-            removed.map(FossPushSubscription::scope)
+            removedScopes
         }
     }
 
@@ -159,10 +148,11 @@ internal class FossWebPushTransport(
             if (!store.save(updated)) return@withContext false
             val session = openSession()
             if (session != null) {
+                var completedNormally = false
                 try {
-                    session.drainPending()
+                    completedNormally = session.drainPending()
                 } finally {
-                    session.close()
+                    session.close(graceful = completedNormally)
                 }
             }
             true
@@ -191,10 +181,11 @@ internal class FossWebPushTransport(
                 null
             }
             if (session != null) {
+                var completedNormally = false
                 try {
-                    session.drainPending()
+                    completedNormally = session.drainPending()
                 } finally {
-                    session.close()
+                    session.close(graceful = completedNormally)
                 }
             }
             scopes
@@ -207,10 +198,12 @@ internal class FossWebPushTransport(
             val state = store.load()
             if (state.subscriptions.isEmpty() && state.pendingUnregister.isEmpty()) return@withContext true
             val session = openSession() ?: return@withContext false
+            var completedNormally = false
             try {
-                session.drainPending()
+                completedNormally = session.drainPending()
+                completedNormally
             } finally {
-                session.close()
+                session.close(graceful = completedNormally)
             }
         }
     }
@@ -270,7 +263,7 @@ internal class FossWebPushTransport(
             ready = true
             return session
         } finally {
-            if (!ready) session.close()
+            if (!ready) session.close(graceful = false)
         }
     }
 
@@ -375,8 +368,8 @@ internal class FossWebPushTransport(
             if (!persistChanges || store.save(updated)) state = updated
         }
 
-        fun close() {
-            socket.close(1000, "Done")
+        fun close(graceful: Boolean = true) {
+            closeSocket(socket, graceful = graceful)
             events.close()
         }
     }
@@ -413,19 +406,54 @@ internal class FossWebPushTransport(
 
     companion object {
         private const val AUTOPUSH_URL = "wss://push.services.mozilla.com/"
-        private const val OPEN_TIMEOUT_MILLIS = 10_000L
+        internal const val OPEN_TIMEOUT_MILLIS = 10_000L
         private const val HELLO_TIMEOUT_MILLIS = 10_000L
         private const val REGISTER_TIMEOUT_MILLIS = 20_000L
         private const val IDLE_DRAIN_MILLIS = 2_000L
         private const val MAX_DRAIN_MILLIS = 12_000L
         internal const val MAX_PAYLOAD_BYTES = 72 * 1_024
         private const val MAX_ENCODED_PAYLOAD_CHARS = ((MAX_PAYLOAD_BYTES + 2) / 3) * 4 + 4
-        private const val MAX_PENDING_UNREGISTER = 512
+        internal const val MAX_PENDING_UNREGISTER = 512
         private const val MAX_SUBSCRIPTIONS = 256
         private const val MAX_RECENT_VERSIONS = 10
         private const val MAX_VERSION_LENGTH = 256
         private const val PUBLIC_KEY_BYTES = 65
         private const val AUTH_SECRET_BYTES = 16
+
+        internal fun newWebSocketClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(OPEN_TIMEOUT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        internal fun closeSocket(socket: WebSocket, graceful: Boolean) {
+            if (graceful) {
+                socket.close(1000, "Done")
+            } else {
+                socket.cancel()
+            }
+        }
+
+        internal fun removeProfileSubscriptionsFromState(
+            state: FossWebPushState,
+            profileId: String,
+        ): Pair<FossWebPushState, List<String>> {
+            if (profileId.isEmpty()) return state to emptyList()
+            val removed = state.subscriptions.filter { subscription ->
+                FossWebPushScopeRules.belongsToIsolatedProfile(subscription.scope, profileId)
+            }
+            if (removed.isEmpty()) return state to emptyList()
+            val removedChannels = removed.map(FossPushSubscription::channelId)
+            val removedChannelSet = removedChannels.toSet()
+            val pending = (state.pendingUnregister + removedChannels)
+                .distinct()
+                .takeLast(MAX_PENDING_UNREGISTER)
+            val updated = state.copy(
+                subscriptions = state.subscriptions.filterNot { it.channelId in removedChannelSet },
+                pendingUnregister = pending,
+                deliveredVersions = state.deliveredVersions - removedChannelSet,
+            )
+            return updated to removed.map(FossPushSubscription::scope)
+        }
 
         internal fun decodePayload(raw: String?): DecodedPayload {
             if (raw == null) return DecodedPayload.Valid(null)

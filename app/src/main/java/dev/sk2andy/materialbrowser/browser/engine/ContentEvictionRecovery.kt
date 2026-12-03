@@ -49,19 +49,37 @@ internal class ContentEvictionRecovery(
         return EvictionKillAction.RecoverImmediately
     }
 
+    /**
+     * Called when an evicted session becomes active or triggers immediate active recovery.
+     * Returns `true` iff the session was evicted and should be recovered now.
+     */
     fun onActivated(): Boolean {
         if (!isEvicted) return false
         isEvicted = false
         return true
     }
 
+    /**
+     * Called when an explicit navigation, reload, or state restore begins on an evicted session
+     * outside of tab activation. Clears [isEvicted] while preserving active OOM-loop timestamps.
+     */
     fun onManualLoadOrRestoreStarted() {
         isEvicted = false
     }
 
-    fun onRecoveredStableLoad() {
+    /**
+     * Called when a page finishes loading without error. Clears [isEvicted], and only clears
+     * active OOM-loop timestamps once the most recent active kill has aged past
+     * [activeRecoveryWindowMillis] so pages that OOM shortly after `load` still escalate to crash.
+     */
+    fun onRecoveredStableLoad(nowElapsedMillis: Long? = null) {
         isEvicted = false
-        immediateActiveKillTimestamps.clear()
+        if (nowElapsedMillis != null) {
+            val lastKill = immediateActiveKillTimestamps.lastOrNull()
+            if (lastKill != null && nowElapsedMillis - lastKill > activeRecoveryWindowMillis) {
+                immediateActiveKillTimestamps.clear()
+            }
+        }
     }
 
     fun reset() {

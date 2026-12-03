@@ -163,6 +163,110 @@ class UserScriptInjectionTest {
         assertNull(UserScriptInjection.sources(unresolved))
     }
 
+    @Test
+    fun `document-end user source re-checks URL match and exclude rules while document-start does not`() {
+        val docStartSources = requireNotNull(UserScriptInjection.sources(script(body = "window.start = true;")))
+        assertFalse(docStartSources.userSource.contains("const __candyMatchUrl = __candyUrl.split(\"#\", 1)[0];"))
+
+        val docEndScript = (UserScriptParser.parse(
+            id = "doc-end-id",
+            source = """
+                // ==UserScript==
+                // @name Document end check
+                // @match https://*.example.com/articles/*
+                // @exclude https://*.example.com/articles/private/*
+                // @run-at document-end
+                // ==/UserScript==
+                window.end = true;
+            """.trimIndent(),
+        ) as UserScriptParseResult.Accepted).script
+        val docEndSources = requireNotNull(UserScriptInjection.sources(docEndScript))
+
+        assertTrue(docEndSources.userSource.startsWith("if (this[\"__candy_userscript_allowed:doc-end-id\"] !== true) throw 0;"))
+        assertTrue(docEndSources.userSource.contains("const __candyMatchUrl = __candyUrl.split(\"#\", 1)[0];"))
+        assertTrue(docEndSources.userSource.contains("some(__candyTestMatch)"))
+        assertTrue(docEndSources.userSource.contains("some(__candyTestFullUrl)"))
+        assertTrue(docEndSources.userSource.indexOf("some(__candyTestFullUrl)") < docEndSources.userSource.indexOf("window.end = true;"))
+        assertFalse(docEndSources.userSource.contains("catch"))
+    }
+
+    @Test
+    fun `rebuilding user source reflects GM_setValue mutations and clearValues resets`() {
+        val valueScript = (UserScriptParser.parse(
+            id = "value-script",
+            source = """
+                // ==UserScript==
+                // @name Value script
+                // @match https://example.com/*
+                // @grant GM_getValue
+                // @grant GM_setValue
+                // ==/UserScript==
+                window.val = GM_getValue("theme", "light");
+            """.trimIndent(),
+        ) as UserScriptParseResult.Accepted).script
+
+        val initial = requireNotNull(UserScriptInjection.sources(valueScript, emptyMap()))
+        assertFalse(initial.userSource.contains("dark"))
+
+        val afterSet = requireNotNull(
+            UserScriptInjection.sources(valueScript, mapOf("theme" to "\"dark\"")),
+        )
+        assertTrue(afterSet.userSource.contains("\"theme\""))
+        assertTrue(afterSet.userSource.contains("dark"))
+
+        val afterClear = requireNotNull(UserScriptInjection.sources(valueScript, emptyMap()))
+        assertFalse(afterClear.userSource.contains("dark"))
+    }
+
+    @Test
+    fun `generation check allows in-flight DOCUMENT_START across single matching onPageStarted and rejects stale URLs or extra hops`() {
+        // Exact generation match always passes.
+        assertTrue(
+            UserScriptRuntimeRules.isGenerationValidForFrame(
+                capturedGeneration = 3L,
+                currentGeneration = 3L,
+                frameUrl = "https://example.com/articles/1",
+                lastPageStartedUrl = null,
+            ),
+        )
+        // Single intervening onPageStarted for the same URL (ignoring #fragment) allows in-flight DOCUMENT_START.
+        assertTrue(
+            UserScriptRuntimeRules.isGenerationValidForFrame(
+                capturedGeneration = 3L,
+                currentGeneration = 4L,
+                frameUrl = "https://example.com/articles/1#top",
+                lastPageStartedUrl = "https://example.com/articles/1",
+            ),
+        )
+        // Single intervening onPageStarted for a different URL rejects the previous page's message.
+        assertFalse(
+            UserScriptRuntimeRules.isGenerationValidForFrame(
+                capturedGeneration = 3L,
+                currentGeneration = 4L,
+                frameUrl = "https://example.com/articles/1",
+                lastPageStartedUrl = "https://example.com/articles/2",
+            ),
+        )
+        // Missing startingUrl rejects across generation bump.
+        assertFalse(
+            UserScriptRuntimeRules.isGenerationValidForFrame(
+                capturedGeneration = 3L,
+                currentGeneration = 4L,
+                frameUrl = "https://example.com/articles/1",
+                lastPageStartedUrl = null,
+            ),
+        )
+        // Multiple generation bumps reject even if the URL matches (e.g., repeated same-URL reloads).
+        assertFalse(
+            UserScriptRuntimeRules.isGenerationValidForFrame(
+                capturedGeneration = 3L,
+                currentGeneration = 5L,
+                frameUrl = "https://example.com/articles/1",
+                lastPageStartedUrl = "https://example.com/articles/1",
+            ),
+        )
+    }
+
     private fun script(
         body: String,
         name: String = "Injection test",
