@@ -26,4 +26,12 @@
         <item name="android:windowSplashScreenBackground">#FF000000</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_art</item>
     </style>
+
+    <style name="Theme.Vola.AutofillUnlock" parent="Theme.MaterialBrowser">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
 </resources>

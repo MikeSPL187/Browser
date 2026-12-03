@@ -2620,4 +2620,14 @@
     <string name="v5_diagnostics_crashes_empty">Локальных отчётов о сбоях нет.</string>
     <string name="v5_diagnostics_crashes_clear">Очистить отчёты</string>
     <string name="v5_diagnostics_crashes_cleared">Отчёты о сбоях очищены</string>
+
+    <!-- Wave 4 PR-W4.5 -->
+    <string name="autofill_service_label">Пароли Vola</string>
+    <string name="autofill_unlock_title">Открыть пароли Vola</string>
+    <string name="autofill_unlock_subtitle">Коснитесь для входа и автозаполнения</string>
+    <string name="autofill_no_username">Сохранённый пароль</string>
+    <string name="passwords_system_autofill_title">Системное автозаполнение</string>
+    <string name="passwords_system_autofill_enabled">Включено для приложений и браузеров</string>
+    <string name="passwords_system_autofill_disabled">Использовать пароли Vola в других приложениях</string>
+    <string name="passwords_system_autofill_unavailable">Настройки системного автозаполнения недоступны на этом устройстве</string>
 </resources>

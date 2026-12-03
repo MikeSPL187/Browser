@@ -18,7 +18,6 @@ internal fun TabOverview(
     onNewPrivateTab: () -> Unit = onNewTab,
     onEntryHeroStarted: (Boolean) -> Unit,
     onEntryHeroCompleted: () -> Unit,
-    onHeroPagerSnapshotObserved: ((HeroPagerSnapshotObservation) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BrowserTabOverviewV5(

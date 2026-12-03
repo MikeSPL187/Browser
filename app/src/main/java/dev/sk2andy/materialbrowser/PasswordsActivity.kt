@@ -53,9 +53,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.Settings
+import android.view.autofill.AutofillManager
 import androidx.activity.result.contract.ActivityResultContracts
 import dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport
 import dev.sk2andy.materialbrowser.browser.credentials.PasswordImportFile
@@ -191,6 +194,8 @@ internal class PasswordsViewModel : ViewModel() {
      */
     var leakJob: Job? = null
     var statusBeforeCheck = LeakCheckStatus.Off
+    var systemAutofillSupported by mutableStateOf(false)
+    var systemAutofillEnabled by mutableStateOf(false)
 }
 
 /**
@@ -252,6 +257,7 @@ class PasswordsActivity : FragmentActivity() {
         super.onResume()
         CredentialVaultSession.lockIfExpired(vault)
         SensitiveClipboard.clearIfExpired(this)
+        refreshSystemAutofillState()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -351,6 +357,8 @@ class PasswordsActivity : FragmentActivity() {
                         busy = model.busy,
                         onTurnOff = ::eraseVault,
                         onExport = ::startExport,
+                        systemAutofillEnabled = model.systemAutofillEnabled,
+                        onSystemAutofill = if (model.systemAutofillSupported) ::openSystemAutofillSettings else null,
                     )
                 }
                 PasswordsRoute.Import -> {
@@ -530,6 +538,27 @@ class PasswordsActivity : FragmentActivity() {
     private fun openSite(origin: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(origin)).setPackage(packageName)
         runCatching { startActivity(intent) }
+    }
+
+    private fun refreshSystemAutofillState() {
+        val manager = getSystemService(AutofillManager::class.java)
+        model.systemAutofillSupported = manager?.isAutofillSupported == true
+        model.systemAutofillEnabled = manager?.hasEnabledAutofillServices() == true
+    }
+
+    private fun openSystemAutofillSettings() = use {
+        val manager = getSystemService(AutofillManager::class.java)
+        if (manager == null || !manager.isAutofillSupported) return@use
+        val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, R.string.passwords_system_autofill_unavailable, Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Runs a screen action on the open vault and keeps it open for another five minutes. */

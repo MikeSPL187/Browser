@@ -5,65 +5,49 @@
 
 - кто что делает прямо сейчас — доска в описании [#80](https://github.com/MikeSPL187/Browser/issues/80);
 - все решения владельца — [`decisions.md`](decisions.md); приёмы и ограничения среды — [`environment-notes.md`](environment-notes.md);
-- история до 2026-10-06 (все PR #1–#120) — [`history/status-to-2026-10-06.md`](history/status-to-2026-10-06.md); 2026-10-07 — 2026-10-16 (v5 V0–V22 по шагам, обход экранов, ночной smoke) — [`history/status-2026-10-07-to-16.md`](history/status-2026-10-07-to-16.md);
+- история до 2026-10-06 (все PR #1–#120) — [`history/status-to-2026-10-06.md`](history/status-to-2026-10-06.md); 2026-10-07 — 2026-10-16 (v5 V0–V22 по шагам, обход экранов, ночной smoke) — [`history/status-to-2026-10-07-to-16.md`](history/status-to-2026-10-07-to-16.md);
 - очередь работ — [`ROADMAP.md`](ROADMAP.md) (раздел 2), исследование v2 — [`research-2026-10.md`](research-2026-10.md) и PR #118;
 - инструменты Claude в репозитории (навыки, предохранители, правила по разделам) — [`claude-tooling.md`](claude-tooling.md);
 - **план v5 (AAA): решения владельца 2026-10-10, бюджеты, функции, дорожная карта V0–V29 — [`plan-v5.md`](plan-v5.md).**
 
-_Обновлено: 2026-12-01 23:27 МСК (Волна 0 AAA-аудита 2026-12-01: актуализация `STATUS.md`, `CLAUDE.md`, `AGENTS.md`, `README.md` под `v0.5.0` и удаление v4; для всех 6 PR Волны 0 `#639–#644` от `main` достигнут 100% зелёный CI)._
-
-## Сессии
-
-- **Волна 0 AAA-аудита (2026-12-01)** — открывает 6 тематических PR (`PR-W0.1..PR-W0.6`) поверх `origin/main` для разблокировки CI/зависимостей, быстрых правок v5 UI/UX, отключения мёртвого JS/фона, усиления безопасности/жизненного цикла и синхронизации документации.
-- **Автономная сессия (2026-12-01)** — починила Sync CI (#632, Go 1.27.2 → 1.27.4) и закрыла Этап 3 (#633–#637, `V-18..V-55`) и Этап 4 (#638, `V-56..V-73`) кросс-модельного аудита.
+_Обновлено: 2026-12-03 02:33 МСК (все 5 волн AAA-аудита 2026-12-01 и GeckoView 161.0 завершены: `#631`, `#639–#664`; Vola готова к релизу **1.0** по слову владельца)._
 
 ## Сейчас на `main`
 
-- **Vola 0.5.0** (#620, `gradle.properties`: `0.5.0`) — последний опубликованный выпуск. Интерфейс v5 — единственный UI на телефоне и планшете; прежний код v4 и флаг `ui.v5` удалены (#616–#619).
-- **Кросс-модельный аудит (Этапы 1–4) — закрыт целиком:**
-  - Этапы 1–2 (`ab0851a68`): 12 коммитов R1–R4 и 22 находки (`V-01..V-17`, `V-26`, `V-27`, `V-36`, `V-45`).
-  - Sync CI (#632): `golang:1.27.2-alpine3.23` → `1.27.4-alpine3.23` (`govulncheck` — 0 уязвимостей).
-  - Этап 3 (#633–#637, 33 Medium `V-18..V-55`): безопасность и навигация (#633), приватность/пароли/загрузки (#634), архитектура/жизненный цикл/чистка `:shared` (#635), память/фоновый I/O/отмена HTTP/гонки (#636), сборка/CI/тесты (#637).
-  - Этап 4 (#638, 18 Low `V-56..V-73`): `Locale.ROOT` для протоколов/хостов/схем/заголовков, удаление мёртвых v4-строк `onboarding_*`, исправление `release_smoke.py`, актуализация `shared/README.md`, `LocaleRootSafetyTest`.
-- **Гейты качества в CI ([`.github/workflows/build.yml`](../../.github/workflows/build.yml)):** `quality_gates.py`, `testFullDebugUnitTest`, `testSystemwebviewDebugUnitTest`, `:shared:testDebugUnitTest`, `lintFullDebug`, `lintSystemwebviewDebug`, размер APK (`±200 КБ`), холодный старт и кадры, память (пока warning — калибровка), видео сценариев для UI-PR, обход экранов (en/ru, светлая/тёмная, шрифт 100/200 %, v5 в книжной и альбомной).
-- **Движок по сборкам (#500 п. 4, #504–#510):** код GeckoView — только в `src/full` (`browser/gecko`, мосты `org.mozilla.geckoview`, тесты — `testFull`/`androidTestFull`); порт движка — `browser/engine`; `main` создаёт объекты Gecko только через `engineFlavor` своей сборки. Сборка System WebView компилируется без GeckoView.
-- **`androidTest` ([`.github/workflows/instrumented.yml`](../../.github/workflows/instrumented.yml)):** на `main` сейчас 9 матричных задач (шарды `0..7` + `video`, эмулятор API 35), ночью полный прогон Gecko и обход на WebView; храповик [`scripts/ci/instrumented-baseline.txt`](../../scripts/ci/instrumented-baseline.txt).
-- **Проверка sha256 зависимостей (`gradle/verification-metadata.xml`):** сборка падает на артефакте без записанной суммы (`environment-notes.md`).
-
-## Открытые PR
-
-- **Волна 0 (аудит 2026-12-01, 100% зелёный CI, ожидают подтверждения слияния владельцем):** `#639` (PR-W0.1: `verification-metadata.yml` и `instrumented.yml`), `#640` (PR-W0.2: v5 UI/UX), `#641` (PR-W0.3: мёртвый JS / WebPush / CandySync), `#642` (PR-W0.4: безопасность и жизненный цикл), `#643` (PR-W0.5: приватные вкладки / `BrowserSessionStore` / загрузки / офлайн «Читать позже»), `#644` (PR-W0.6: синхронизация документации).
-- **Зависимости и вспомогательные PR:** `#622` (screenshots, с конфликтами), `#623`/`#624`/`#626`/`#630` (Dependabot), `#631` (GeckoView 161.0).
-
-## Идёт сейчас
-
-- **Волна 0 (аудит 2026-12-01):** шесть тематических PR от `origin/main` (автоматизация `verification-metadata.xml` + `build-apks`/таймаут в `instrumented.yml`, быстрые правки v5 UI/UX, отключение мёртвого JS/WebPush-рантайма/CandySync, харденинг безопасности/жизненного цикла, сохранение приватных вкладок при пересоздании/`BrowserSessionStore`/throttling загрузок/офлайн «Читать позже», синхронизация документации).
-- **#500 (ядро):** п. 4 сделан. П. 3: цепочка #512–#531 слита — из `BrowserController` вынесено больше 30 подсистем с JVM-тестами (сейчас `13 566` строк, `size-baseline.json`). Остальное сцеплено со вкладками и профилями — сначала нужен порт вкладок/профилей. П. 5: `MainActivity.onCreate` разрезан (#535); п. 1–2 — по слову владельца.
-- **Прошлые аудиты закрыты:** экранный аудит 20.10 (#537), аудит 18.10 (`audit-2026-10-18-register.md`), TalkBack в полях v5 (#539), кросс-модельный аудит Этапы 1–4 (#632–#638).
-- **PiP с YouTube на Android 17:** 6 из 10 тестов падают на API 37 — среда (декодер эмулятора), разбор в #80.
+- **Vola 0.5.0** (#620, `gradle.properties`: `0.5.0`) — последний опубликованный тег; на `main` полностью влиты **Волны 0–4** AAA-рефакторинга и **GeckoView 161.0** (`#631`, `#639–#664`, 27 зелёных PR подряд):
+  - **Волна 0 (`#639–#644`) и `#631`:** GeckoView 161.0 (`161.0.20261118180411`), автоматизация `verification-metadata.yml`, разделение сборки APK в `instrumented.yml`, dynamic toolbar, удаление мёртвого JS/WebPush-рантайма, харденинг жизненного цикла, пересоздания приватных вкладок и офлайн «Читать позже».
+  - **Волна 1 (`#645–#649`, производительность):** уменьшение APK/R8 и `isMinifyEnabled = true` для `benchmark`, ленивый `GeckoRuntime` и фоновый старт, лимиты резидентности вкладок и `RGB_565` LRU превью, оптимизация JS-блокировщика, устранение перекомпозиций при прокрутке.
+  - **Волна 2 (`#650–#654`, движок, загрузки и безопасность):** нативный Gecko ETP + Strict + PrivacyXRay, `DownloadForegroundService` (`dataSync`) с паузой/докачкой (`Range`/`ETag`), восстановление Gecko при LMK `onKill` и разрешения Web Platform / `optgroup` / mTLS, ограниченный Safe Browsing / основа Ed25519 OTA / `CryptoObject` для хранилища паролей, изоляция мостов и приватного режима WebView.
+  - **Волна 3 (`#655–#659`, архитектура и синхронизация):** удалено ~24 тыс. строк мёртвого кода v4, `SiteCapsules` и `CandyTrail` (`#658`), `BrowserController` разбит на 5 координаторов с `BrowserDispatchers` (`#659`), `BrowserSessionStore` переведён на singleton с debounce I/O и чисткой границ engine-порта (`#657`), усилена WebDAV v2 E2EE-синхронизация и удалён legacy CandySync (`#656`), защищён Go sync-сервер (`#655`).
+  - **Волна 4 (`#660–#664`, финальная AAA-полировка Safari/Zen и Vola 1.0):**
+    - `#662` (`PR-W4.1`): корневая `VolaV5Theme` (`V5ActivityRoot`) во всех 6 Activity, реактивный `V5Motion`, полная очистка legacy-поверхностей (`SnoozeTabDialog`, `BrowserViewport`, `ReaderStudioScreen`, удаление `BlankTabModeMorph`), паритет доступности (`largeTitle` 1.5× cap, узкие сетки при `≥ 180%`, `v5IconSize`).
+    - `#660` (`PR-W4.2`): zero-alloc `V5Shapes`, draw-phase `V5BarColorState` / `LoadingLine` / `OverviewHero`, 1:1 свайп в обзор и `PredictiveBackHandler` (`TabOverview`, `AddressEditor`, `ReaderStudio`), OKLab-синхронизация `theme-color`, edge-to-edge `mandatorySystemGestures` + `systemGestureExclusion`.
+    - `#661` (`PR-W4.3`): `V5WindowSizeClass` без новых зависимостей, выбор верхней/нижней адресной строки, планшетный интерфейс (`V5TabletChrome`: верхняя панель, полоса вкладок, боковая панель, Split View).
+    - `#664` (`PR-W4.4`): управление папками избранного, двухдвижковый Readability + TTS `AudioFocus`/`MediaSession`, приватный офлайн-голос в адресной строке, «Недавно закрытые вкладки», контекстное меню карточки, кросс-профильный поиск, подсказки и фавиконки омнибокса, настройки автообновлений и локальный просмотр `CrashJournal`.
+    - `#663` (`PR-W4.5`): системный Android `AutofillService` (`SEC-08`, без Google Play Services, fail-closed на смешанных/non-HTTPS узлах), релизный CI (`lintFullRelease`, R8 `mapping.txt` в артефактах, динамический запуск Python-тестов, расширение `SOURCE_ROOTS` на `full`/`systemwebview`/`:shared`), удаление мёртвого `TabOverview.kt` и синхронизация `STATUS.md`.
+- **Порог размеров (`scripts/ci/size-baseline.json`):** `MainActivity.kt` — `1810` строк, `BrowserController.kt` — `9676` строк (снижено с `13 566`), `BrowserScreen.kt` — `1592` строки (снижено с `1824`); мёртвый `TabOverview.kt` удалён.
+- **Гейты качества в CI ([`.github/workflows/build.yml`](../../.github/workflows/build.yml)):** `quality_gates.py` (покрывает `main`, `full`, `systemwebview`, `:shared`), динамический запуск скрипт-тестов, `verifyNoPlayServicesDependencies`, `verifySystemWebViewReleaseDependencies`, unit-тесты (`full`, `systemwebview`, `:shared`), `lintFullDebug`/`lintSystemwebviewDebug`, релизный `lintFullRelease` и приватные артефакты R8 `mapping.txt`, бюджет размера APK (`±200 КБ`), холодный старт, кадры, память (калибровка), видео UI-сценариев и обход экранов.
+- **Движок по сборкам (#500 п. 4, #504–#510):** GeckoView — только в `src/full` (`browser/gecko`, `testFull`/`androidTestFull`); System WebView компилируется и проходит CI без GeckoView и Google Play Services.
+- **`androidTest` ([`.github/workflows/instrumented.yml`](../../.github/workflows/instrumented.yml)):** матрица шардов `0..7` + `video` на API 35, ночной полный прогон Gecko и обход WebView; храповик [`scripts/ci/instrumented-baseline.txt`](../../scripts/ci/instrumented-baseline.txt).
+- **Проверка sha256 зависимостей (`gradle/verification-metadata.xml`):** все внешние зависимости закреплены суммами (`environment-notes.md`).
 
 ## Действующие решения (полный журнал — [`decisions.md`](decisions.md))
 
-- **Принципы Apple — строго (2026-10-14):** качество на уровне Apple; семь принципов — в [`CLAUDE.md`](../../CLAUDE.md).
-- **Сливать PR:** только по слову владельца (исключения из [`decisions.md`](decisions.md) — в [`CLAUDE.md`](../../CLAUDE.md)); релиз — тоже по его слову; сборку выпуска после разрешённого слияния запускает CI.
-- **Дизайн v5 (2026-10-10, единый UI с `v0.5.0`):** ориентиры Safari > Zen > Brave > Chrome; единственный интерфейс на телефоне и планшете (v4 и флаг `ui.v5` удалены в #616–#619); тёмная тема тёмно-серая, Inter, панель в цвете сайта; профили вместо пространств; WebView — режим поддержки; бюджеты качества и видео в UI-PR. Прежние решения (чистый чёрный, «Рама»/«Воздух», П8, палитры) сняты.
+- **Принципы Apple — строго (2026-10-14):** семь принципов в [`CLAUDE.md`](../../CLAUDE.md).
+- **Сливать PR и публиковать релизы:** только по слову владельца (исключения из [`decisions.md`](decisions.md) — в [`CLAUDE.md`](../../CLAUDE.md)).
+- **Дизайн v5 (единый UI с `v0.5.0`):** ориентиры Safari > Zen > Brave > Chrome; тёмная тема тёмно-серая, Inter, панель в цвете сайта, профили вместо пространств; WebView — режим поддержки; бюджеты качества и видео в UI-PR.
 - Safe Browsing и локальный список опасных сайтов — всегда включены, без переключателя.
-- Сторонняя открытая библиотека для KDBX допустима; без телеметрии и сторонних SDK.
+- Без Google Play Services, телеметрии и сторонних закрытых SDK.
 
 ## Следующие шаги
 
-1. Дождаться подтверждения владельца и влить 6 зелёных PR Волны 0 (`#639–#644`), затем разблокировать и влить `#631` (GeckoView 161.0) и Dependabot PR (`#623`, `#624`, `#626`, `#630`).
-2. Следующие волны аудита 2026-12-01 (после Волны 0): архитектура, производительность (`isMinifyEnabled = true` для `benchmark`, перегенерация `baseline-prof.txt`), CI (`mapping.txt`, `lintRelease`) и безопасность.
-3. Владелец (по желанию): ручная проверка «Своего сервера» WebDAV с Nextcloud (чек-лист в #411), голос TalkBack в полях v5.
-4. Гейт памяти: перевод `memory_budget.py compare` на `--enforce` в [`.github/workflows/performance.yml`](../../.github/workflows/performance.yml).
-5. **Модернизация движка без форка** — идеи записаны, решение владельца позже ([`research/engine-modernization.md`](research/engine-modernization.md)).
+1. По подтверждению владельца подготовить и опубликовать релиз **Vola 1.0** (`gradle.properties`, `release-notes/1.0.0.md`, проверка подписанных APK и R8 `mapping.txt` артефактов, 7 зелёных ночных прогонов `instrumented.yml`).
+2. Перевести гейт памяти `memory_budget.py compare` в `--enforce` в [`.github/workflows/performance.yml`](../../.github/workflows/performance.yml) после калибровки на R8.
+3. Ручные проверки на устройстве (по желанию владельца): системный `AutofillService` в стороннем приложении и браузере, верхняя/нижняя панель и планшетная раскладка, WebDAV с Nextcloud (#411), TalkBack в полях v5.
+4. **PiP с YouTube на Android 17:** 6 из 10 тестов на API 37 падают из-за декодера эмулятора (разбор в #80).
 
-## Подпись и дизайн (кратко)
+## Подпись, дизайн и среда
 
-- Ключи Preview и релиза у владельца, в git их нет; секреты в Actions добавлены. Подробно — [`signing.md`](signing.md).
-- Холст v5 — исходник [`design/canvas-v5/index.html`](design/canvas-v5/index.html) (открывается в браузере).
-
-## Среда — главное (остальное — [`environment-notes.md`](environment-notes.md))
-
-- В локальной/облачной среде (включая Termux ARM64) нет Android SDK и эмулятора; сборку и тесты проверяет CI.
-- Перед пушем: `bash scripts/ci/preflight.sh --fast` (проверяет все `quality_gates.py`, скрипт-тесты, `test_translations.py` и `node --test scripts/*.test.mjs`).
+- Ключи Preview и релиза у владельца, в git их нет; секреты настроены в Actions ([`signing.md`](signing.md)).
+- Холст v5 — [`design/canvas-v5/index.html`](design/canvas-v5/index.html).
+- Локально на Android/Termux нет Android SDK и эмулятора — перед пушем запускать `bash scripts/ci/preflight.sh --fast`, сборку/тесты/lint проверяет GitHub Actions ([`environment-notes.md`](environment-notes.md)).

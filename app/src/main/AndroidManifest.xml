@@ -232,6 +232,26 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <service
+            android:name=".autofill.VolaAutofillService"
+            android:exported="true"
+            android:label="@string/autofill_service_label"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/vola_autofill_service" />
+        </service>
+
+        <activity
+            android:name=".autofill.VolaAutofillUnlockActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.Vola.AutofillUnlock" />
+
         <receiver
             android:name=".CandySearchWidgetProvider"
             android:exported="false"

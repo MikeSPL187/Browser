@@ -145,6 +145,10 @@ internal fun PasswordsListV5(
     onTurnOff: () -> Unit,
     /** «Export passwords» after the warning; null hides the row. */
     onExport: (() -> Unit)? = null,
+    /** Whether Vola is currently selected as the Android system autofill service. */
+    systemAutofillEnabled: Boolean = false,
+    /** Opens Android's system autofill service chooser; null hides the row when unsupported. */
+    onSystemAutofill: (() -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var erasing by remember { mutableStateOf(false) }
@@ -194,6 +198,23 @@ internal fun PasswordsListV5(
                                 enabled = !busy,
                                 onClick = { exporting = true },
                                 modifier = Modifier.testTag(PasswordsTestTags.Export),
+                            )
+                        }
+                        if (onSystemAutofill != null) {
+                            V5ListRow(
+                                title = stringResource(R.string.passwords_system_autofill_title),
+                                subtitle = stringResource(
+                                    if (systemAutofillEnabled) {
+                                        R.string.passwords_system_autofill_enabled
+                                    } else {
+                                        R.string.passwords_system_autofill_disabled
+                                    },
+                                ),
+                                icon = V5RowIcon(VolaIcons.Key, V5Tile.Teal),
+                                trailing = V5RowTrailing.Chevron,
+                                enabled = !busy,
+                                onClick = onSystemAutofill,
+                                modifier = Modifier.testTag(PasswordsTestTags.SystemAutofill),
                             )
                         }
                     }
