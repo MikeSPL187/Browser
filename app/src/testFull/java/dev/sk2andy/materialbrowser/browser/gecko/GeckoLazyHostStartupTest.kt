@@ -180,7 +180,7 @@ class GeckoLazyHostStartupTest {
         }
         binding1.probeTextInputOcclusion(
             viewportRect = BrowserViewportRect(0f, 0f, 100f, 200f),
-            mode = TextInputOcclusionProbeMode.Initial,
+            mode = TextInputOcclusionProbeMode.FocusedTextInput,
         ) { result ->
             occlusionResult = result
         }
