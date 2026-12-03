@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.translation.PageTranslationError
@@ -35,6 +36,9 @@ import dev.sk2andy.materialbrowser.ui.v5.V5TranslationSettingsState
 internal fun BrowserTranslationSettingsV5(controller: BrowserController, onBack: () -> Unit) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
+    val errorLanguage = stringResource(R.string.v5_translate_error_language)
+    val errorGeneric = stringResource(R.string.v5_translate_error)
+    val errorDownload = stringResource(R.string.v5_translate_error_download)
     val models = controller.onDeviceTranslation.models
     var offer by rememberV5Preference(V5TranslateOfferSetting)
     val intoCode = rememberV5TranslateInto().ifEmpty { locale.language }
@@ -71,12 +75,8 @@ internal fun BrowserTranslationSettingsV5(controller: BrowserController, onBack:
                 val setting = if (never) TranslationLanguageSetting.Never else TranslationLanguageSetting.Offer
                 models.setLanguageSetting(code, setting) { result ->
                     if (result is PageTranslationResult.Failed) {
-                        val res = if (result.error == PageTranslationError.Unsupported) {
-                            R.string.v5_translate_error_language
-                        } else {
-                            R.string.v5_translate_error
-                        }
-                        V5Feedback.show(context, context.getString(res))
+                        val message = if (result.error == PageTranslationError.Unsupported) errorLanguage else errorGeneric
+                        V5Feedback.show(context, message)
                     }
                     settingsRead++
                 }
@@ -86,12 +86,8 @@ internal fun BrowserTranslationSettingsV5(controller: BrowserController, onBack:
                 models.download(code) { result ->
                     downloading = downloading - code
                     if (result is PageTranslationResult.Failed) {
-                        val res = if (result.error == PageTranslationError.Unsupported) {
-                            R.string.v5_translate_error_language
-                        } else {
-                            R.string.v5_translate_error_download
-                        }
-                        V5Feedback.show(context, context.getString(res))
+                        val message = if (result.error == PageTranslationError.Unsupported) errorLanguage else errorDownload
+                        V5Feedback.show(context, message)
                     }
                     listed++
                 }
@@ -99,12 +95,8 @@ internal fun BrowserTranslationSettingsV5(controller: BrowserController, onBack:
             onDelete = { code ->
                 models.delete(code) { result ->
                     if (result is PageTranslationResult.Failed) {
-                        val res = if (result.error == PageTranslationError.Unsupported) {
-                            R.string.v5_translate_error_language
-                        } else {
-                            R.string.v5_translate_error
-                        }
-                        V5Feedback.show(context, context.getString(res))
+                        val message = if (result.error == PageTranslationError.Unsupported) errorLanguage else errorGeneric
+                        V5Feedback.show(context, message)
                     }
                     listed++
                 }
