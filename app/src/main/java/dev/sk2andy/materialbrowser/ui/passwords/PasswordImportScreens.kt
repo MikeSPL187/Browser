@@ -7,7 +7,7 @@ import dev.sk2andy.materialbrowser.shared.credentials.ImportConflict
 internal enum class PasswordImportSource { Chrome, Firefox, Samsung, Managers, File }
 
 /** Why a picked file brought nothing in. */
-internal enum class PasswordImportProblem { NotAnExport, Encrypted, TooLarge, NotText, Unreadable, NoLogins, Failed }
+internal enum class PasswordImportProblem { NotAnExport, Encrypted, TooLarge, NotText, Unreadable, NoLogins, ProfileUnavailable, Failed }
 
 /**
  * What an import did, for the result screen: counts and ids, and only the file's own passwords for
@@ -97,6 +97,7 @@ internal fun PasswordImportProblem.message(): Int = when (this) {
     PasswordImportProblem.NotText -> R.string.passwords_import_not_text
     PasswordImportProblem.Unreadable -> R.string.passwords_import_unreadable
     PasswordImportProblem.NoLogins -> R.string.passwords_import_no_logins
+    PasswordImportProblem.ProfileUnavailable -> R.string.passwords_import_profile_unavailable
     PasswordImportProblem.Failed -> R.string.passwords_import_failed
 }
 

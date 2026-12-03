@@ -50,6 +50,16 @@ class AppDataTransferLockTest {
     }
 
     @Test
+    fun `isActive fails closed when an existing lock file is corrupt or unreadable`() {
+        val stateDir = temporaryFolder.newFolder("corrupt-transfer-state")
+        val lock = java.io.File(stateDir, "app_data_transfer.lock")
+        lock.writeText("corrupted-without-pid\n")
+
+        assertTrue(AppDataTransferLock.isActive(stateDir, "io.github.mikespl187.vola"))
+        assertTrue(lock.exists())
+    }
+
+    @Test
     fun `isActive fast-paths without creating state directory when no lock file exists`() {
         val missingDir = java.io.File(temporaryFolder.root, "absent-transfer-state")
         assertFalse(missingDir.exists())

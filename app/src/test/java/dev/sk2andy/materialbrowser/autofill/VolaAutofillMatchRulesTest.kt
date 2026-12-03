@@ -7,6 +7,7 @@
 package dev.sk2andy.materialbrowser.autofill
 
 import dev.sk2andy.materialbrowser.shared.credentials.VaultLogin
+import dev.sk2andy.materialbrowser.shared.credentials.VaultLoginHint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,22 +38,40 @@ class VolaAutofillMatchRulesTest {
     )
 
     @Test
-    fun `matches exact and registrable HTTPS domains with exact prioritized over subdomain`() {
+    fun `matches only exact HTTPS host and port and rejects cross-subdomain or cross-port logins`() {
         val exactOld = login("1", "https://login.example.com", "exact@example.com", lastUsedAtMillis = 10L)
+        val exactDefaultPort = login("1b", "https://login.example.com:443", "exact443@example.com", lastUsedAtMillis = 20L)
+        val differentPort = login("1c", "https://login.example.com:8443", "port8443@example.com", lastUsedAtMillis = 999L)
         val rootRecent = login("2", "https://example.com", "root@example.com", lastUsedAtMillis = 999L)
+        val siblingSubdomain = login("2b", "https://user-content.example.com", "sibling@example.com", lastUsedAtMillis = 999L)
         val otherSite = login("3", "https://evil-example.com", "evil@example.com", lastUsedAtMillis = 1000L)
         val suffixSpoof = login("4", "https://example.com.attacker.net", "spoof@example.com")
 
         val target = AutofillMatchRules.resolveWebTarget("login.example.com", "https")
         assertNotNull(target)
         assertEquals("login.example.com", target!!.host)
+        assertEquals(443, target.port)
         assertEquals("example.com", target.registrableDomain)
+        assertEquals("https://login.example.com", target.canonicalKey)
 
         val matched = AutofillMatchRules.matchingLogins(
-            listOf(rootRecent, otherSite, suffixSpoof, exactOld),
+            listOf(rootRecent, siblingSubdomain, otherSite, suffixSpoof, differentPort, exactOld, exactDefaultPort),
             target,
         )
-        assertEquals(listOf("1", "2"), matched.map(VaultLogin::id))
+        assertEquals(listOf("1b", "1"), matched.map(VaultLogin::id))
+
+        val portTarget = AutofillMatchRules.resolveWebTarget("login.example.com:8443", "https")
+        assertNotNull(portTarget)
+        assertEquals(8443, portTarget!!.port)
+        assertEquals("https://login.example.com:8443", portTarget.canonicalKey)
+        assertEquals("login.example.com:8443", portTarget.displaySite)
+        assertEquals(
+            listOf("1c"),
+            AutofillMatchRules.matchingLogins(
+                listOf(exactOld, exactDefaultPort, differentPort),
+                portTarget,
+            ).map(VaultLogin::id),
+        )
     }
 
     @Test
@@ -88,9 +107,11 @@ class VolaAutofillMatchRulesTest {
         assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(victimPages), attackerPagesTarget))
 
         val bankUk = login("bank", "https://bank.co.uk", "alice")
+        val bankExactTarget = AutofillMatchRules.resolveWebTarget("bank.co.uk", "https")!!
         val bankSubTarget = AutofillMatchRules.resolveWebTarget("auth.bank.co.uk", "https")!!
         val otherUkTarget = AutofillMatchRules.resolveWebTarget("other.co.uk", "https")!!
-        assertEquals(listOf("bank"), AutofillMatchRules.matchingLogins(listOf(bankUk), bankSubTarget).map(VaultLogin::id))
+        assertEquals(listOf("bank"), AutofillMatchRules.matchingLogins(listOf(bankUk), bankExactTarget).map(VaultLogin::id))
+        assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(bankUk), bankSubTarget))
         assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(bankUk), otherUkTarget))
     }
 
@@ -174,6 +195,17 @@ class VolaAutofillMatchRulesTest {
             ),
         )
         assertEquals(
+            AutofillGateDecision.Ignore,
+            AutofillMatchRules.gateDecision(
+                transferLockActive = false,
+                vaultExists = true,
+                vaultUnlocked = false,
+                hasCredentialFields = true,
+                hasValidTarget = true,
+                hasMatchingHints = false,
+            ),
+        )
+        assertEquals(
             AutofillGateDecision.RequireUnlock,
             AutofillMatchRules.gateDecision(
                 transferLockActive = false,
@@ -181,6 +213,7 @@ class VolaAutofillMatchRulesTest {
                 vaultUnlocked = false,
                 hasCredentialFields = true,
                 hasValidTarget = true,
+                hasMatchingHints = true,
             ),
         )
         assertEquals(
@@ -191,8 +224,49 @@ class VolaAutofillMatchRulesTest {
                 vaultUnlocked = true,
                 hasCredentialFields = true,
                 hasValidTarget = true,
+                hasMatchingHints = false,
             ),
         )
+    }
+
+    @Test
+    fun `matchingHints suppresses unlock prompt for androidapp targets and non-matching web origins`() {
+        val hints = listOf(
+            VaultLoginHint(
+                id = "h1",
+                origin = "https://bank.example.com",
+                formActionOrigin = null,
+                httpRealm = null,
+                username = "alice",
+                lastUsedAtMillis = 100L,
+            ),
+            VaultLoginHint(
+                id = "h2",
+                origin = "https://bank.example.com:8443",
+                formActionOrigin = null,
+                httpRealm = null,
+                username = "alice-port",
+                lastUsedAtMillis = 100L,
+            ),
+            VaultLoginHint(
+                id = "h3",
+                origin = "https://bank.example.com",
+                formActionOrigin = null,
+                httpRealm = "basic",
+                username = "realm-user",
+                lastUsedAtMillis = 100L,
+            ),
+        )
+
+        val exactWeb = AutofillMatchRules.resolveWebTarget("bank.example.com", "https")!!
+        val portWeb = AutofillMatchRules.resolveWebTarget("bank.example.com:8443", "https")!!
+        val subWeb = AutofillMatchRules.resolveWebTarget("evil.bank.example.com", "https")!!
+        val nativeApp = AutofillMatchRules.resolveAndroidAppTarget("com.example.chat", "io.github.mikespl187.vola")!!
+
+        assertEquals(listOf("h1"), AutofillMatchRules.matchingHints(hints, exactWeb).map(VaultLoginHint::id))
+        assertEquals(listOf("h2"), AutofillMatchRules.matchingHints(hints, portWeb).map(VaultLoginHint::id))
+        assertEquals(emptyList<VaultLoginHint>(), AutofillMatchRules.matchingHints(hints, subWeb))
+        assertEquals(emptyList<VaultLoginHint>(), AutofillMatchRules.matchingHints(hints, nativeApp))
     }
 
     @Test
@@ -342,10 +416,12 @@ class VolaAutofillMatchRulesTest {
         listOf("com.vn", "co.id", "com.my", "edu.cn").forEach { suffix ->
             assertNull("ccTLD suffix $suffix must return null", AutofillMatchRules.registrableDomain(suffix))
             val bankLogin = login("bank-$suffix", "https://bank.$suffix", "alice")
+            val bankExact = AutofillMatchRules.resolveWebTarget("bank.$suffix", "https")!!
             val bankSub = AutofillMatchRules.resolveWebTarget("auth.bank.$suffix", "https")!!
             val attackerSite = AutofillMatchRules.resolveWebTarget("attacker.$suffix", "https")!!
             assertEquals("bank.$suffix", bankSub.registrableDomain)
-            assertEquals(listOf("bank-$suffix"), AutofillMatchRules.matchingLogins(listOf(bankLogin), bankSub).map(VaultLogin::id))
+            assertEquals(listOf("bank-$suffix"), AutofillMatchRules.matchingLogins(listOf(bankLogin), bankExact).map(VaultLogin::id))
+            assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(bankLogin), bankSub))
             assertEquals(emptyList<VaultLogin>(), AutofillMatchRules.matchingLogins(listOf(bankLogin), attackerSite))
         }
 

@@ -86,10 +86,12 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
             val title = notification.title?.take(MAX_TEXT_LENGTH)
                 ?.takeIf(String::isNotBlank) ?: siteOrigin
             val body = notification.text?.take(MAX_TEXT_LENGTH).orEmpty()
+            val subText = subTextForOrigin(siteOrigin)
             val nativeNotification = Notification.Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_snooze)
                 .setContentTitle(title)
                 .setContentText(body)
+                .apply { if (subText != null) setSubText(subText) }
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setContentIntent(clickIntent(id))
                 .setDeleteIntent(dismissIntent(id))
@@ -168,6 +170,9 @@ internal class GeckoWebNotificationPresenter(context: Context) : WebNotification
         private val clickToken: String = UUID.randomUUID().toString()
         private var current: GeckoWebNotificationPresenter? = null
         private val activityObserverRegistered = AtomicBoolean(false)
+
+        internal fun subTextForOrigin(siteOrigin: String?): String? =
+            siteOrigin?.trim()?.takeIf(String::isNotEmpty)?.take(MAX_TEXT_LENGTH)
 
         internal fun isAuthorizedClickToken(
             providedToken: String?,

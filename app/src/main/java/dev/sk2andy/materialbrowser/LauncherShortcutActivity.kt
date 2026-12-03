@@ -9,7 +9,20 @@ import dev.sk2andy.materialbrowser.browser.integration.LauncherShortcutTarget
 class LauncherShortcutActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val target = when (intent.action) {
+        val action = intent?.action
+        if (LauncherShortcutRules.requiresTokenAtLauncherEntry(action)) {
+            val providedToken = intent?.getStringExtra(LauncherShortcutRules.EXTRA_INTERNAL_TOKEN)
+            if (
+                !LauncherShortcutRules.isAuthorizedInternalToken(
+                    providedToken = providedToken,
+                    expectedToken = LauncherShortcutRules.internalToken(this),
+                )
+            ) {
+                finish()
+                return
+            }
+        }
+        val target = when (action) {
             LauncherShortcutRules.ACTION_OPEN_APP -> LauncherShortcutTarget.OpenApp
             LauncherShortcutRules.ACTION_NEW_TAB -> LauncherShortcutTarget.NewTab
             LauncherShortcutRules.ACTION_NEW_PRIVATE_TAB ->

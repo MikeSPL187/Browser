@@ -45,33 +45,34 @@ class VolaAutofillUnlockActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
 
-        if (AppDataTransferLock.isActive(this)) {
+        val nonce = intent?.getStringExtra(VolaAutofillUnlockNonces.EXTRA_UNLOCK_NONCE)
+        if (savedInstanceState != null || AppDataTransferLock.isActive(this)) {
+            VolaAutofillUnlockNonces.store.invalidate(nonce)
             finishCanceled()
             return
         }
 
         val structure = extractAssistStructure(intent)
         if (structure == null) {
+            VolaAutofillUnlockNonces.store.invalidate(nonce)
             finishCanceled()
             return
         }
 
         val parsed = VolaAutofillParser.parse(VolaAutofillStructureAdapter.from(structure))
-        val callerSigning = if (
-            parsed.webDomain != null &&
-            !parsed.packageName.equals(packageName, ignoreCase = true)
-        ) {
-            VolaAutofillPackageVerifier.signingInfoFor(this, parsed.packageName)
-        } else {
-            CallerSigningInfo(emptySet(), hasMultipleSigners = false)
-        }
-        val target = AutofillMatchRules.resolveTarget(
-            form = parsed,
+        val target = AutofillUnlockRequestVerifier.verifyAndConsume(
+            callingPackage = callingActivity?.packageName,
+            parsed = parsed,
+            boundCaller = intent?.getStringExtra(VolaAutofillUnlockNonces.EXTRA_BOUND_CALLER),
+            boundTarget = intent?.getStringExtra(VolaAutofillUnlockNonces.EXTRA_BOUND_TARGET),
+            nonce = nonce,
             selfPackageName = packageName,
-            callingSigningDigestsSha256 = callerSigning.digestsSha256,
-            hasMultipleSigners = callerSigning.hasMultipleSigners,
+            nonceStore = VolaAutofillUnlockNonces.store,
+            resolveCallerSigning = { verifiedCaller ->
+                VolaAutofillPackageVerifier.signingInfoFor(this, verifiedCaller)
+            },
         )
-        if (!parsed.hasCredentialsFields || target == null) {
+        if (target == null) {
             finishCanceled()
             return
         }
@@ -103,7 +104,10 @@ class VolaAutofillUnlockActivity : FragmentActivity() {
     private fun unlockSubtitle(target: AutofillTarget): CharSequence {
         val base = getString(R.string.passwords_prompt_subtitle)
         val displayTarget = when (target) {
-            is AutofillTarget.Web -> IdnDisplayRules.displayHost(target.host)
+            is AutofillTarget.Web -> {
+                val host = IdnDisplayRules.displayHost(target.host)
+                if (target.port == AutofillTarget.DEFAULT_HTTPS_PORT) host else "$host:${target.port}"
+            }
             is AutofillTarget.AndroidApp -> target.packageName
         }
         return "$base • $displayTarget"

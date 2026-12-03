@@ -159,6 +159,7 @@ import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationGrantRu
 import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationPolicy
 import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationRollbackRules
 import dev.sk2andy.materialbrowser.browser.integration.ExternalPreviewDownloadGrantRules
+import dev.sk2andy.materialbrowser.browser.integration.IncomingTabRules
 import dev.sk2andy.materialbrowser.browser.integration.PageShareLauncher
 import dev.sk2andy.materialbrowser.browser.coordinators.DownloadsPermissionsCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.ExtensionHostCoordinator
@@ -1563,7 +1564,7 @@ class BrowserController(
     private fun profileForId(profileId: String): BrowserProfile? =
         profiles.firstOrNull { it.id == profileId }
 
-    private fun isSyncedProfile(profileId: String): Boolean = false
+    internal fun isSyncedProfile(profileId: String): Boolean = profileForId(profileId)?.isSynced == true
 
     /** A local workspace this device syncs as; it can't be deleted while it is bound. */
     fun isBoundSyncProfile(profileId: String): Boolean = false
@@ -3811,12 +3812,11 @@ class BrowserController(
                 searxngInstanceUrl = searxngSettings.instanceUrl,
             )
         }
+        val targetProfileId = openerTab?.profileId ?: activeProfileId
         val tab = newTabState(
-            url = resolvedUrl,
-            nowMillis = System.currentTimeMillis(),
-            isIncognito = isIncognito ?: openerTab?.isIncognito ?: selectedTab.isIncognito,
-            openerTabId = openerTabId,
-            profileId = openerTab?.profileId ?: activeProfileId,
+            url = resolvedUrl, nowMillis = System.currentTimeMillis(),
+            isIncognito = IncomingTabRules.resolveBackgroundTabIncognito(isIncognito, openerTab?.isIncognito, selectedTab.isIncognito, isSyncedProfile(targetProfileId)),
+            openerTabId = openerTabId, profileId = targetProfileId,
         )
         tabs += tab
         if (transientPopup) transientPopupTabIds += tab.id

@@ -1812,6 +1812,7 @@
     <string name="passwords_import_not_text">Файл не читается как текст (UTF-8).</string>
     <string name="passwords_import_unreadable">Не удалось открыть файл.</string>
     <string name="passwords_import_no_logins">В файле нет ни логинов для сайтов https, ни закладок.</string>
+    <string name="passwords_import_profile_unavailable">Разблокируйте или выберите локальное пространство для импорта закладок.</string>
     <string name="passwords_import_failed">Не удалось записать в хранилище. Ничего не перенесено.</string>
     <string name="passwords_import_done">Готово</string>
     <string name="passwords_import_file_line">%1$s · %2$s</string>

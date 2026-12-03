@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -15,7 +16,9 @@ import dev.sk2andy.materialbrowser.browser.DownloadsController
 import dev.sk2andy.materialbrowser.data.AppDataTransferLock
 import dev.sk2andy.materialbrowser.data.BrowserSessionStore
 import dev.sk2andy.materialbrowser.data.DownloadEntry
+import dev.sk2andy.materialbrowser.data.DownloadHistoryRules
 import dev.sk2andy.materialbrowser.data.DownloadRepository
+import dev.sk2andy.materialbrowser.data.DownloadRuntimeRegistry
 import dev.sk2andy.materialbrowser.ui.DownloadsLibraryV5
 import dev.sk2andy.materialbrowser.ui.openDownloadPage
 import dev.sk2andy.materialbrowser.ui.theme.setCandyContent
@@ -54,6 +57,7 @@ class DownloadsActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         val store = BrowserSessionStore.getInstance(this)
+        updateRecentsPreview(store, controller.downloads)
         isFullImmersiveModeEnabled = store.loadFullImmersiveModeEnabled()
         applyFullImmersiveMode(isFullImmersiveModeEnabled)
         val appearanceSettings = store.loadAppearanceSettings()
@@ -62,6 +66,9 @@ class DownloadsActivity : ComponentActivity() {
         setCandyContent(animationsEnabled = appearanceSettings.animationsEnabled) {
             val appearanceDark = appearanceSettings.usesDarkColors(isSystemInDarkTheme())
             SideEffect { applyAppearanceSystemBars(appearanceDark) }
+            LaunchedEffect(controller.downloads) {
+                updateRecentsPreview(store, controller.downloads)
+            }
             V5ActivityRoot(
                 settings = appearanceSettings,
                 workspaceAccent = workspaceAccent,
@@ -88,6 +95,29 @@ class DownloadsActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (AppDataTransferLock.isActive(this)) {
+            finish()
+            return
+        }
+        updateRecentsPreview(BrowserSessionStore.getInstance(this), controller.downloads)
+    }
+
+    private fun updateRecentsPreview(
+        store: BrowserSessionStore,
+        downloads: List<DownloadEntry>,
+    ) {
+        setRecentsPreviewEnabled(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = store.loadProfiles().first,
+                profilesEnabled = store.loadProfilesEnabled(),
+                downloads = downloads,
+                hasRuntimePrivateDownloads = DownloadRuntimeRegistry.hasPrivateDownloads(),
+            ),
+        )
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

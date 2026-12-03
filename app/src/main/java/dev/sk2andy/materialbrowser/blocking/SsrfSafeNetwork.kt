@@ -3,6 +3,7 @@ package dev.sk2andy.materialbrowser.blocking
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import okhttp3.Dns
@@ -150,6 +151,7 @@ internal object SsrfSafeOkHttp {
         callTimeoutMs: Long = DEFAULT_CALL_TIMEOUT_MS,
         dns: Dns = SsrfSafeDns(),
     ): OkHttpClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
         .dns(dns)
         .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
         .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)

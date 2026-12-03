@@ -207,13 +207,46 @@ internal object AntiFingerprintingScript {
                 }
 
                 const protectWebGl = (prototype) => {
-                  const originalGetParameter = prototype?.getParameter;
-                  if (!originalGetParameter) return;
-                  defineMethod(prototype, "getParameter", function(parameter) {
-                    if (parameter === 37445) return "Google Inc. (Google)";
-                    if (parameter === 37446) return "ANGLE (Google, Vulkan)";
-                    return originalGetParameter.call(this, parameter);
-                  });
+                  if (!prototype) return;
+                  const originalGetParameter = prototype.getParameter;
+                  if (originalGetParameter) {
+                    defineMethod(prototype, "getParameter", function(parameter) {
+                      if (parameter === 37445) return "Google Inc. (Google)";
+                      if (parameter === 37446) return "ANGLE (Google, Vulkan)";
+                      return originalGetParameter.call(this, parameter);
+                    });
+                  }
+                  const originalReadPixels = prototype.readPixels;
+                  if (originalReadPixels) {
+                    defineMethod(prototype, "readPixels", function(...args) {
+                      const result = originalReadPixels.apply(this, args);
+                      const pixels = args[6];
+                      const tag = pixels ? Object.prototype.toString.call(pixels) : "";
+                      const isByteBuffer =
+                        (tag === "[object Uint8Array]" || tag === "[object Uint8ClampedArray]") &&
+                        typeof pixels.subarray === "function";
+                      if (isByteBuffer) {
+                        const dstOffset = args.length >= 8 && typeof args[7] === "number" && args[7] > 0
+                          ? (args[7] | 0)
+                          : 0;
+                        if (dstOffset >= 0 && dstOffset < pixels.length) {
+                          const width = typeof args[2] === "number" && Number.isFinite(args[2]) && args[2] > 0
+                            ? Math.floor(args[2])
+                            : 0;
+                          const height = typeof args[3] === "number" && Number.isFinite(args[3]) && args[3] > 0
+                            ? Math.floor(args[3])
+                            : 0;
+                          const remaining = pixels.length - dstOffset;
+                          const expectedBytes = width > 0 && height > 0 ? width * height * 4 : remaining;
+                          const sliceLength = Math.min(remaining, expectedBytes);
+                          if (sliceLength > 0) {
+                            perturbPixels(pixels.subarray(dstOffset, dstOffset + sliceLength));
+                          }
+                        }
+                      }
+                      return result;
+                    });
+                  }
                 };
                 protectWebGl(target.WebGLRenderingContext?.prototype);
                 protectWebGl(target.WebGL2RenderingContext?.prototype);

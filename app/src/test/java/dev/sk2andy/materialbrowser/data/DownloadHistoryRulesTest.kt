@@ -1,5 +1,8 @@
 package dev.sk2andy.materialbrowser.data
 
+import dev.sk2andy.materialbrowser.browser.BrowserProfile
+import dev.sk2andy.materialbrowser.browser.ProfileLockTrigger
+import dev.sk2andy.materialbrowser.browser.ProfileProtection
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -133,6 +136,59 @@ class DownloadHistoryRulesTest {
         )
     }
 
+    @Test
+    fun `recents preview is disabled when protected profiles or private downloads exist`() {
+        val home = BrowserProfile(id = "candy", emoji = "🏠")
+        val workProtected = BrowserProfile(
+            id = "work",
+            emoji = "💼",
+            protection = ProfileProtection(ProfileLockTrigger.AppBackgrounded),
+        )
+        val regularDownload = entry(id = 1, isPrivate = false)
+        val privateDownload = entry(id = 2, status = DownloadStatus.Failed, isPrivate = true)
+
+        assertTrue(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = listOf(home),
+                profilesEnabled = true,
+                downloads = listOf(regularDownload),
+                hasRuntimePrivateDownloads = false,
+            ),
+        )
+        assertFalse(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = listOf(home, workProtected),
+                profilesEnabled = true,
+                downloads = listOf(regularDownload),
+                hasRuntimePrivateDownloads = false,
+            ),
+        )
+        assertTrue(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = listOf(home, workProtected),
+                profilesEnabled = false,
+                downloads = listOf(regularDownload),
+                hasRuntimePrivateDownloads = false,
+            ),
+        )
+        assertFalse(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = listOf(home),
+                profilesEnabled = true,
+                downloads = listOf(regularDownload, privateDownload),
+                hasRuntimePrivateDownloads = false,
+            ),
+        )
+        assertFalse(
+            DownloadHistoryRules.shouldEnableRecentsPreview(
+                profiles = listOf(home),
+                profilesEnabled = true,
+                downloads = emptyList(),
+                hasRuntimePrivateDownloads = true,
+            ),
+        )
+    }
+
     private fun visible(
         entries: List<DownloadEntry>,
         query: String = "",
@@ -157,6 +213,7 @@ class DownloadHistoryRulesTest {
         total: Long = 100,
         lastModified: Long = nowMillis,
         mime: String = "application/octet-stream",
+        isPrivate: Boolean = false,
     ) = DownloadEntry(
         id = id,
         name = name,
@@ -166,5 +223,6 @@ class DownloadHistoryRulesTest {
         total = total,
         lastModified = lastModified,
         mime = mime,
+        isPrivate = isPrivate,
     )
 }

@@ -167,7 +167,7 @@ class CandySearchWidgetProvider : AppWidgetProvider() {
         ): PendingIntent = PendingIntent.getActivity(
             context,
             requestCode,
-            LauncherShortcutPublisher(context).dispatcherIntent(target),
+            LauncherShortcutPublisher(context).launchIntent(target),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

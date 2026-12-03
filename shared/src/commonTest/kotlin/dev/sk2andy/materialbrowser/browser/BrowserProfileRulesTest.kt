@@ -226,4 +226,41 @@ class BrowserProfileRulesTest {
             ProfileProtectionRules.favoritesAccess(profiles, profilesEnabled = false, profileId = "work") { true },
         )
     }
+
+    @Test
+    fun `writableFavoritesProfileId blocks locked protected profiles and synced remote profiles`() {
+        val home = BrowserProfile(id = "home", emoji = "🏠")
+        val work = BrowserProfile(
+            id = "work",
+            emoji = "💼",
+            protection = ProfileProtection(ProfileLockTrigger.AppBackgrounded),
+        )
+        val synced = BrowserProfile(id = "laptop", emoji = "💻", syncedDeviceId = "remote-1")
+        val profiles = listOf(home, work, synced)
+
+        assertEquals(
+            "home",
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, true, "home") { false },
+        )
+        assertNull(
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, true, "work") { false },
+        )
+        assertEquals(
+            "work",
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, true, "work") { true },
+        )
+        assertNull(
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, true, "laptop") { true },
+        )
+        assertNull(
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, true, "missing") { true },
+        )
+        assertEquals(
+            "home",
+            ProfileProtectionRules.writableFavoritesProfileId(profiles, false, "laptop") { false },
+        )
+        assertNull(
+            ProfileProtectionRules.writableFavoritesProfileId(listOf(work), false, "work") { false },
+        )
+    }
 }

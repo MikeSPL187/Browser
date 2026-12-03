@@ -17,6 +17,17 @@ internal class LauncherShortcutIntentHandler(
     private val onAddressEditorRequested: () -> Unit,
 ) {
     fun open(intent: Intent): Boolean {
+        if (!LauncherShortcutRules.isShortcutAction(intent.action)) return false
+        val providedToken = intent.getStringExtra(LauncherShortcutRules.EXTRA_INTERNAL_TOKEN)
+        intent.removeExtra(LauncherShortcutRules.EXTRA_INTERNAL_TOKEN)
+        if (
+            !LauncherShortcutRules.isAuthorizedInternalToken(
+                providedToken = providedToken,
+                expectedToken = LauncherShortcutRules.internalToken(context),
+            )
+        ) {
+            return true
+        }
         val target = LauncherShortcutRules.resolve(
             action = intent.action,
             profileId = intent.getStringExtra(LauncherShortcutRules.EXTRA_PROFILE_ID),
