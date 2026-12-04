@@ -323,6 +323,7 @@ class CandyPrivacyHostContractTest {
         assertEquals(
             listOf(
                 "accounts.google.com",
+                "apis.google.com",
                 "challenges.cloudflare.com",
                 "js.hcaptcha.com",
                 "www.google.com",
