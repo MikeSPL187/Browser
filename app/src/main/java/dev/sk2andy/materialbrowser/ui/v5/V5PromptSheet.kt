@@ -88,7 +88,13 @@ fun V5PromptSheet(
                 )
             }
             content()
-            if (actions.isNotEmpty()) V5ListGroup {
+            if (actions.isNotEmpty()) V5ListGroup(
+                dividerInset = if (actions.any { it.icon != null }) {
+                    V5ListDefaults.dividerInsetWithIcon
+                } else {
+                    V5ListDefaults.dividerInsetText
+                },
+            ) {
                 actions.forEachIndexed { index, action ->
                     V5ListRow(
                         title = action.label,
@@ -131,7 +137,7 @@ fun V5ChoiceSheet(
         onDismiss = onDismiss,
         testTag = testTag,
     ) {
-        V5ListGroup {
+        V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
             options.forEachIndexed { index, option ->
                 V5ListRow(
                     title = option,

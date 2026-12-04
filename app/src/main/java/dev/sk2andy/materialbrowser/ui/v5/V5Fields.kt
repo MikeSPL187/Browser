@@ -54,6 +54,7 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 
 /*
  * Fields of the v5 sheets that name and color things (tab groups V12b, profiles V11b): one name
@@ -137,7 +138,7 @@ internal fun V5NameField(
     /** An address takes the address keyboard; null picks the text or password one. */
     keyboardType: KeyboardType? = null,
     /** The margin to the screen's sides; none on a page that already keeps it, as settings do. */
-    sideMargin: Dp = V5Spacing.marginPhone,
+    sideMargin: Dp = currentV5WindowSizeClass().horizontalMargin,
     /** [ImeAction.Next] on a form's field that has another after it: the keyboard moves on to it. */
     imeAction: ImeAction = ImeAction.Done,
     enabled: Boolean = true,
@@ -250,7 +251,7 @@ internal fun V5SwatchRow(
     onSelect: (Int) -> Unit,
     testTag: (Int) -> String,
 ) {
-    Column(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
+    Column(Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin)) {
         Text(
             title,
             style = V5Theme.type.footnote,

@@ -450,77 +450,74 @@ private fun TabletAddressCapsule(
             readerAvailable = state.readerAvailable,
             hidesItems = state.hidesItems,
             roomy = roomy,
+            leadingDp = V5CapsuleLayoutRules.leadingShieldDp(
+                siteAvailable = state.siteAvailable,
+                isPrivate = state.isPrivate,
+                blockedCount = state.blockedCount,
+            ),
         )
         val actionIconSize = v5IconSize(V5Sizes.icon)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+        V5AddressCapsuleLayout(
+            leading = {
                 if (state.siteAvailable) {
-                    V5BarShield(
-                        tabId = state.tabId,
-                        connectionKind = state.connectionKind,
-                        blockedCount = state.blockedCount,
-                        activityVisible = state.permissionActivity,
-                        ink = barColors.onTintSecondary,
-                        onClick = onShield,
-                        privateTab = state.isPrivate,
-                    )
+                    Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+                        V5BarShield(
+                            tabId = state.tabId,
+                            connectionKind = state.connectionKind,
+                            blockedCount = state.blockedCount,
+                            activityVisible = state.permissionActivity,
+                            ink = barColors.onTintSecondary,
+                            onClick = onShield,
+                            privateTab = state.isPrivate,
+                        )
+                    }
                 }
-            }
-            if (state.domain != null) {
-                AnimatedVisibility(visible = capsuleLayout.mirrorRead, enter = accessoryEnter, exit = accessoryExit) {
-                    Spacer(Modifier.width(V5Sizes.barCapsule))
-                }
-                AnimatedVisibility(visible = capsuleLayout.mirrorHidden, enter = accessoryEnter, exit = accessoryExit) {
-                    Spacer(Modifier.width(V5Sizes.barCapsule))
-                }
-            }
-            Text(
-                text = state.domain ?: openLabel,
-                style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
-                color = if (state.domain != null) barColors.onTint else barColors.onTintSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            if (state.domain != null) {
-                AnimatedVisibility(visible = capsuleLayout.showHidden, enter = accessoryEnter, exit = accessoryExit) {
-                    IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+            },
+            center = {
+                Text(
+                    text = state.domain ?: openLabel,
+                    style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
+                    color = if (state.domain != null) barColors.onTint else barColors.onTintSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    textAlign = TextAlign.Center,
+                )
+            },
+            trailing = {
+                if (state.domain != null) {
+                    AnimatedVisibility(visible = capsuleLayout.showHidden, enter = accessoryEnter, exit = accessoryExit) {
+                        IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+                            Icon(
+                                imageVector = VolaIcons.VisibilityOff,
+                                contentDescription = stringResource(R.string.v5_bar_hidden),
+                                tint = barColors.onTint,
+                                modifier = Modifier.size(actionIconSize),
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = capsuleLayout.showRead, enter = accessoryEnter, exit = accessoryExit) {
+                        IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
+                            Icon(
+                                imageVector = VolaIcons.FormatAlignLeft,
+                                contentDescription = stringResource(R.string.v5_menu_read),
+                                tint = barColors.onTint,
+                                modifier = Modifier.size(actionIconSize),
+                            )
+                        }
+                    }
+                    IconButton(onClick = onReloadOrStop) {
                         Icon(
-                            imageVector = VolaIcons.VisibilityOff,
-                            contentDescription = stringResource(R.string.v5_bar_hidden),
+                            imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
+                            contentDescription = stringResource(
+                                if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
+                            ),
                             tint = barColors.onTint,
                             modifier = Modifier.size(actionIconSize),
                         )
                     }
                 }
-                AnimatedVisibility(visible = capsuleLayout.showRead, enter = accessoryEnter, exit = accessoryExit) {
-                    IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
-                        Icon(
-                            imageVector = VolaIcons.FormatAlignLeft,
-                            contentDescription = stringResource(R.string.v5_menu_read),
-                            tint = barColors.onTint,
-                            modifier = Modifier.size(actionIconSize),
-                        )
-                    }
-                }
-                IconButton(onClick = onReloadOrStop) {
-                    Icon(
-                        imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
-                        contentDescription = stringResource(
-                            if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
-                        ),
-                        tint = barColors.onTint,
-                        modifier = Modifier.size(actionIconSize),
-                    )
-                }
-            } else {
-                Spacer(Modifier.width(V5Sizes.barCapsule))
-            }
-        }
+            },
+        )
     }
 }
 

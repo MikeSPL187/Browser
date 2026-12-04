@@ -907,6 +907,7 @@ private fun ReaderSiteLine(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(ReaderStudioTestTags.SiteLine),
+        horizontalArrangement = Arrangement.spacedBy(SharedUiTokens.siteLineGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -923,6 +924,7 @@ private fun ReaderSiteLine(
             color = colors.muted,
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

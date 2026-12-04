@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -180,6 +182,7 @@ fun V5TranslateSheet(
                         ),
                         onClose = onDismiss,
                         leading = { BackButton { page = V5TranslateRules.Page.Main } },
+                        leadingIsButton = true,
                     )
                 }
                 Column(
@@ -436,6 +439,7 @@ fun V5TranslatedRow(
         )
         TextButton(
             onClick = onOriginal,
+            colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
             modifier = Modifier.heightIn(min = V5Sizes.touchTarget).testTag(V5TranslateTestTags.Original),
         ) {
             Text(

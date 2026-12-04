@@ -221,43 +221,50 @@ fun V5NewTab(
 private fun ProfileChip(label: String, icon: ImageVector?, onClick: (() -> Unit)? = null) {
     val colors = V5Theme.colors
     val chooseLabel = stringResource(R.string.v5_profiles_choose)
-    Row(
+    Box(
         Modifier
             .heightIn(min = V5Sizes.touchTarget)
-            .clip(V5Theme.shapes.full)
-            .background(colors.surface)
             .then(
                 if (onClick != null) {
                     Modifier
+                        .clip(V5Theme.shapes.full)
                         .clickable(role = Role.Button, onClickLabel = chooseLabel, onClick = onClick)
                         .testTag(V5NewTabTestTags.Profile)
                 } else {
                     Modifier
                 },
-            )
-            .padding(start = V5Spacing.space1, end = V5Spacing.space4, top = V5Spacing.space1, bottom = V5Spacing.space1),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+            ),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Box(
+        Row(
             Modifier
-                .size(V5Sizes.rowTile)
+                .heightIn(min = V5Sizes.profileChip)
                 .clip(V5Theme.shapes.full)
-                .background(colors.accentFill),
-            contentAlignment = Alignment.Center,
+                .background(colors.surface)
+                .padding(start = V5Spacing.space1, end = V5Spacing.space4, top = V5Spacing.space1, bottom = V5Spacing.space1),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
         ) {
-            if (icon != null) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = colors.onAccentFill,
-                    modifier = Modifier.size(V5Sizes.iconSmall),
-                )
-            } else {
-                Text(V5NewTabRules.letter(label), style = V5Theme.type.footnote, color = colors.onAccentFill)
+            Box(
+                Modifier
+                    .size(V5Sizes.overviewAvatar)
+                    .clip(V5Theme.shapes.full)
+                    .background(colors.accentFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (icon != null) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = colors.onAccentFill,
+                        modifier = Modifier.size(V5Sizes.overviewFavicon),
+                    )
+                } else {
+                    Text(V5NewTabRules.letter(label), style = V5Theme.type.footnote, color = colors.onAccentFill)
+                }
             }
+            Text(label, style = V5Theme.type.headline, color = colors.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(label, style = V5Theme.type.headline, color = colors.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -276,19 +283,31 @@ private fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
-        Text(
-            title,
-            style = V5Theme.type.title,
-            color = colors.label,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            count.orEmpty(),
-            style = V5Theme.type.footnote,
-            color = colors.labelSecondary,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+        ) {
+            Text(
+                title,
+                style = V5Theme.type.title,
+                color = colors.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .alignByBaseline()
+                    .semantics { heading() },
+            )
+            if (!count.isNullOrEmpty()) {
+                Text(
+                    count,
+                    style = V5Theme.type.footnote,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline(),
+                )
+            }
+        }
         if (action != null) {
             Box(
                 Modifier
@@ -299,7 +318,7 @@ private fun SectionHeader(
                     .testTag(actionTag),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(action, style = V5Theme.type.body, color = colors.accent)
+                Text(action, style = V5Theme.type.body, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

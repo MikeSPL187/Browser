@@ -294,4 +294,22 @@ object V5OverviewGroupRules {
         val card = items[index]
         return if (card is V5OverviewItem.Card && card.group != null && header != null) header else index
     }
+
+    /**
+     * Places the overview toolbar's center item (Profile chip) symmetrically at the center of the
+     * bar whenever symmetric clearance allows, clamping into `[start + gap .. width - end - gap]`.
+     */
+    fun toolbarCenterItemX(
+        widthPx: Int,
+        startWidthPx: Int,
+        endWidthPx: Int,
+        itemWidthPx: Int,
+        gapPx: Int,
+    ): Int {
+        val safeGap = gapPx.coerceAtLeast(0)
+        val minX = startWidthPx.coerceAtLeast(0) + safeGap
+        val maxX = (widthPx - endWidthPx.coerceAtLeast(0) - safeGap - itemWidthPx.coerceAtLeast(0))
+            .coerceAtLeast(minX)
+        return ((widthPx - itemWidthPx.coerceAtLeast(0)) / 2).coerceIn(minX, maxX)
+    }
 }

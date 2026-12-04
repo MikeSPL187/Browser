@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +44,7 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 
 /*
@@ -183,6 +185,7 @@ fun V5WebDavConnect(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .imePadding()
             .testTag(V5WebDavTestTags.Connect),
     ) {
@@ -215,9 +218,10 @@ fun V5WebDavConnect(
                 }
             },
         )
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -296,6 +300,7 @@ fun V5WebDavConnect(
             }
             PhraseWarning()
         }
+        }
     }
 }
 
@@ -320,7 +325,7 @@ fun V5WebDavStatus(
         Column(verticalArrangement = Arrangement.spacedBy(V5Spacing.space2)) {
             StatusCard(state)
             if (!state.syncing && (state.error == V5WebDavError.RemoteDataDeleted || state.error == V5WebDavError.PhraseMismatch)) {
-                V5ListGroup {
+                V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
                     V5ListRow(
                         title = stringResource(R.string.v5_webdav_start_over),
                         titleColor = V5Theme.colors.accent,
@@ -375,7 +380,7 @@ fun V5WebDavStatus(
 /** «Disconnect» at the end of the sync page; what it keeps is asked in [V5WebDavDisconnectSheet]. */
 @Composable
 fun V5WebDavDisconnectRow(onDisconnect: () -> Unit) {
-    V5ListGroup {
+    V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
         V5ListRow(
             title = stringResource(R.string.v5_webdav_disconnect),
             titleColor = V5Theme.colors.danger,
@@ -401,12 +406,14 @@ fun V5WebDavDeviceTabs(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5WebDavTestTags.DeviceTabs),
     ) {
         V5PageBar(title = device.name, onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
         ) {
@@ -424,6 +431,7 @@ fun V5WebDavDeviceTabs(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -518,7 +526,7 @@ fun V5WebDavRecoveryBanner(
     ) {
         Row(
             Modifier
-                .padding(horizontal = V5Spacing.marginPhone)
+                .padding(horizontal = currentV5WindowSizeClass().horizontalMargin)
                 .fillMaxWidth()
                 .clip(V5Theme.shapes.m)
                 .background(colors.surface)
@@ -591,6 +599,7 @@ fun V5WebDavStartOverPhrasePage(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .imePadding(),
     ) {
         V5PageBar(
@@ -622,9 +631,10 @@ fun V5WebDavStartOverPhrasePage(
                 }
             },
         )
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -661,6 +671,7 @@ fun V5WebDavStartOverPhrasePage(
                     Footnote(stringResource(R.string.v5_webdav_start_over_phrase_footer, V5WebDavRules.MIN_PHRASE, host))
             }
             PhraseWarning()
+        }
         }
     }
 }
@@ -699,7 +710,7 @@ private fun StatusCard(state: V5WebDavStatusState) {
     )
     Row(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone)
+            .padding(horizontal = currentV5WindowSizeClass().horizontalMargin)
             .fillMaxWidth()
             .clip(V5Theme.shapes.m)
             .background(colors.surface)
@@ -733,7 +744,7 @@ private fun PhraseWarning() {
     val colors = V5Theme.colors
     Row(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone)
+            .padding(horizontal = currentV5WindowSizeClass().horizontalMargin)
             .padding(top = V5Spacing.space2)
             .fillMaxWidth()
             .clip(V5Theme.shapes.m)
@@ -770,7 +781,7 @@ private fun SectionHeader(text: String, modifier: Modifier = Modifier) {
         style = V5Theme.type.footnote,
         color = V5Theme.colors.labelSecondary,
         modifier = modifier
-            .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+            .padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4)
             .semantics { heading() },
     )
 }
@@ -781,7 +792,7 @@ private fun Footnote(text: String) {
         text,
         style = V5Theme.type.footnote,
         color = V5Theme.colors.labelSecondary,
-        modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+        modifier = Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4),
     )
 }
 
@@ -792,7 +803,7 @@ private fun Problem(text: String) {
         style = V5Theme.type.footnote,
         color = V5Theme.colors.danger,
         modifier = Modifier
-            .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+            .padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4)
             .semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

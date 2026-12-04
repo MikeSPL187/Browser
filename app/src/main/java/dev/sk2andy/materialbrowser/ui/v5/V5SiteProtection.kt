@@ -159,12 +159,14 @@ fun V5SiteProtection(
                         subtitle = state.host,
                         onClose = onDismiss,
                         leading = { BackButton { page = Page.Main } },
+                        leadingIsButton = true,
                     )
                     Page.Details -> V5SheetHeader(
                         title = stringResource(R.string.v5_site_details),
                         subtitle = pluralStringResource(R.plurals.v5_site_details_subtitle, state.blocked, state.host, state.blocked),
                         onClose = onDismiss,
                         leading = { BackButton { page = Page.Main } },
+                        leadingIsButton = true,
                     )
                 }
                 Column(
@@ -232,7 +234,7 @@ private fun reloadNote(state: V5SiteProtectionState): String =
 @Composable
 private fun MainPage(state: V5SiteProtectionState, actions: V5SiteProtectionActions, onOpen: (Page) -> Unit) {
     // The switch reloads the site's pages as the ones in «Details» do, and says so the same way (ЗС-1).
-    V5ListGroup(footer = reloadNote(state)) {
+    V5ListGroup(footer = reloadNote(state), dividerInset = V5ListDefaults.dividerInsetText) {
         if (state.protectionOn) {
             Box(Modifier.fillMaxWidth().padding(horizontal = V5Spacing.space4, vertical = V5Spacing.space3)) {
                 V5ReportTotal(state.blocked)
@@ -258,7 +260,7 @@ private fun MainPage(state: V5SiteProtectionState, actions: V5SiteProtectionActi
             modifier = Modifier.testTag(V5SiteProtectionTestTags.Toggle),
         )
     }
-    V5ListGroup(dividerInset = V5Spacing.space4) {
+    V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
         if (state.protectionOn) {
             V5ListRow(
                 title = stringResource(R.string.v5_site_broken),

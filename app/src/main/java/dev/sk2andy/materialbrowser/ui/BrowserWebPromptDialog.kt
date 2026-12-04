@@ -19,6 +19,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserWebPromptRules
 import dev.sk2andy.materialbrowser.browser.WebColorPromptRules
 import dev.sk2andy.materialbrowser.browser.WebDateTimePromptRules
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5PromptPickerTokens
+import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5NameField
@@ -219,7 +220,10 @@ private fun BrowserWebPromptSheetV5(
                         partitionChoiceSections(prompt.choices)
                     }
                     sections.forEach { section ->
-                        V5ListGroup(header = section.header) {
+                        V5ListGroup(
+                            header = section.header,
+                            dividerInset = V5ListDefaults.dividerInsetText,
+                        ) {
                             section.items.forEach { choice ->
                                 val isSelected = choice.id in selectedChoices
                                 V5ListRow(

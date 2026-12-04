@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,14 +29,17 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5StateAction
 import dev.sk2andy.materialbrowser.ui.v5.V5StateGlyph
 import dev.sk2andy.materialbrowser.ui.v5.V5StatePrimaryAction
+import dev.sk2andy.materialbrowser.ui.v5.V5WideColumn
 
 /**
  * The Toppings catalog under ui.v5 (V28, the phone wholly on v5), laid out as the v5 Toppings page
@@ -60,14 +64,17 @@ internal fun ToppingCatalogV5(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(ToppingCatalogTestTags.Screen),
     ) {
         V5PageBar(title = stringResource(R.string.topping_catalog_title), onBack = onDismiss)
-        when (state) {
-            ToppingCatalogUiState.Loading -> CatalogLoading()
-            is ToppingCatalogUiState.Error -> CatalogError(state.message, onRetry)
-            is ToppingCatalogUiState.Cached -> CatalogList(state.items, cached = true, onToggle, onUpdate)
-            is ToppingCatalogUiState.Content -> CatalogList(state.items, cached = false, onToggle, onUpdate)
+        V5WideColumn(Modifier.weight(1f)) {
+            when (state) {
+                ToppingCatalogUiState.Loading -> CatalogLoading()
+                is ToppingCatalogUiState.Error -> CatalogError(state.message, onRetry)
+                is ToppingCatalogUiState.Cached -> CatalogList(state.items, cached = true, onToggle, onUpdate)
+                is ToppingCatalogUiState.Content -> CatalogList(state.items, cached = false, onToggle, onUpdate)
+            }
         }
     }
 }
@@ -138,6 +145,7 @@ private fun CatalogList(
     onUpdate: (id: String) -> Unit,
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
         Modifier
             .fillMaxWidth()
@@ -151,14 +159,14 @@ private fun CatalogList(
             style = V5Theme.type.footnote,
             color = colors.labelSecondary,
             modifier = Modifier
-                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                .padding(horizontal = horizontalMargin + V5Spacing.space4)
                 .then(if (cached) Modifier.testTag(ToppingCatalogTestTags.CachedNotice) else Modifier),
         )
         if (items.isEmpty()) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4, vertical = V5Spacing.space4)
+                    .padding(horizontal = horizontalMargin + V5Spacing.space4, vertical = V5Spacing.space4)
                     .testTag(ToppingCatalogTestTags.Empty),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),

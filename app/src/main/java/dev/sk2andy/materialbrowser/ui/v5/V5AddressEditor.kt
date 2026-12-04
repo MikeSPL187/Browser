@@ -286,7 +286,12 @@ private fun EditorField(
             .fillMaxWidth()
             .padding(start = V5Spacing.space3, end = V5Spacing.space2, top = V5Spacing.space2, bottom = V5Spacing.space2),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
+        val hasTrailingControl =
+            state.voiceStatus != VoiceInputStatus.Idle ||
+                state.value.text.isNotEmpty() ||
+                state.voiceInputAvailable
         Row(
             Modifier
                 .weight(1f)
@@ -305,7 +310,10 @@ private fun EditorField(
                 .v5Elevation(V5Elevation.e2, V5Theme.shapes.full)
                 .clip(V5Theme.shapes.full)
                 .background(colors.surface)
-                .padding(start = V5Spacing.space3),
+                .padding(
+                    start = V5Spacing.space3,
+                    end = if (hasTrailingControl) V5Spacing.space0 else V5Spacing.space3,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
         ) {
@@ -413,6 +421,7 @@ private fun EditorField(
                 .heightIn(min = V5Sizes.touchTarget)
                 .graphicsLayer { alpha = morph().coerceIn(0f, 1f) }
                 .clickable(role = Role.Button, onClick = onCancel)
+                .padding(horizontal = V5Spacing.space1)
                 .testTag(V5EditorTestTags.Cancel),
             contentAlignment = Alignment.Center,
         ) {
@@ -420,6 +429,8 @@ private fun EditorField(
                 stringResource(R.string.action_cancel),
                 style = V5Theme.type.body.copy(fontWeight = FontWeight.Medium),
                 color = colors.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -684,7 +695,10 @@ private fun SuggestionRow(
                 onLongClick = if (longPressFills) ({ onFill(item) }) else null,
                 onLongClickLabel = stringResource(R.string.address_suggestion_fill).takeIf { longPressFills },
             )
-            .padding(start = V5Spacing.space4, end = V5Spacing.space2)
+            .padding(
+                start = V5Spacing.space4,
+                end = if (item is AddressSuggestionItem.Search) V5Spacing.space2 else V5Spacing.space4,
+            )
             .testTag(V5EditorTestTags.row(item)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space3),
@@ -734,6 +748,7 @@ private fun SuggestionRow(
         }
         when {
             content.openTab && !best -> Row(
+                Modifier.widthIn(max = V5Sizes.barShieldPrivate),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
             ) {
@@ -742,6 +757,8 @@ private fun SuggestionRow(
                     stringResource(R.string.v5_suggestion_tab),
                     style = V5Theme.type.footnote.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             item is AddressSuggestionItem.Search -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -751,7 +768,10 @@ private fun SuggestionRow(
                         style = V5Theme.type.footnote,
                         color = colors.labelSecondary,
                         maxLines = 1,
-                        modifier = Modifier.testTag(V5EditorTestTags.SearchEngine),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = V5Sizes.barShieldPrivate)
+                            .testTag(V5EditorTestTags.SearchEngine),
                     )
                 }
                 IconButton(onClick = { onFill(item) }) {
@@ -783,10 +803,14 @@ private fun SuggestionRow(
 private fun ClipboardRow(offer: ClipboardOffer, onClick: () -> Unit) {
     val colors = V5Theme.colors
     val link = offer == ClipboardOffer.Link
+    val shape = V5Theme.shapes.s
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(start = V5Spacing.space2, end = V5Spacing.space2, top = V5Spacing.space1, bottom = V5Spacing.space2)
             .heightIn(min = V5Sizes.suggestionRow)
+            .clip(shape)
+            .background(colors.surface, shape)
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(if (link) R.string.address_clipboard_open else R.string.address_clipboard_paste),

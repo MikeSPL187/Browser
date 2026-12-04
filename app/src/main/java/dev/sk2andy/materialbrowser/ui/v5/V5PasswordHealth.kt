@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 
 object V5PasswordHealthTestTags {
     const val Page = "v5_password_health"
@@ -119,9 +121,11 @@ fun V5PasswordHealth(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5PasswordHealthTestTags.Page),
     ) {
         V5PageBar(title = stringResource(R.string.passwords_health_title), onBack = actions.onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -147,6 +151,7 @@ fun V5PasswordHealth(
             }
             LeakCheck(state, actions.onCheckLeaks, actions.onStopLeakCheck)
         }
+        }
     }
 }
 
@@ -163,15 +168,18 @@ fun V5PasswordFindingPage(
     modifier: Modifier = Modifier,
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
         modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5PasswordHealthTestTags.Finding),
     ) {
         V5PageBar(title = finding.site, onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -181,7 +189,7 @@ fun V5PasswordFindingPage(
         ) {
             Row(
                 Modifier
-                    .padding(horizontal = V5Spacing.marginPhone)
+                    .padding(horizontal = horizontalMargin)
                     .fillMaxWidth()
                     .clip(V5Theme.shapes.s)
                     .background(colors.surface)
@@ -215,7 +223,7 @@ fun V5PasswordFindingPage(
                 )
             }
             if (V5PasswordHealthRules.canChange(finding)) {
-                Box(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
+                Box(Modifier.padding(horizontal = horizontalMargin)) {
                     V5StatePrimaryAction(
                         V5StateAction(
                             label = stringResource(R.string.v5_password_health_change),
@@ -226,15 +234,17 @@ fun V5PasswordFindingPage(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
 private fun Summary(attention: Int, total: Int) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Row(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone)
+            .padding(horizontal = horizontalMargin)
             .fillMaxWidth()
             .clip(V5Theme.shapes.s)
             .background(colors.surface)
@@ -423,12 +433,13 @@ private fun LeakCheck(state: V5PasswordHealthState, onCheck: () -> Unit, onStop:
             }
         }
         val checked = state.leakCheck == V5LeakCheck.Done || state.leakCheck == V5LeakCheck.Failed
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         if (checked && state.unchecked > 0) {
             Text(
                 pluralStringResource(R.plurals.v5_password_health_unchecked, state.unchecked, state.unchecked),
                 style = V5Theme.type.footnote,
                 color = colors.label,
-                modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
             )
         }
         if (state.leakCheck == V5LeakCheck.Failed) {
@@ -437,7 +448,7 @@ private fun LeakCheck(state: V5PasswordHealthState, onCheck: () -> Unit, onStop:
                 style = V5Theme.type.footnote,
                 color = colors.danger,
                 modifier = Modifier
-                    .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                    .padding(horizontal = horizontalMargin + V5Spacing.space4)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
@@ -445,19 +456,20 @@ private fun LeakCheck(state: V5PasswordHealthState, onCheck: () -> Unit, onStop:
             stringResource(R.string.v5_password_health_note),
             style = V5Theme.type.footnote,
             color = colors.labelSecondary,
-            modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+            modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
         )
     }
 }
 
 @Composable
 private fun SectionHeader(text: String) {
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Text(
         text.uppercase(LocalConfiguration.current.locales[0]),
         style = V5Theme.type.footnote,
         color = V5Theme.colors.labelSecondary,
         modifier = Modifier
-            .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+            .padding(horizontal = horizontalMargin + V5Spacing.space4)
             .semantics { heading() },
     )
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,6 +57,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 
 /*
  * The v5 library (V28, B2; canvas screens «History» and «Downloads»): history, favorites and
@@ -189,6 +191,7 @@ fun V5Library(
     onLongPress: ((String) -> Unit)? = null,
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     BackHandler(enabled = state.folder != null, onBack = onUp)
     Column(
         modifier
@@ -200,105 +203,112 @@ fun V5Library(
     ) {
         // A page of its own (canvas «History», «Downloads»): back at the top, the large title under it.
         V5PageBar(title = "", onBack = onClose, modifier = Modifier.testTag(V5LibraryTestTags.Close))
-        Text(
-            stringResource(state.segment.label),
-            style = V5Type.cappedLargeTitle(),
-            color = colors.label,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = V5Spacing.marginPhone)
-                .semantics { heading() },
-        )
-        val segmentIndex = V5LibraryRules.segments.indexOf(state.segment)
-        if (segmentIndex >= 0) {
-            V5Segmented(
-                options = V5LibraryRules.segments.map { segment -> stringResource(segment.label) },
-                selectedIndex = segmentIndex,
-                onSelect = { index -> onSegmentChange(V5LibraryRules.segments[index]) },
-                modifier = Modifier.padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space2),
-            )
-        } else {
-            Spacer(Modifier.height(V5Spacing.space2))
-        }
-        V5SearchField(
-            query = state.query,
-            onQueryChange = onQueryChange,
-            hint = stringResource(
-                when (state.segment) {
-                    V5LibrarySegment.Favorites -> R.string.v5_library_search_favorites
-                    V5LibrarySegment.History -> R.string.v5_library_search_history
-                    V5LibrarySegment.ReadLater -> R.string.v5_library_search_read_later
-                    V5LibrarySegment.Downloads -> R.string.v5_library_search_downloads
-                },
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = V5Spacing.marginPhone),
-            fieldModifier = Modifier.testTag(V5LibraryTestTags.Search),
-        )
-        if (filters != null) {
-            Box(Modifier.padding(top = V5Spacing.space1)) { filters() }
-        }
-        if (state.folder != null) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = V5Spacing.space1, end = V5Spacing.marginPhone, top = V5Spacing.space2)
-                    .clip(V5Theme.shapes.full)
-                    .clickable(role = Role.Button, onClickLabel = stringResource(R.string.v5_library_up), onClick = onUp)
-                    .heightIn(min = V5Sizes.touchTarget)
-                    .testTag(V5LibraryTestTags.Up),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
-            ) {
-                Icon(VolaIcons.KeyboardArrowLeft, contentDescription = null, tint = colors.accent)
+        V5WideColumn {
+            Column(Modifier.fillMaxWidth()) {
                 Text(
-                    state.folder,
-                    style = V5Theme.type.headline,
+                    stringResource(state.segment.label),
+                    style = V5Type.cappedLargeTitle(),
                     color = colors.label,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalMargin)
+                        .semantics { heading() },
                 )
+                val segmentIndex = V5LibraryRules.segments.indexOf(state.segment)
+                if (segmentIndex >= 0) {
+                    V5Segmented(
+                        options = V5LibraryRules.segments.map { segment -> stringResource(segment.label) },
+                        selectedIndex = segmentIndex,
+                        onSelect = { index -> onSegmentChange(V5LibraryRules.segments[index]) },
+                        modifier = Modifier.padding(horizontal = horizontalMargin, vertical = V5Spacing.space2),
+                    )
+                } else {
+                    Spacer(Modifier.height(V5Spacing.space2))
+                }
+                V5SearchField(
+                    query = state.query,
+                    onQueryChange = onQueryChange,
+                    hint = stringResource(
+                        when (state.segment) {
+                            V5LibrarySegment.Favorites -> R.string.v5_library_search_favorites
+                            V5LibrarySegment.History -> R.string.v5_library_search_history
+                            V5LibrarySegment.ReadLater -> R.string.v5_library_search_read_later
+                            V5LibrarySegment.Downloads -> R.string.v5_library_search_downloads
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalMargin),
+                    fieldModifier = Modifier.testTag(V5LibraryTestTags.Search),
+                )
+                if (filters != null) {
+                    Box(Modifier.padding(top = V5Spacing.space1)) { filters() }
+                }
+                if (state.folder != null) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalMargin, vertical = V5Spacing.space1)
+                            .clip(V5Theme.shapes.full)
+                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.v5_library_up), onClick = onUp)
+                            .heightIn(min = V5Sizes.touchTarget)
+                            .padding(end = V5Spacing.space2)
+                            .testTag(V5LibraryTestTags.Up),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
+                    ) {
+                        Icon(VolaIcons.KeyboardArrowLeft, contentDescription = null, tint = colors.accent)
+                        Text(
+                            state.folder,
+                            style = V5Theme.type.headline,
+                            color = colors.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
+                }
             }
         }
         val rows = state.sections.sumOf { section -> section.rows.size }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            // While the rows are read the screen stays quiet: no empty state that then turns into a list.
-            if (state.loading) {
-                Spacer(Modifier.fillMaxSize())
-            } else if (rows == 0) {
-                Empty(state.segment, state.emptyTitle, state.emptyMessage, state.emptyAction)
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = V5Spacing.space3, bottom = V5Spacing.space4),
-                ) {
-                    state.sections.forEach { section ->
-                        if (section.rows.isEmpty()) return@forEach
-                        if (section.title != null) {
-                            item(key = "header:${section.title}") {
-                                Text(
-                                    section.title,
-                                    style = V5Theme.type.headline,
-                                    color = colors.label,
-                                    modifier = Modifier
-                                        .padding(
-                                            start = V5Spacing.marginPhone + V5Spacing.space1,
-                                            end = V5Spacing.marginPhone,
-                                            top = V5Spacing.space3,
-                                            bottom = V5Spacing.space2,
-                                        )
-                                        .semantics { heading() },
-                                )
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = V5Sizes.wideColumnMax).fillMaxSize()) {
+                // While the rows are read the screen stays quiet: no empty state that then turns into a list.
+                if (state.loading) {
+                    Spacer(Modifier.fillMaxSize())
+                } else if (rows == 0) {
+                    Empty(state.segment, state.emptyTitle, state.emptyMessage, state.emptyAction)
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = V5Spacing.space3, bottom = V5Spacing.space4),
+                    ) {
+                        state.sections.forEach { section ->
+                            if (section.rows.isEmpty()) return@forEach
+                            if (section.title != null) {
+                                item(key = "header:${section.title}") {
+                                    Text(
+                                        section.title,
+                                        style = V5Theme.type.headline,
+                                        color = colors.label,
+                                        modifier = Modifier
+                                            .padding(
+                                                start = horizontalMargin + V5Spacing.space1,
+                                                end = horizontalMargin,
+                                                top = V5Spacing.space3,
+                                                bottom = V5Spacing.space2,
+                                            )
+                                            .semantics { heading() },
+                                    )
+                                }
+                            }
+                            items(section.rows, key = { row -> row.key }) { row ->
+                                LibraryRow(row, onOpen, onDelete, onRetry, onLongPress)
                             }
                         }
-                        items(section.rows, key = { row -> row.key }) { row ->
-                            LibraryRow(row, onOpen, onDelete, onRetry, onLongPress)
+                        if (state.note != null) {
+                            item(key = "note") { Note(state.note) }
                         }
-                    }
-                    if (state.note != null) {
-                        item(key = "note") { Note(state.note) }
                     }
                 }
             }
@@ -396,12 +406,13 @@ private fun Empty(segment: V5LibrarySegment, title: String?, message: String, ac
 @Composable
 private fun Note(text: String) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Row(
         Modifier
             .fillMaxWidth()
             .padding(
-                start = V5Spacing.marginPhone + V5Spacing.space1,
-                end = V5Spacing.marginPhone + V5Spacing.space1,
+                start = horizontalMargin + V5Spacing.space1,
+                end = horizontalMargin + V5Spacing.space1,
                 top = V5Spacing.space4,
             ),
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -438,11 +449,12 @@ private fun LibraryRow(
         Modifier.clickable(role = Role.Button, onClickLabel = row.openLabel) { onOpen(row.key) }
     }
     val content: @Composable () -> Unit = {
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(colors.background)
-                .padding(horizontal = V5Spacing.marginPhone)
+                .padding(horizontal = horizontalMargin)
                 .clip(V5Theme.shapes.s)
                 .background(colors.surface)
                 .heightIn(min = V5Sizes.rowTwoLine)

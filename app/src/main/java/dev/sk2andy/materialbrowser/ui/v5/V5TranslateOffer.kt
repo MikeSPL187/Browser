@@ -10,12 +10,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -66,6 +73,7 @@ fun V5TranslateOffer(
     onNeverOnSite: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomBarPresent: Boolean = true,
 ) {
     // The last state stays on screen while the card leaves.
     val last = remember { LastOffer() }
@@ -85,7 +93,15 @@ fun V5TranslateOffer(
             fadeOut(V5Motion.reducedFade())
         },
     ) {
-        last.state?.let { V5TranslateOfferCard(it, onTranslate, onNeverOnSite, onClose) }
+        last.state?.let {
+            V5TranslateOfferCard(
+                state = it,
+                onTranslate = onTranslate,
+                onNeverOnSite = onNeverOnSite,
+                onClose = onClose,
+                bottomBarPresent = bottomBarPresent,
+            )
+        }
     }
 }
 
@@ -100,82 +116,93 @@ internal fun V5TranslateOfferCard(
     onNeverOnSite: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomBarPresent: Boolean = true,
 ) {
     val colors = V5Theme.colors
     val shape = V5Theme.shapes.l
     val paneTitle = stringResource(R.string.v5_translate_offer_region)
-    Column(
+    val bottomGap = if (bottomBarPresent) V5Sizes.bar + V5Spacing.space4 else V5Spacing.space4
+    Box(
         modifier
-            // Above the bar, as the card that hides a chosen block sits (V5DistractionChoice).
-            .navigationBarsPadding()
-            .padding(horizontal = V5Spacing.space3)
-            .padding(bottom = V5Sizes.bar + V5Spacing.space4)
             .fillMaxWidth()
-            .v5Elevation(V5Elevation.e3, shape)
-            .clip(shape)
-            .background(colors.surface)
-            .semantics { this.paneTitle = paneTitle }
-            .padding(start = V5Spacing.space4, end = V5Spacing.space2, top = V5Spacing.space2, bottom = V5Spacing.space3)
-            .testTag(V5TranslateOfferTestTags.Card),
-        verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
+            .windowInsetsPadding(WindowInsets.navigationBars.union(V5SafeSides)),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(V5Spacing.space3)) {
-            Box(
-                Modifier
-                    .size(V5Sizes.cardTile)
-                    .clip(V5Theme.shapes.s)
-                    .background(V5Tile.Teal.color),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(VolaIcons.Language, contentDescription = null, tint = V5Tile.Teal.glyph, modifier = Modifier.size(V5Sizes.iconSmall))
-            }
-            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(stringResource(R.string.v5_translate_offer_title, state.to), style = V5Theme.type.headline, color = colors.label)
-                Text(
-                    stringResource(R.string.v5_translate_offer_page_language, state.from),
-                    style = V5Theme.type.footnote,
-                    color = colors.labelSecondary,
-                )
-            }
-            IconButton(onClick = onClose, modifier = Modifier.testTag(V5TranslateOfferTestTags.Close)) {
-                Icon(
-                    VolaIcons.Close,
-                    contentDescription = stringResource(R.string.v5_translate_offer_close),
-                    tint = colors.labelSecondary,
-                    modifier = Modifier.size(V5Sizes.iconSmall),
-                )
-            }
-        }
-        Row(
-            Modifier.padding(end = V5Spacing.space2),
-            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+        Column(
+            Modifier
+                .widthIn(max = V5Sizes.wideColumnMax)
+                .fillMaxWidth()
+                .padding(horizontal = V5Spacing.space3)
+                .padding(bottom = bottomGap)
+                .v5Elevation(V5Elevation.e3, shape)
+                .clip(shape)
+                .background(colors.surface)
+                .semantics { this.paneTitle = paneTitle }
+                .padding(start = V5Spacing.space4, end = V5Spacing.space2, top = V5Spacing.space2, bottom = V5Spacing.space3)
+                .testTag(V5TranslateOfferTestTags.Card),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
         ) {
-            V5StatePrimaryAction(
-                V5StateAction(stringResource(R.string.v5_translate_action), onTranslate, testTag = V5TranslateOfferTestTags.Translate),
-                modifier = Modifier.weight(1f),
-            )
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = V5Sizes.touchTarget)
-                    .clip(V5Theme.shapes.full)
-                    .background(colors.fill)
-                    .clickable(role = Role.Button, onClick = onNeverOnSite)
-                    .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2)
-                    .testTag(V5TranslateOfferTestTags.NeverOnSite),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(R.string.v5_translate_offer_never_site),
-                    style = V5Theme.type.callout.copy(fontWeight = FontWeight.Medium),
-                    color = colors.label,
-                    textAlign = TextAlign.Center,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(V5Spacing.space3)) {
+                Box(
+                    Modifier
+                        .size(V5Sizes.cardTile)
+                        .clip(V5Theme.shapes.s)
+                        .background(V5Tile.Teal.color),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(VolaIcons.Language, contentDescription = null, tint = V5Tile.Teal.glyph, modifier = Modifier.size(V5Sizes.iconSmall))
+                }
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                    Text(stringResource(R.string.v5_translate_offer_title, state.to), style = V5Theme.type.headline, color = colors.label)
+                    Text(
+                        stringResource(R.string.v5_translate_offer_page_language, state.from),
+                        style = V5Theme.type.footnote,
+                        color = colors.labelSecondary,
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.testTag(V5TranslateOfferTestTags.Close)) {
+                    Icon(
+                        VolaIcons.Close,
+                        contentDescription = stringResource(R.string.v5_translate_offer_close),
+                        tint = colors.labelSecondary,
+                        modifier = Modifier.size(V5Sizes.iconSmall),
+                    )
+                }
             }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1)) {
-            Icon(VolaIcons.Lock, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
-            Text(stringResource(R.string.v5_translate_offer_note), style = V5Theme.type.caption, color = colors.labelSecondary)
+            Row(
+                Modifier
+                    .padding(end = V5Spacing.space2)
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+            ) {
+                V5StatePrimaryAction(
+                    V5StateAction(stringResource(R.string.v5_translate_action), onTranslate, testTag = V5TranslateOfferTestTags.Translate),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = V5Sizes.touchTarget)
+                        .clip(V5Theme.shapes.full)
+                        .background(colors.fill)
+                        .clickable(role = Role.Button, onClick = onNeverOnSite)
+                        .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2)
+                        .testTag(V5TranslateOfferTestTags.NeverOnSite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.v5_translate_offer_never_site),
+                        style = V5Theme.type.callout.copy(fontWeight = FontWeight.Medium),
+                        color = colors.label,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1)) {
+                Icon(VolaIcons.Lock, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
+                Text(stringResource(R.string.v5_translate_offer_note), style = V5Theme.type.caption, color = colors.labelSecondary)
+            }
         }
     }
 }

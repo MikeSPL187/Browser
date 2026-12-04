@@ -251,4 +251,30 @@ class V5TabOverviewRulesTest {
         )
         assertEquals(listOf(activeMatch), idle)
     }
+
+    @Test
+    fun `overview toolbar centers profile chip symmetrically despite wider trailing Done button`() {
+        // Total 390px, left '+' 48px, right 'Done' 72px, chip 110px -> true center is (390-110)/2 = 140px.
+        assertEquals(
+            140,
+            V5TabOverviewRules.toolbarCenterItemX(
+                widthPx = 390,
+                startWidthPx = 48,
+                endWidthPx = 72,
+                itemWidthPx = 110,
+                gapPx = 8,
+            ),
+        )
+        // Tight case clamps cleanly without overlapping Done.
+        assertEquals(
+            110,
+            V5TabOverviewRules.toolbarCenterItemX(
+                widthPx = 300,
+                startWidthPx = 48,
+                endWidthPx = 82,
+                itemWidthPx = 100,
+                gapPx = 8,
+            ),
+        )
+    }
 }

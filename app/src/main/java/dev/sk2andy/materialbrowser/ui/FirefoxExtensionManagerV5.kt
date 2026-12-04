@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionReques
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -41,7 +43,9 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SheetHeader
+import dev.sk2andy.materialbrowser.ui.v5.V5WideColumn
 import dev.sk2andy.materialbrowser.ui.v5.V5WindowSheet
 import dev.sk2andy.materialbrowser.ui.v5.rememberSheetRequest
 
@@ -73,12 +77,14 @@ internal fun FirefoxExtensionManagerV5(
     val open = state.snapshot.extensions.firstOrNull { it.id == openId }
     BackHandler { if (open != null) openId = null else onDismiss() }
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
-        Modifier
+        modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(FirefoxExtensionManagerTestTags.Overlay),
     ) {
         if (open == null) {
@@ -99,6 +105,7 @@ internal fun FirefoxExtensionManagerV5(
             V5PageBar(title = FirefoxExtensionManagerV5Rules.name(open), onBack = { openId = null })
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -111,7 +118,7 @@ internal fun FirefoxExtensionManagerV5(
                     stringResource(notice),
                     style = V5Theme.type.footnote,
                     color = colors.danger,
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                    modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
                 )
             }
             if (open == null) {
@@ -127,6 +134,7 @@ internal fun FirefoxExtensionManagerV5(
                     onUninstall = { removingId = open.id },
                 )
             }
+        }
         }
     }
     InstallSheet(

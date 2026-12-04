@@ -156,7 +156,7 @@ class V5BottomBarTest {
     }
 
     @Test
-    fun `capsule accessory layout drops mirror spacers and spills secondary icons on narrow phones`() {
+    fun `capsule accessory layout drops secondary icons when narrow or shield widens`() {
         val phone360 = V5CapsuleLayoutRules.resolve(
             capsuleWidthDp = 224f,
             readerAvailable = true,
@@ -165,8 +165,16 @@ class V5BottomBarTest {
         )
         assertEquals(true, phone360.showRead)
         assertEquals(false, phone360.showHidden)
-        assertEquals(false, phone360.mirrorRead)
-        assertEquals(false, phone360.mirrorHidden)
+
+        val phone360Private = V5CapsuleLayoutRules.resolve(
+            capsuleWidthDp = 224f,
+            readerAvailable = true,
+            hidesItems = true,
+            roomy = true,
+            leadingDp = V5CapsuleLayoutRules.leadingShieldDp(siteAvailable = true, isPrivate = true, blockedCount = 0),
+        )
+        assertEquals(false, phone360Private.showRead)
+        assertEquals(false, phone360Private.showHidden)
 
         val phone412 = V5CapsuleLayoutRules.resolve(
             capsuleWidthDp = 276f,
@@ -176,21 +184,8 @@ class V5BottomBarTest {
         )
         assertEquals(true, phone412.showRead)
         assertEquals(true, phone412.showHidden)
-        assertEquals(false, phone412.mirrorRead)
-        assertEquals(false, phone412.mirrorHidden)
 
-        val wide = V5CapsuleLayoutRules.resolve(
-            capsuleWidthDp = 420f,
-            readerAvailable = true,
-            hidesItems = true,
-            roomy = true,
-        )
-        assertEquals(true, wide.showRead)
-        assertEquals(true, wide.showHidden)
-        assertEquals(true, wide.mirrorRead)
-        assertEquals(true, wide.mirrorHidden)
-
-        // Medium 600dp tablet leaves ~240dp for the capsule: keeps Read only, drops Hidden & mirrors.
+        // Medium 600dp tablet leaves ~240dp for the capsule: keeps Read only, drops Hidden.
         val mediumTablet = V5CapsuleLayoutRules.resolve(
             capsuleWidthDp = 240f,
             readerAvailable = true,
@@ -199,8 +194,6 @@ class V5BottomBarTest {
         )
         assertEquals(true, mediumTablet.showRead)
         assertEquals(false, mediumTablet.showHidden)
-        assertEquals(false, mediumTablet.mirrorRead)
-        assertEquals(false, mediumTablet.mirrorHidden)
 
         // At 200% font scale (roomy = false), both secondary icons drop so domain never collapses.
         val largeFont = V5CapsuleLayoutRules.resolve(
@@ -211,7 +204,82 @@ class V5BottomBarTest {
         )
         assertEquals(false, largeFont.showRead)
         assertEquals(false, largeFont.showHidden)
-        assertEquals(false, largeFont.mirrorRead)
-        assertEquals(false, largeFont.mirrorHidden)
+    }
+
+    @Test
+    fun `domain placement centers short domains and slides continuously without jumping when trailing grows`() {
+        // 300px capsule, 60px leading, 100px trailing, 4px gap, 80px short domain -> stays centered at 110px.
+        val centeredX = V5CapsuleLayoutRules.resolveDomainX(
+            capsuleWidthPx = 300,
+            leadingWidthPx = 60,
+            trailingWidthPx = 100,
+            measuredDomainWidthPx = 80,
+            gapPx = 4,
+            edgePadPx = 16,
+        )
+        assertEquals(110, centeredX)
+
+        // Longer 120px domain clamps smoothly against trailing rightBound (196 - 120 = 76) rather than jumping.
+        val filledX = V5CapsuleLayoutRules.resolveDomainX(
+            capsuleWidthPx = 300,
+            leadingWidthPx = 60,
+            trailingWidthPx = 100,
+            measuredDomainWidthPx = 120,
+            gapPx = 4,
+            edgePadPx = 16,
+        )
+        assertEquals(76, filledX)
+
+        // Continuous monotonic clamp: each 1px growth of trailingWidthPx moves domain X by at most 1px.
+        var prevX = V5CapsuleLayoutRules.resolveDomainX(
+            capsuleWidthPx = 300,
+            leadingWidthPx = 60,
+            trailingWidthPx = 48,
+            measuredDomainWidthPx = 120,
+            gapPx = 4,
+            edgePadPx = 16,
+        )
+        for (trailing in 49..148) {
+            val nextX = V5CapsuleLayoutRules.resolveDomainX(
+                capsuleWidthPx = 300,
+                leadingWidthPx = 60,
+                trailingWidthPx = trailing,
+                measuredDomainWidthPx = 120,
+                gapPx = 4,
+                edgePadPx = 16,
+            )
+            assertTrue(
+                "Discontinuous jump at trailing=$trailing: $prevX -> $nextX",
+                kotlin.math.abs(nextX - prevX) <= 1,
+            )
+            assertTrue("Left collision at trailing=$trailing: $nextX < 64", nextX >= 64)
+            val available = (300 - trailing - 4 - 64).coerceAtLeast(0)
+            val placed = 120.coerceAtMost(available)
+            assertTrue(
+                "Right collision at trailing=$trailing: ${nextX + placed} > ${300 - trailing - 4}",
+                nextX + placed <= 300 - trailing - 4,
+            )
+            prevX = nextX
+        }
+    }
+
+    @Test
+    fun `bar collapse crossfade keeps a dead band so collapsed and expanded labels never overlap`() {
+        assertEquals(1f, V5CapsuleLayoutRules.collapsedBarAlpha(0f), 0.0001f)
+        assertEquals(0f, V5CapsuleLayoutRules.expandedBarAlpha(0f), 0.0001f)
+
+        assertEquals(0f, V5CapsuleLayoutRules.collapsedBarAlpha(0.5f), 0.0001f)
+        assertEquals(0f, V5CapsuleLayoutRules.expandedBarAlpha(0.5f), 0.0001f)
+
+        assertEquals(0f, V5CapsuleLayoutRules.collapsedBarAlpha(1f), 0.0001f)
+        assertEquals(1f, V5CapsuleLayoutRules.expandedBarAlpha(1f), 0.0001f)
+
+        // Across the full travel [0..1], at most one layer is ever opaque (> 0f).
+        for (step in 0..20) {
+            val t = step / 20f
+            val c = V5CapsuleLayoutRules.collapsedBarAlpha(t)
+            val e = V5CapsuleLayoutRules.expandedBarAlpha(t)
+            assertEquals(false, c > 0f && e > 0f)
+        }
     }
 }

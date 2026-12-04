@@ -2,6 +2,7 @@ package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -26,11 +29,14 @@ import androidx.compose.ui.text.style.TextAlign
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.settings.SettingSearchCandidate
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SearchField
 
 /**
@@ -48,61 +54,71 @@ internal fun SettingsSearchPageV5(
 ) {
     V5PromptTheme {
         val colors = V5Theme.colors
-        Column(
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+        val backStartPad = (horizontalMargin - V5Spacing.space3).coerceAtLeast(V5Spacing.space1)
+        Box(
             Modifier
                 .fillMaxSize()
                 .background(colors.background)
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides)
                 .imePadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Row(
-                Modifier.padding(end = V5Spacing.marginPhone, top = V5Spacing.space1, bottom = V5Spacing.space2),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
+            Column(
+                Modifier
+                    .widthIn(max = V5Sizes.wideColumnMax)
+                    .fillMaxWidth(),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        VolaIcons.ArrowBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = colors.accent,
+                Row(
+                    Modifier.padding(start = backStartPad, end = horizontalMargin, top = V5Spacing.space1, bottom = V5Spacing.space2),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            VolaIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = colors.accent,
+                        )
+                    }
+                    V5SearchField(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        hint = stringResource(R.string.settings_search_hint),
+                        modifier = Modifier.weight(1f),
+                        fieldModifier = Modifier
+                            .focusRequester(focusRequester)
+                            .testTag(SettingsSearchTestTags.Field),
                     )
                 }
-                V5SearchField(
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    hint = stringResource(R.string.settings_search_hint),
-                    modifier = Modifier.weight(1f),
-                    fieldModifier = Modifier
-                        .focusRequester(focusRequester)
-                        .testTag(SettingsSearchTestTags.Field),
-                )
-            }
-            when {
-                query.isBlank() -> Message(stringResource(R.string.settings_search_prompt))
-                results.isEmpty() -> Message(
-                    stringResource(R.string.settings_search_empty, query.trim()),
-                    Modifier.testTag(SettingsSearchTestTags.Empty),
-                )
-                else -> Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = V5Spacing.space2, bottom = V5Spacing.space6)
-                        .testTag(SettingsSearchTestTags.Results),
-                ) {
-                    V5ListGroup {
-                        results.forEach { result ->
-                            // The page first, so a setting found by its description still says where.
-                            val supporting = listOfNotNull(result.page.takeIf(String::isNotEmpty), result.summary)
-                                .joinToString(" · ")
-                            V5ListRow(
-                                title = result.title,
-                                subtitle = supporting.takeIf(String::isNotEmpty),
-                                trailing = V5RowTrailing.Chevron,
-                                onClick = { onOpen(result) },
-                                modifier = Modifier.testTag(SettingsSearchTestTags.result(result.key)),
-                            )
+                when {
+                    query.isBlank() -> Message(stringResource(R.string.settings_search_prompt))
+                    results.isEmpty() -> Message(
+                        stringResource(R.string.settings_search_empty, query.trim()),
+                        Modifier.testTag(SettingsSearchTestTags.Empty),
+                    )
+                    else -> Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = V5Spacing.space2, bottom = V5Spacing.space6)
+                            .testTag(SettingsSearchTestTags.Results),
+                    ) {
+                        V5ListGroup(horizontalPadding = horizontalMargin) {
+                            results.forEach { result ->
+                                // The page first, so a setting found by its description still says where.
+                                val supporting = listOfNotNull(result.page.takeIf(String::isNotEmpty), result.summary)
+                                    .joinToString(" · ")
+                                V5ListRow(
+                                    title = result.title,
+                                    subtitle = supporting.takeIf(String::isNotEmpty),
+                                    trailing = V5RowTrailing.Chevron,
+                                    onClick = { onOpen(result) },
+                                    modifier = Modifier.testTag(SettingsSearchTestTags.result(result.key)),
+                                )
+                            }
                         }
                     }
                 }

@@ -23,12 +23,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Elevation
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 
 /** How the own server stands, for the line under the profile's name. */
@@ -58,7 +60,12 @@ internal object V5SettingsProfileCardTestTags {
  * sync stands, a green dot when it is fine and an amber one when it failed. A tap lists the profiles.
  */
 @Composable
-internal fun V5SettingsProfileCard(profile: V5SettingsProfile, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun V5SettingsProfileCard(
+    profile: V5SettingsProfile,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = currentV5WindowSizeClass().horizontalMargin,
+) {
     val colors = V5Theme.colors
     val shape = V5Theme.shapes.m
     val line = when (val sync = profile.sync) {
@@ -76,7 +83,7 @@ internal fun V5SettingsProfileCard(profile: V5SettingsProfile, onClick: () -> Un
     }
     Row(
         modifier
-            .padding(horizontal = V5Spacing.marginPhone)
+            .padding(horizontal = horizontalPadding)
             .fillMaxWidth()
             .heightIn(min = V5Sizes.settingsProfileCard)
             .v5Elevation(V5Elevation.e1, shape)

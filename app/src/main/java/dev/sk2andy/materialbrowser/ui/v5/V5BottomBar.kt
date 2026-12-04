@@ -66,9 +66,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -221,8 +223,14 @@ internal fun BoxScope.V5BottomBar(
         },
         label = "v5 bar collapse",
     )
-    val showExpanded by remember(expandedState) { derivedStateOf { expandedState.value > 0f } }
-    val showCollapsed by remember(expandedState) { derivedStateOf { expandedState.value < 1f } }
+    val expandedAlpha by remember(expandedState) {
+        derivedStateOf { V5CapsuleLayoutRules.expandedBarAlpha(expandedState.value) }
+    }
+    val collapsedAlpha by remember(expandedState) {
+        derivedStateOf { V5CapsuleLayoutRules.collapsedBarAlpha(expandedState.value) }
+    }
+    val showExpanded by remember(expandedState) { derivedStateOf { expandedAlpha > 0f } }
+    val showCollapsed by remember(expandedState) { derivedStateOf { collapsedAlpha > 0f } }
     val fullHeight = if (LocalDensity.current.fontScale >= V5Type.LARGE_FONT_SCALE) V5Sizes.barLargeFont else V5Sizes.bar
     val showBarLabel = stringResource(R.string.compact_mode_show_bar)
     val tabsLabel = stringResource(R.string.v5_bar_open_tabs)
@@ -333,7 +341,7 @@ internal fun BoxScope.V5BottomBar(
                                 .wrapContentHeight(Alignment.Top, unbounded = true)
                                 .heightIn(min = fullHeight)
                                 .padding(horizontal = V5Spacing.space3, vertical = V5Spacing.space2)
-                                .graphicsLayer { alpha = expandedState.value.coerceIn(0f, 1f) },
+                                .graphicsLayer { alpha = expandedAlpha },
                             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -359,7 +367,7 @@ internal fun BoxScope.V5BottomBar(
                             Modifier
                                 .align(Alignment.Center)
                                 .padding(horizontal = V5Spacing.space6)
-                                .graphicsLayer { alpha = (1f - expandedState.value).coerceIn(0f, 1f) },
+                                .graphicsLayer { alpha = collapsedAlpha },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
                         ) {
@@ -499,90 +507,177 @@ private fun AddressCapsule(
             readerAvailable = state.readerAvailable,
             hidesItems = state.hidesItems,
             roomy = roomy,
+            leadingDp = V5CapsuleLayoutRules.leadingShieldDp(
+                siteAvailable = state.siteAvailable,
+                isPrivate = state.isPrivate,
+                blockedCount = state.blockedCount,
+            ),
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+        V5AddressCapsuleLayout(
+            leading = {
                 if (state.siteAvailable) {
-                    V5BarShield(
-                        tabId = state.tabId,
-                        connectionKind = state.connectionKind,
-                        blockedCount = state.blockedCount,
-                        activityVisible = state.permissionActivity,
-                        ink = bar.onTintSecondary,
-                        onClick = onShield,
-                        privateTab = state.isPrivate,
-                    )
+                    Box(Modifier.widthIn(min = V5Sizes.barCapsule), contentAlignment = Alignment.Center) {
+                        V5BarShield(
+                            tabId = state.tabId,
+                            connectionKind = state.connectionKind,
+                            blockedCount = state.blockedCount,
+                            activityVisible = state.permissionActivity,
+                            ink = bar.onTintSecondary,
+                            onClick = onShield,
+                            privateTab = state.isPrivate,
+                        )
+                    }
                 }
-            }
-            if (state.domain != null) {
-                // Mirrors «Read» and the eye on the right only when capsule width leaves room.
-                AnimatedVisibility(visible = capsuleLayout.mirrorRead, enter = readEnter(moves), exit = readExit(moves)) {
-                    Spacer(Modifier.width(V5Sizes.barCapsule))
+            },
+            center = {
+                Text(
+                    text = state.domain ?: openLabel,
+                    style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
+                    color = if (state.domain != null) bar.onTint else bar.onTintSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    textAlign = TextAlign.Center,
+                )
+            },
+            trailing = {
+                if (state.domain != null) {
+                    val actionIconSize = v5IconSize(V5Sizes.icon)
+                    AnimatedVisibility(visible = capsuleLayout.showHidden, enter = readEnter(moves), exit = readExit(moves)) {
+                        IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
+                            Icon(
+                                imageVector = VolaIcons.VisibilityOff,
+                                contentDescription = stringResource(R.string.v5_bar_hidden),
+                                tint = bar.onTint,
+                                modifier = Modifier.size(actionIconSize),
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = capsuleLayout.showRead, enter = readEnter(moves), exit = readExit(moves)) {
+                        IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
+                            Icon(
+                                imageVector = VolaIcons.FormatAlignLeft,
+                                contentDescription = stringResource(R.string.v5_menu_read),
+                                tint = bar.onTint,
+                                modifier = Modifier.size(actionIconSize),
+                            )
+                        }
+                    }
+                    IconButton(onClick = onReloadOrStop) {
+                        Icon(
+                            imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
+                            contentDescription = stringResource(
+                                if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
+                            ),
+                            tint = bar.onTint,
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
                 }
-                AnimatedVisibility(visible = capsuleLayout.mirrorHidden, enter = readEnter(moves), exit = readExit(moves)) {
-                    Spacer(Modifier.width(V5Sizes.barCapsule))
-                }
-            }
-            Text(
-                text = state.domain ?: openLabel,
-                style = if (state.domain != null) V5Theme.type.headline else V5Theme.type.body,
-                color = if (state.domain != null) bar.onTint else bar.onTintSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.MiddleEllipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f),
+            },
+        )
+    }
+}
+
+/**
+ * Lays out the capsule's [leading], [center] domain, and [trailing] actions without rigid mirror
+ * spacers: short domains stay centered in the capsule whenever clearance allows, and longer ones
+ * smoothly use all remaining room between [leading] and [trailing].
+ */
+@Composable
+internal fun V5AddressCapsuleLayout(
+    leading: @Composable () -> Unit,
+    center: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { V5Spacing.space1.roundToPx() }
+    val edgePadPx = with(density) { V5Spacing.space4.roundToPx() }
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Box(Modifier.layoutId(CAPSULE_SLOT_LEADING), contentAlignment = Alignment.Center) { leading() }
+            Box(Modifier.layoutId(CAPSULE_SLOT_CENTER), contentAlignment = Alignment.Center) { center() }
+            Row(Modifier.layoutId(CAPSULE_SLOT_TRAILING), verticalAlignment = Alignment.CenterVertically) { trailing() }
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val leadingPlaceable = measurables.first { it.layoutId == CAPSULE_SLOT_LEADING }.measure(loose)
+        val trailingMax = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth - leadingPlaceable.width).coerceAtLeast(0)
+        } else {
+            Int.MAX_VALUE
+        }
+        val trailingPlaceable = measurables.first { it.layoutId == CAPSULE_SLOT_TRAILING }
+            .measure(loose.copy(maxWidth = trailingMax))
+        val centerMaxWidth = if (constraints.hasBoundedWidth) {
+            V5CapsuleLayoutRules.maxDomainWidthPx(
+                capsuleWidthPx = constraints.maxWidth,
+                leadingWidthPx = leadingPlaceable.width,
+                trailingWidthPx = trailingPlaceable.width,
+                gapPx = gapPx,
+                edgePadPx = edgePadPx,
             )
-            if (state.domain != null) {
-                val actionIconSize = v5IconSize(V5Sizes.icon)
-                AnimatedVisibility(visible = capsuleLayout.showHidden, enter = readEnter(moves), exit = readExit(moves)) {
-                    IconButton(onClick = onHidden, modifier = Modifier.testTag(V5BarTestTags.Hidden)) {
-                        Icon(
-                            imageVector = VolaIcons.VisibilityOff,
-                            contentDescription = stringResource(R.string.v5_bar_hidden),
-                            tint = bar.onTint,
-                            modifier = Modifier.size(actionIconSize),
-                        )
-                    }
-                }
-                AnimatedVisibility(visible = capsuleLayout.showRead, enter = readEnter(moves), exit = readExit(moves)) {
-                    IconButton(onClick = onRead, modifier = Modifier.testTag(V5BarTestTags.Read)) {
-                        Icon(
-                            imageVector = VolaIcons.FormatAlignLeft,
-                            contentDescription = stringResource(R.string.v5_menu_read),
-                            tint = bar.onTint,
-                            modifier = Modifier.size(actionIconSize),
-                        )
-                    }
-                }
-                IconButton(onClick = onReloadOrStop) {
-                    Icon(
-                        imageVector = if (state.isLoading) VolaIcons.Close else VolaIcons.Refresh,
-                        contentDescription = stringResource(
-                            if (state.isLoading) R.string.action_stop_loading else R.string.action_reload,
-                        ),
-                        tint = bar.onTint,
-                        modifier = Modifier.size(actionIconSize),
-                    )
-                }
-            } else {
-                Spacer(Modifier.width(V5Sizes.barCapsule))
-            }
+        } else {
+            Int.MAX_VALUE
+        }
+        val centerPlaceable = measurables.first { it.layoutId == CAPSULE_SLOT_CENTER }
+            .measure(loose.copy(maxWidth = centerMaxWidth))
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            val leftGap = if (leadingPlaceable.width > 0) gapPx else edgePadPx
+            val rightGap = if (trailingPlaceable.width > 0) gapPx else edgePadPx
+            (leadingPlaceable.width + leftGap + centerPlaceable.width + rightGap + trailingPlaceable.width)
+                .coerceAtLeast(constraints.minWidth)
+        }
+        val height = maxOf(
+            constraints.minHeight,
+            leadingPlaceable.height,
+            centerPlaceable.height,
+            trailingPlaceable.height,
+        )
+        val centerX = V5CapsuleLayoutRules.resolveDomainX(
+            capsuleWidthPx = width,
+            leadingWidthPx = leadingPlaceable.width,
+            trailingWidthPx = trailingPlaceable.width,
+            measuredDomainWidthPx = centerPlaceable.width,
+            gapPx = gapPx,
+            edgePadPx = edgePadPx,
+        )
+        layout(width, height) {
+            leadingPlaceable.placeRelative(0, (height - leadingPlaceable.height) / 2)
+            centerPlaceable.placeRelative(centerX, (height - centerPlaceable.height) / 2)
+            trailingPlaceable.placeRelative(width - trailingPlaceable.width, (height - trailingPlaceable.height) / 2)
         }
     }
 }
 
+private const val CAPSULE_SLOT_LEADING = "leading"
+private const val CAPSULE_SLOT_CENTER = "center"
+private const val CAPSULE_SLOT_TRAILING = "trailing"
+
 internal data class V5CapsuleAccessoryLayout(
     val showRead: Boolean,
     val showHidden: Boolean,
-    val mirrorRead: Boolean,
-    val mirrorHidden: Boolean,
 )
 
 internal object V5CapsuleLayoutRules {
     private const val MIN_DOMAIN_SLOT_MULTIPLIER = 1.5f
+    private const val COLLAPSED_FADE_END = 0.45f
+    private const val EXPANDED_FADE_START = 0.55f
+
+    fun leadingShieldDp(
+        siteAvailable: Boolean,
+        isPrivate: Boolean,
+        blockedCount: Int,
+        slotDp: Float = V5Sizes.barCapsule.value,
+    ): Float = when {
+        !siteAvailable -> 0f
+        isPrivate -> V5Sizes.barShieldPrivate.value
+        blockedCount > 0 -> V5Sizes.barShieldCounter.value
+        else -> slotDp
+    }
 
     fun resolve(
         capsuleWidthDp: Float,
@@ -591,25 +686,60 @@ internal object V5CapsuleLayoutRules {
         roomy: Boolean,
         slotDp: Float = V5Sizes.barCapsule.value,
         actionDp: Float = V5Sizes.touchTarget.value,
+        leadingDp: Float = slotDp,
     ): V5CapsuleAccessoryLayout {
         if (!roomy || !capsuleWidthDp.isFinite()) {
-            return V5CapsuleAccessoryLayout(false, false, false, false)
+            return V5CapsuleAccessoryLayout(false, false)
         }
-        val minBaseWidth = slotDp + actionDp + slotDp * MIN_DOMAIN_SLOT_MULTIPLIER
+        val effectiveLeading = if (leadingDp.isFinite() && leadingDp >= 0f) leadingDp else slotDp
+        val minBaseWidth = effectiveLeading + actionDp + slotDp * MIN_DOMAIN_SLOT_MULTIPLIER
         var remaining = capsuleWidthDp - minBaseWidth
         val showRead = readerAvailable && remaining >= actionDp
         if (showRead) remaining -= actionDp
         val showHidden = hidesItems && remaining >= actionDp
-        if (showHidden) remaining -= actionDp
-        val mirrorRead = showRead && remaining >= slotDp
-        if (mirrorRead) remaining -= slotDp
-        val mirrorHidden = showHidden && remaining >= slotDp
         return V5CapsuleAccessoryLayout(
             showRead = showRead,
             showHidden = showHidden,
-            mirrorRead = mirrorRead,
-            mirrorHidden = mirrorHidden,
         )
+    }
+
+    fun maxDomainWidthPx(
+        capsuleWidthPx: Int,
+        leadingWidthPx: Int,
+        trailingWidthPx: Int,
+        gapPx: Int,
+        edgePadPx: Int,
+    ): Int {
+        val leftBound = if (leadingWidthPx > 0) leadingWidthPx + gapPx else edgePadPx
+        val rightBound = capsuleWidthPx - if (trailingWidthPx > 0) trailingWidthPx + gapPx else edgePadPx
+        return (rightBound - leftBound).coerceAtLeast(0)
+    }
+
+    fun resolveDomainX(
+        capsuleWidthPx: Int,
+        leadingWidthPx: Int,
+        trailingWidthPx: Int,
+        measuredDomainWidthPx: Int,
+        gapPx: Int,
+        edgePadPx: Int,
+    ): Int {
+        val leftBound = if (leadingWidthPx > 0) leadingWidthPx + gapPx else edgePadPx
+        val rightBound = capsuleWidthPx - if (trailingWidthPx > 0) trailingWidthPx + gapPx else edgePadPx
+        val available = (rightBound - leftBound).coerceAtLeast(0)
+        val placed = measuredDomainWidthPx.coerceIn(0, available)
+        val centeredX = (capsuleWidthPx - placed) / 2
+        val maxX = (rightBound - placed).coerceAtLeast(leftBound)
+        return centeredX.coerceIn(leftBound, maxX)
+    }
+
+    fun expandedBarAlpha(expandedFraction: Float): Float {
+        if (!expandedFraction.isFinite()) return 0f
+        return ((expandedFraction - EXPANDED_FADE_START) / (1f - EXPANDED_FADE_START)).coerceIn(0f, 1f)
+    }
+
+    fun collapsedBarAlpha(expandedFraction: Float): Float {
+        if (!expandedFraction.isFinite()) return 0f
+        return ((COLLAPSED_FADE_END - expandedFraction) / COLLAPSED_FADE_END).coerceIn(0f, 1f)
     }
 }
 

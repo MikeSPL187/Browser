@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -73,9 +74,11 @@ fun V5SyncSettings(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5SyncSettingsTestTags.Page),
     ) {
         V5PageBar(title = stringResource(R.string.v5_sync_title), onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -132,6 +135,7 @@ fun V5SyncSettings(
                 is V5SyncServer.Recovery -> Unit
                 is V5SyncServer.Connected -> V5WebDavDisconnectRow(serverActions.onDisconnect)
             }
+        }
         }
     }
 }

@@ -183,7 +183,7 @@ internal fun FilterImportSheetV5(
                 }
             }
             ApplyFailed(applyFailed)
-            V5ListGroup {
+            V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
                 V5ListRow(
                     title = stringResource(R.string.filter_apply_preview),
                     titleColor = colors.accent,
@@ -265,6 +265,7 @@ internal fun FilterSubscriptionSheetV5(
             V5ListGroup(
                 header = stringResource(R.string.filter_ubo_preset_title),
                 footer = stringResource(R.string.filter_ubo_preset_body),
+                dividerInset = V5ListDefaults.dividerInsetText,
             ) {
                 V5ListRow(
                     title = stringResource(R.string.filter_use_ubo_preset),
@@ -353,7 +354,7 @@ internal fun FilterSubscriptionSheetV5(
                 }
             }
             ApplyFailed(applyFailed)
-            V5ListGroup {
+            V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
                 V5ListRow(
                     title = stringResource(R.string.filter_confirm_update),
                     titleColor = colors.accent,

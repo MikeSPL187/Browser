@@ -593,11 +593,13 @@ internal fun BoxScope.BrowserTabletOverlayHost(
             onHide = { distractions.act(DistractionAction.Hide) },
             onLarger = { distractions.act(DistractionAction.Larger) },
             onCancel = { distractions.act(DistractionAction.Cancel) },
+            bottomBarPresent = false,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
         BrowserTranslateOfferV5(
             controller = controller,
             tab = selectedTab,
+            bottomBarPresent = false,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }

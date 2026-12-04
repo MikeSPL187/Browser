@@ -378,4 +378,16 @@ class TabOverviewHeroRulesTest {
             0.001f,
         )
     }
+
+    @Test
+    fun `hero interpolates top safe-area inset and visible height cleanly to target card`() {
+        assertEquals(72f, TabOverviewHeroRules.interpolatedTopInsetPx(72, 0f), 0.001f)
+        assertEquals(36f, TabOverviewHeroRules.interpolatedTopInsetPx(72, 0.5f), 0.001f)
+        assertEquals(0f, TabOverviewHeroRules.interpolatedTopInsetPx(72, 1f), 0.001f)
+        assertEquals(0f, TabOverviewHeroRules.interpolatedTopInsetPx(-10, 0f), 0.001f)
+
+        assertEquals(2_328f, TabOverviewHeroRules.interpolatedVisibleHeightPx(2_400f, 640f, 72, 0f), 0.001f)
+        assertEquals(1_484f, TabOverviewHeroRules.interpolatedVisibleHeightPx(2_400f, 640f, 72, 0.5f), 0.001f)
+        assertEquals(640f, TabOverviewHeroRules.interpolatedVisibleHeightPx(2_400f, 640f, 72, 1f), 0.001f)
+    }
 }

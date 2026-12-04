@@ -426,7 +426,7 @@ private fun GlanceHeader(
 ) {
     val colors = V5Theme.colors
     var menu by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().height(V5Sizes.glanceHeader)) {
+    Box(Modifier.fillMaxWidth().heightIn(min = V5Sizes.glanceHeader)) {
         // The address in the middle, as the canvas sets it; «⋯» keeps the rest at the end.
         Row(
             Modifier

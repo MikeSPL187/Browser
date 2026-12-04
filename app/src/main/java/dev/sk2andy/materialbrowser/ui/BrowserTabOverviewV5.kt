@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import dev.sk2andy.materialbrowser.R
+import dev.sk2andy.materialbrowser.shared.ui.TabOverviewHeroRules
 import dev.sk2andy.materialbrowser.shared.ui.WorkspaceIcons
 import dev.sk2andy.materialbrowser.browser.AddressResolver
 import dev.sk2andy.materialbrowser.browser.BLANK_URL
@@ -403,6 +404,7 @@ private fun OverviewContent(
                     bitmap = heroBitmap,
                     from = overviewBounds,
                     to = if (heroFades) null else cardBounds[heroId],
+                    previewTopInsetPx = controller.previewTopInsetPx(heroId),
                     progress = { hero.value },
                 )
             }
@@ -531,15 +533,17 @@ private fun OverviewHero(
     bitmap: ImageBitmap,
     from: Rect,
     to: Rect?,
+    previewTopInsetPx: Int,
     progress: () -> Float,
 ) {
     val clipPath = remember { Path() }
     val currentFrom by rememberUpdatedState(from)
     val currentTo by rememberUpdatedState(to)
+    val currentTopInsetPx by rememberUpdatedState(previewTopInsetPx)
     Image(
         bitmap = bitmap,
         contentDescription = null,
-        contentScale = ContentScale.Crop,
+        contentScale = ContentScale.FillWidth,
         alignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
@@ -547,6 +551,7 @@ private fun OverviewHero(
                 val travel = progress().coerceIn(0f, 1f)
                 val source = currentFrom
                 val target = currentTo
+                val topInset = TabOverviewHeroRules.interpolatedTopInsetPx(currentTopInsetPx, travel)
                 if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f) {
                     val currentWidth = source.width + (target.width - source.width) * travel
                     val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
@@ -554,7 +559,7 @@ private fun OverviewHero(
                     scaleX = scale
                     scaleY = scale
                     translationX = (target.left - source.left) * travel
-                    translationY = (target.top - source.top) * travel
+                    translationY = (target.top - source.top) * travel + topInset
                     clip = false
                     alpha = 1f
                 } else {
@@ -562,7 +567,7 @@ private fun OverviewHero(
                     scaleX = 1f
                     scaleY = 1f
                     translationX = 0f
-                    translationY = 0f
+                    translationY = topInset
                     clip = false
                     alpha = 1f - travel
                 }
@@ -573,7 +578,12 @@ private fun OverviewHero(
                 val target = currentTo
                 if (target != null && source != Rect.Zero && source.width > 0f && source.height > 0f && travel > 0f) {
                     val currentWidth = source.width + (target.width - source.width) * travel
-                    val currentHeight = source.height + (target.height - source.height) * travel
+                    val currentHeight = TabOverviewHeroRules.interpolatedVisibleHeightPx(
+                        sourceHeightPx = source.height,
+                        targetHeightPx = target.height,
+                        previewTopInsetPx = currentTopInsetPx,
+                        travel = travel,
+                    )
                     val scale = (currentWidth / source.width).coerceAtLeast(MIN_HERO_SCALE)
                     val visibleHeight = (currentHeight / scale).coerceIn(0f, size.height)
                     val radiusPx = (V5Shapes.radiusM.toPx() * travel / scale).coerceAtLeast(0f)

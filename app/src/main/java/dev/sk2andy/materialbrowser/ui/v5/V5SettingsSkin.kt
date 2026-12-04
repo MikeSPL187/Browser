@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -91,6 +92,7 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
                 .background(colors.background)
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides)
                 .imePadding(),
         ) {
             V5PageBar(
@@ -100,14 +102,22 @@ internal class V5SettingsSkin(private val view: View) : SettingsSkin {
                 actions = actions,
             )
             CompositionLocalProvider(LocalIndication provides highlight) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = horizontalMargin)
-                        .padding(bottom = V5Spacing.space8),
-                    content = content,
-                )
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Column(
+                        Modifier
+                            .widthIn(max = V5Sizes.wideColumnMax)
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalMargin)
+                            .padding(bottom = V5Spacing.space8),
+                        content = content,
+                    )
+                }
             }
         }
     }

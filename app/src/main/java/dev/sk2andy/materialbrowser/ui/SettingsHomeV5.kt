@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -29,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import dev.sk2andy.materialbrowser.R
 import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.shared.ui.settings.SettingsHomeEntry
@@ -39,11 +42,13 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.rememberV5Preference
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5RowIcon
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SettingsHomeRules
 
 internal object SettingsHomeV5TestTags {
@@ -73,65 +78,75 @@ internal fun SettingsHomeV5(
     val groups = V5SettingsHomeRules.groups(entries.map { it.item })
     var siteTint by rememberV5Preference(V5SiteTintSetting)
     val colors = V5Theme.colors
-    Column(
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+    val backStartPad = (horizontalMargin - V5Spacing.space3).coerceAtLeast(V5Spacing.space1)
+    Box(
         Modifier
             .fillMaxSize()
             .background(colors.background)
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .padding(bottom = V5Spacing.space8),
-        verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Column {
-            IconButton(onClick = onDismiss, modifier = Modifier.padding(start = V5Spacing.space1)) {
-                Icon(VolaIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.accent)
+        Column(
+            Modifier
+                .widthIn(max = V5Sizes.wideColumnMax)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+        ) {
+            Column {
+                IconButton(onClick = onDismiss, modifier = Modifier.padding(start = backStartPad)) {
+                    Icon(VolaIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.accent)
+                }
+                Text(
+                    stringResource(R.string.settings_title),
+                    style = V5Type.cappedLargeTitle(),
+                    color = colors.label,
+                    modifier = Modifier
+                        .padding(horizontal = horizontalMargin)
+                        .semantics { heading() },
+                )
+                SearchField(horizontalMargin, onSearch)
+                profileCard?.let { card ->
+                    Box(Modifier.padding(top = V5Spacing.space4)) { card() }
+                }
             }
-            Text(
-                stringResource(R.string.settings_title),
-                style = V5Type.cappedLargeTitle(),
-                color = colors.label,
-                modifier = Modifier
-                    .padding(horizontal = V5Spacing.marginPhone)
-                    .semantics { heading() },
-            )
-            SearchField(onSearch)
-            profileCard?.let { card ->
-                Box(Modifier.padding(top = V5Spacing.space4)) { card() }
+            if (!isDefaultBrowser) {
+                Row(Modifier.padding(horizontal = horizontalMargin)) {
+                    DefaultBrowserBanner(onMakeDefault = onOpenDefaultBrowserSettings)
+                }
             }
-        }
-        if (!isDefaultBrowser) {
-            Row(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
-                DefaultBrowserBanner(onMakeDefault = onOpenDefaultBrowserSettings)
-            }
-        }
-        groups.forEach { group ->
-            V5ListGroup {
-                group.forEach { item ->
-                    val entry = byItem.getValue(item)
-                    val aboutUnlocks = item.destination == SettingsDestination.AboutLegal &&
-                        !developerOptionsUnlocked && onUnlockDeveloperOptions != null
-                    val appearance = item.destination == SettingsDestination.Appearance
-                    V5ListRow(
-                        title = entry.title,
-                        // The theme is one word: it stands at the end, as on the canvas («As in system»).
-                        subtitle = entry.summary.takeUnless { appearance },
-                        value = entry.summary.takeIf { appearance },
-                        icon = V5RowIcon(settingsHomeIcon(item.icon), V5SettingsHomeRules.tile(item)),
-                        trailing = V5RowTrailing.Chevron,
-                        onClick = { onOpen(item) },
-                        onLongClick = onUnlockDeveloperOptions.takeIf { aboutUnlocks },
-                        onLongClickLabel = stringResource(R.string.developer_options_unlock_action)
-                            .takeIf { aboutUnlocks },
-                    )
-                    // «Tint the bar» belongs to how the browser looks: right under Appearance.
-                    if (appearance) {
+            groups.forEach { group ->
+                V5ListGroup(horizontalPadding = horizontalMargin) {
+                    group.forEach { item ->
+                        val entry = byItem.getValue(item)
+                        val aboutUnlocks = item.destination == SettingsDestination.AboutLegal &&
+                            !developerOptionsUnlocked && onUnlockDeveloperOptions != null
+                        val appearance = item.destination == SettingsDestination.Appearance
                         V5ListRow(
-                            title = stringResource(R.string.settings_v5_site_tint),
-                            icon = V5RowIcon(VolaIcons.Contrast, V5Tile.Pink),
-                            trailing = V5RowTrailing.Toggle(siteTint, { siteTint = it }),
-                            modifier = Modifier.testTag(SettingsHomeV5TestTags.SiteTint),
+                            title = entry.title,
+                            // The theme is one word: it stands at the end, as on the canvas («As in system»).
+                            subtitle = entry.summary.takeUnless { appearance },
+                            value = entry.summary.takeIf { appearance },
+                            icon = V5RowIcon(settingsHomeIcon(item.icon), V5SettingsHomeRules.tile(item)),
+                            trailing = V5RowTrailing.Chevron,
+                            onClick = { onOpen(item) },
+                            onLongClick = onUnlockDeveloperOptions.takeIf { aboutUnlocks },
+                            onLongClickLabel = stringResource(R.string.developer_options_unlock_action)
+                                .takeIf { aboutUnlocks },
                         )
+                        // «Tint the bar» belongs to how the browser looks: right under Appearance.
+                        if (appearance) {
+                            V5ListRow(
+                                title = stringResource(R.string.settings_v5_site_tint),
+                                icon = V5RowIcon(VolaIcons.Contrast, V5Tile.Pink),
+                                trailing = V5RowTrailing.Toggle(siteTint, { siteTint = it }),
+                                modifier = Modifier.testTag(SettingsHomeV5TestTags.SiteTint),
+                            )
+                        }
                     }
                 }
             }
@@ -141,12 +156,12 @@ internal fun SettingsHomeV5(
 
 /** «Search settings»: a field-shaped button into the current settings search. */
 @Composable
-private fun SearchField(onSearch: () -> Unit) {
+private fun SearchField(horizontalMargin: Dp, onSearch: () -> Unit) {
     val colors = V5Theme.colors
     val label = stringResource(R.string.settings_search_open)
     Row(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone, vertical = V5Spacing.space2)
+            .padding(horizontal = horizontalMargin, vertical = V5Spacing.space2)
             .fillMaxWidth()
             .heightIn(min = V5Sizes.touchTarget)
             .clip(V5Theme.shapes.s)

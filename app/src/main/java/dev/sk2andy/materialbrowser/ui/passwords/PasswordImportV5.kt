@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -29,13 +30,16 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5RowIcon
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5StateAction
 import dev.sk2andy.materialbrowser.ui.v5.V5StatePrimaryAction
+import dev.sk2andy.materialbrowser.ui.v5.V5WideColumn
 
 /*
  * Bringing passwords in under v5 (canvas «ц4», approved 17.10): where they come from, how to get
@@ -57,12 +61,13 @@ internal fun PasswordImportV5(
         Triple(PasswordImportSource.Samsung, V5RowIcon(VolaIcons.TravelExplore, V5Tile.Indigo), R.string.passwords_import_samsung_detail),
         Triple(PasswordImportSource.Managers, V5RowIcon(VolaIcons.ShieldLock, V5Tile.Gray), R.string.passwords_import_managers_detail),
     )
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     ImportPageV5(title = stringResource(R.string.passwords_import_title), onBack = onBack, tag = PasswordImportTestTags.Sources) {
         Text(
             stringResource(R.string.passwords_import_intro),
             style = V5Theme.type.footnote,
             color = V5Theme.colors.labelSecondary,
-            modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+            modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
         )
         V5ListGroup(header = stringResource(R.string.passwords_import_from)) {
             sources.forEach { (source, icon, detail) ->
@@ -115,6 +120,7 @@ internal fun PasswordImportGuideV5(
                 )
             }
         }
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         V5StatePrimaryAction(
             V5StateAction(
                 stringResource(R.string.passwords_import_pick),
@@ -123,7 +129,7 @@ internal fun PasswordImportGuideV5(
                 enabled = !busy,
                 testTag = PasswordImportTestTags.PickFile,
             ),
-            Modifier.padding(horizontal = V5Spacing.marginPhone),
+            Modifier.padding(horizontal = horizontalMargin),
         )
     }
 }
@@ -230,7 +236,7 @@ internal fun PasswordImportResultV5(
                 onDone,
                 testTag = PasswordImportTestTags.ToPasswords,
             ),
-            Modifier.padding(horizontal = V5Spacing.marginPhone),
+            Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin),
         )
     }
 }
@@ -259,17 +265,26 @@ private fun StepNumber(number: Int) {
 private fun ImportPageV5(title: String, onBack: () -> Unit, tag: String, content: @Composable ColumnScope.() -> Unit) {
     V5PromptTheme {
         val colors = V5Theme.colors
-        Column(Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides),
+        ) {
             V5PageBar(title = title, onBack = onBack)
-            Column(
-                Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = V5Spacing.space3)
-                    .testTag(tag),
-                verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
-                content = content,
-            )
+            V5WideColumn(Modifier.weight(1f)) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = V5Spacing.space3)
+                        .testTag(tag),
+                    verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
+                    content = content,
+                )
+            }
         }
     }
 }

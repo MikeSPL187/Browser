@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +48,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5SyncColors
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import kotlinx.coroutines.delay
 
 object V5SyncTestTags {
@@ -123,12 +125,14 @@ fun V5SyncShowCode(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5SyncTestTags.ShowCode),
     ) {
         V5PageBar(title = stringResource(R.string.v5_sync_show_title), onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(top = V5Spacing.space6, bottom = V5Spacing.space8),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -162,6 +166,7 @@ fun V5SyncShowCode(
             }
             WhatMoves(state.tabs, state.bookmarks)
         }
+        }
     }
 }
 
@@ -189,7 +194,8 @@ fun V5SyncScan(
             Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.fillMaxWidth()) {
@@ -277,12 +283,14 @@ fun V5SyncDone(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5SyncTestTags.Done),
     ) {
         V5PageBar(title = stringResource(R.string.v5_sync_title), onBack = actions.onDone)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(top = V5Spacing.space8, bottom = V5Spacing.space8),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
@@ -362,7 +370,7 @@ fun V5SyncDone(
                     }
                 }
             }
-            Box(Modifier.padding(horizontal = V5Spacing.marginPhone)) {
+            Box(Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin)) {
                 V5StateActions(
                     primary = V5StateAction(label = stringResource(R.string.action_done), onClick = actions.onDone),
                     secondary = listOfNotNull(
@@ -388,6 +396,7 @@ fun V5SyncDone(
                         .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
+        }
         }
     }
 }
@@ -460,13 +469,14 @@ private fun NoWifi() {
 @Composable
 private fun WhatMoves(tabs: Int, bookmarks: Int) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(V5Spacing.space2)) {
         Text(
             stringResource(R.string.v5_sync_what_moves),
             style = V5Theme.type.footnote,
             color = colors.labelSecondary,
             modifier = Modifier
-                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                .padding(horizontal = horizontalMargin + V5Spacing.space4)
                 .semantics { heading() },
         )
         V5ListGroup(dividerInset = V5ListDefaults.dividerInsetWithIcon) {
@@ -485,7 +495,7 @@ private fun WhatMoves(tabs: Int, bookmarks: Int) {
             stringResource(R.string.v5_sync_code_note),
             style = V5Theme.type.footnote,
             color = colors.labelSecondary,
-            modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+            modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
         )
     }
 }

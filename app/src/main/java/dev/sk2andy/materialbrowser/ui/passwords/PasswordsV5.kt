@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +66,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -75,6 +78,7 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5RowIcon
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SearchField
 import dev.sk2andy.materialbrowser.ui.v5.V5StateAction
 import dev.sk2andy.materialbrowser.ui.v5.V5StatePage
@@ -184,7 +188,15 @@ internal fun PasswordsListV5(
     val grouped = remember(visible) { PasswordsRules.byLetter(visible) }
     V5PromptTheme {
         val colors = V5Theme.colors
-        Column(Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding()) {
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides),
+        ) {
             V5PageBar(title = stringResource(R.string.passwords_title), onBack = onBack) {
                 IconButton(onClick = onLock, modifier = Modifier.testTag(PasswordsTestTags.Lock)) {
                     Icon(VolaIcons.Lock, contentDescription = stringResource(R.string.passwords_lock), tint = colors.accent)
@@ -193,10 +205,11 @@ internal fun PasswordsListV5(
                     Icon(VolaIcons.Add, contentDescription = stringResource(R.string.passwords_add), tint = colors.accent)
                 }
             }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .widthIn(max = V5Sizes.wideColumnMax)
+                    .fillMaxSize()
                     .testTag(PasswordsTestTags.List),
                 contentPadding = PaddingValues(top = V5Spacing.space2, bottom = V5Spacing.space8),
             ) {
@@ -206,7 +219,7 @@ internal fun PasswordsListV5(
                         onQueryChange = { query = it.take(MAX_QUERY_LENGTH) },
                         hint = stringResource(R.string.passwords_search),
                         modifier = Modifier
-                            .padding(horizontal = V5Spacing.marginPhone)
+                            .padding(horizontal = horizontalMargin)
                             .padding(bottom = V5Spacing.space6)
                             .fillMaxWidth(),
                         fieldModifier = Modifier.testTag(PasswordsTestTags.Search),
@@ -285,7 +298,7 @@ internal fun PasswordsListV5(
                             style = V5Theme.type.footnote.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.labelSecondary,
                             modifier = Modifier
-                                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                                .padding(horizontal = horizontalMargin + V5Spacing.space4)
                                 .padding(bottom = V5Spacing.space4),
                         )
                     }
@@ -298,8 +311,8 @@ internal fun PasswordsListV5(
                                 color = colors.labelSecondary,
                                 modifier = Modifier
                                     .padding(
-                                        start = V5Spacing.marginPhone + V5Spacing.space4,
-                                        end = V5Spacing.marginPhone + V5Spacing.space4,
+                                        start = horizontalMargin + V5Spacing.space4,
+                                        end = horizontalMargin + V5Spacing.space4,
                                         bottom = V5Spacing.space2,
                                     )
                                     .semantics { heading() },
@@ -316,7 +329,7 @@ internal fun PasswordsListV5(
                             )
                             Column(
                                 Modifier
-                                    .padding(horizontal = V5Spacing.marginPhone)
+                                    .padding(horizontal = horizontalMargin)
                                     .padding(bottom = if (last) V5Spacing.space6 else 0.dp)
                                     .clip(shape)
                                     .background(colors.surface),
@@ -346,7 +359,7 @@ internal fun PasswordsListV5(
                         // Where the passwords live (canvas «Passwords»): a KDBX file on this phone.
                         Row(
                             Modifier
-                                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                                .padding(horizontal = horizontalMargin + V5Spacing.space4)
                                 .padding(bottom = V5Spacing.space6),
                             horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
                             verticalAlignment = Alignment.CenterVertically,
@@ -367,6 +380,7 @@ internal fun PasswordsListV5(
                         }
                     }
                 }
+            }
             }
         }
         EraseSheet(visible = erasing && !busy, onErase = onTurnOff, onDismiss = { erasing = false })
@@ -415,16 +429,17 @@ internal fun PasswordDetailV5(
     ).takeIf { login.updatedAtMillis > 0 }
     V5PromptTheme {
         val colors = V5Theme.colors
-        Column(Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding().windowInsetsPadding(V5SafeSides)) {
             V5PageBar(title = site, onBack = onBack) {
                 TextButton(onClick = onEdit) {
                     Text(stringResource(R.string.passwords_edit), style = V5Theme.type.body, color = colors.accent)
                 }
             }
+            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier
+                    .widthIn(max = V5Sizes.wideColumnMax)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
                 verticalArrangement = Arrangement.spacedBy(V5Spacing.space6),
             ) {
@@ -493,6 +508,7 @@ internal fun PasswordDetailV5(
                     )
                 }
             }
+            }
         }
         TotpSheet(visible = addingTotp, onSave = { input -> onSetTotp(input).also { if (it) addingTotp = false } }) {
             addingTotp = false
@@ -541,8 +557,9 @@ internal fun PasswordEditV5(
     val save = { if (!busy) onSave(site, username, password, note) }
     V5PromptTheme {
         val colors = V5Theme.colors
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         Column(
-            Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding().imePadding(),
+            Modifier.fillMaxSize().background(colors.background).statusBarsPadding().navigationBarsPadding().windowInsetsPadding(V5SafeSides).imePadding(),
         ) {
             V5PageBar(title = stringResource(if (initial == null) R.string.passwords_add else R.string.passwords_edit), onBack = onBack) {
                 TextButton(onClick = save, enabled = !busy, modifier = Modifier.testTag(PasswordsTestTags.Save)) {
@@ -553,10 +570,11 @@ internal fun PasswordEditV5(
                     )
                 }
             }
+            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier
+                    .widthIn(max = V5Sizes.wideColumnMax)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(top = V5Spacing.space4, bottom = V5Spacing.space8),
                 verticalArrangement = Arrangement.spacedBy(V5Spacing.space3),
             ) {
@@ -612,9 +630,10 @@ internal fun PasswordEditV5(
                         stringResource(error.messageRes()),
                         style = V5Theme.type.footnote,
                         color = colors.danger,
-                        modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                        modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
                     )
                 }
+            }
             }
         }
         // The v5 generator sheet over the form; «Use» puts the password in the field.
@@ -735,7 +754,7 @@ private fun TotpSheet(visible: Boolean, onSave: (String) -> Boolean, onDismiss: 
                 stringResource(R.string.passwords_totp_wrong),
                 style = V5Theme.type.footnote,
                 color = V5Theme.colors.danger,
-                modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                modifier = Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4),
             )
         }
     }
@@ -768,10 +787,11 @@ private fun EraseSheet(visible: Boolean, onErase: () -> Unit, onDismiss: () -> U
 private fun HealthCard(health: PasswordsHealthCounts, onHealth: () -> Unit) {
     val colors = V5Theme.colors
     val shape = V5Theme.shapes.m
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     val openLabel = stringResource(R.string.passwords_health_title)
     Column(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone)
+            .padding(horizontal = horizontalMargin)
             .fillMaxWidth()
             .v5Elevation(V5Elevation.e1, shape)
             .clip(shape)
@@ -840,19 +860,21 @@ private fun ListNotes(systemFillNote: Boolean, passkeyNote: PasskeyAvailability?
             R.string.passwords_passkeys_no_credential_manager to PasswordsTestTags.PasskeyNote
         else -> null
     } ?: return
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Text(
         stringResource(note.first),
         style = V5Theme.type.footnote,
         color = V5Theme.colors.labelSecondary,
-        modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4).testTag(note.second),
+        modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4).testTag(note.second),
     )
 }
 
 @Composable
 private fun EmptyNote(title: String, body: String) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4, vertical = V5Spacing.space4),
+        Modifier.fillMaxWidth().padding(horizontal = horizontalMargin + V5Spacing.space4, vertical = V5Spacing.space4),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
