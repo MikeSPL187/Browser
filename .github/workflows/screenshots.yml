@@ -152,7 +152,7 @@ jobs:
 
           shots_dir = Path(os.environ["SHOTS_DIR"])
           out_path = Path(os.environ["GITHUB_OUTPUT"])
-          allowed_name = re.compile(r"^[A-Za-z0-9._-]+\.(?:png|txt)$")
+          allowed_name = re.compile(r"^[A-Za-z0-9._-]+\.(?:png|txt|xml)$")
 
           if not shots_dir.is_dir():
               with out_path.open("a", encoding="utf-8") as fh:
@@ -163,7 +163,7 @@ jobs:
           for entry in sorted(shots_dir.iterdir()):
               if entry.is_symlink() or not entry.is_file():
                   raise SystemExit(f"Unexpected non-regular entry in shots directory: {entry.name}")
-              if entry.name.startswith(".") or not allowed_name.fullmatch(entry.name):
+              if entry.name.startswith(".") or ".." in entry.name or not allowed_name.fullmatch(entry.name):
                   raise SystemExit(f"Unexpected file name in shots directory: {entry.name}")
               if entry.suffix == ".png":
                   png_count += 1
@@ -237,9 +237,12 @@ jobs:
               echo "::error::Rejected non-regular artifact entry: ${name}"
               exit 1
             fi
-            if [[ "$name" == .* ]] || [[ ! "$name" =~ ^[A-Za-z0-9._-]+\.(png|txt)$ ]]; then
+            if [[ "$name" == .* ]] || [[ "$name" == *".."* ]] || [[ ! "$name" =~ ^[A-Za-z0-9._-]+\.(png|txt|xml)$ ]]; then
               echo "::error::Rejected unexpected artifact file: ${name}"
               exit 1
+            fi
+            if [[ "$name" == *.xml ]]; then
+              continue
             fi
             validated_files+=("$entry")
             if [[ "$name" == *.png ]]; then
