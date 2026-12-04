@@ -3478,6 +3478,7 @@ private class GeckoViewBrowserSession(
         contentTargetListener = null
         navigationRequestListener = null
         newSessionListener = null
+        closeRequestListener = null
         downloadResponseListener = null
         filePromptListener = null
         androidPermissionRequestListener = null

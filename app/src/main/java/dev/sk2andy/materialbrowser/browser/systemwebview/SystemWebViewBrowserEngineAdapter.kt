@@ -1430,6 +1430,8 @@ private class SystemWebViewBrowserEngineSession(
             }
         }
         closed = true
+        newSessionListener = null
+        closeRequestListener = null
         cancelPendingEvictionRecovery()
         evictionRecovery.reset()
         evictedStateBundle = null

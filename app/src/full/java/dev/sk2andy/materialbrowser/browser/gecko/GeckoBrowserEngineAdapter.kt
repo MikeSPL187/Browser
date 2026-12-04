@@ -847,6 +847,7 @@ internal class GeckoBrowserEngineSessionAdapter(
         session.setContentTargetListener(null)
         session.setNavigationRequestListener(null)
         session.setNewSessionListener(null)
+        session.setCloseRequestListener(null)
         session.setDownloadResponseListener(null)
         session.setFilePromptListener(null)
         session.setAndroidPermissionRequestListener(null)
