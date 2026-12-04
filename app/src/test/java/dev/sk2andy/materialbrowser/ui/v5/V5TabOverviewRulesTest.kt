@@ -265,13 +265,24 @@ class V5TabOverviewRulesTest {
                 gapPx = 8,
             ),
         )
-        // Tight case clamps cleanly without overlapping Done.
+        // Still fits centered at 100px when maxX = 300 - 82 - 8 - 100 = 110 >= 100.
         assertEquals(
-            110,
+            100,
             V5TabOverviewRules.toolbarCenterItemX(
                 widthPx = 300,
                 startWidthPx = 48,
                 endWidthPx = 82,
+                itemWidthPx = 100,
+                gapPx = 8,
+            ),
+        )
+        // Genuinely tight case clamps cleanly at maxX = 300 - 102 - 8 - 100 = 90 without overlapping Done.
+        assertEquals(
+            90,
+            V5TabOverviewRules.toolbarCenterItemX(
+                widthPx = 300,
+                startWidthPx = 48,
+                endWidthPx = 102,
                 itemWidthPx = 100,
                 gapPx = 8,
             ),

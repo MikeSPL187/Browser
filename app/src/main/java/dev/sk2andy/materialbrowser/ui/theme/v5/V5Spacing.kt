@@ -121,7 +121,7 @@ object V5Sizes {
     /** The round plate of «previous» and «next» beside the find-in-page field (canvas «FindInPage»). */
     val findStep: Dp = 40.dp
     /** Minimum width kept for the find query field at 1.0x font scale before promoting the count row. */
-    val findMinQueryWidth: Dp = 72.dp
+    val findMinQueryWidth: Dp = 64.dp
     /** The top of the suggestion list fades into the material over this height. */
     val suggestionFade: Dp = 36.dp
 
