@@ -387,7 +387,7 @@ jobs:
       - name: Script tests
         run: |
           python3 scripts/ci/test_instrumented_summary.py -b
-          python3 scripts/ci/test_run_instrumented_shard.py -b
+          python3 -m unittest -b scripts/ci/test_run_instrumented_shard.py
 
       # A shard that uploaded nothing keeps an empty directory, which the summary reports.
       - name: Download shard results
