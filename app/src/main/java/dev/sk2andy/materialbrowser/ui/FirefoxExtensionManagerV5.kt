@@ -79,7 +79,7 @@ internal fun FirefoxExtensionManagerV5(
     val colors = V5Theme.colors
     val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
-        modifier
+        Modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()

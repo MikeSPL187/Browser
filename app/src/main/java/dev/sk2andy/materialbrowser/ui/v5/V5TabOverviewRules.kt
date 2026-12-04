@@ -201,6 +201,24 @@ object V5TabOverviewRules {
         if (widthPx <= 0f) return 1f
         return 1f - (abs(offsetPx) / widthPx).coerceIn(0f, 1f) * V5Motion.CARD_CLOSE_FADE
     }
+
+    /**
+     * Places the overview toolbar's center item (Profile chip) symmetrically at the center of the
+     * bar whenever symmetric clearance allows, clamping into `[start + gap .. width - end - gap]`.
+     */
+    fun toolbarCenterItemX(
+        widthPx: Int,
+        startWidthPx: Int,
+        endWidthPx: Int,
+        itemWidthPx: Int,
+        gapPx: Int,
+    ): Int {
+        val safeGap = gapPx.coerceAtLeast(0)
+        val minX = startWidthPx.coerceAtLeast(0) + safeGap
+        val maxX = (widthPx - endWidthPx.coerceAtLeast(0) - safeGap - itemWidthPx.coerceAtLeast(0))
+            .coerceAtLeast(minX)
+        return ((widthPx - itemWidthPx.coerceAtLeast(0)) / 2).coerceIn(minX, maxX)
+    }
 }
 
 /** A tab group as the v5 overview draws it (V12, canvas screen «г»). */
@@ -293,23 +311,5 @@ object V5OverviewGroupRules {
         val header = (index downTo 0).firstOrNull { items[it] is V5OverviewItem.GroupHeader }
         val card = items[index]
         return if (card is V5OverviewItem.Card && card.group != null && header != null) header else index
-    }
-
-    /**
-     * Places the overview toolbar's center item (Profile chip) symmetrically at the center of the
-     * bar whenever symmetric clearance allows, clamping into `[start + gap .. width - end - gap]`.
-     */
-    fun toolbarCenterItemX(
-        widthPx: Int,
-        startWidthPx: Int,
-        endWidthPx: Int,
-        itemWidthPx: Int,
-        gapPx: Int,
-    ): Int {
-        val safeGap = gapPx.coerceAtLeast(0)
-        val minX = startWidthPx.coerceAtLeast(0) + safeGap
-        val maxX = (widthPx - endWidthPx.coerceAtLeast(0) - safeGap - itemWidthPx.coerceAtLeast(0))
-            .coerceAtLeast(minX)
-        return ((widthPx - itemWidthPx.coerceAtLeast(0)) / 2).coerceIn(minX, maxX)
     }
 }
