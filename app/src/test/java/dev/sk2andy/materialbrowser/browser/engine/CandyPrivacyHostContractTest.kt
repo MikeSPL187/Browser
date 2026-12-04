@@ -323,6 +323,7 @@ class CandyPrivacyHostContractTest {
         assertEquals(
             listOf(
                 "accounts.google.com",
+                "apis.google.com",
                 "challenges.cloudflare.com",
                 "js.hcaptcha.com",
                 "www.google.com",
@@ -892,6 +893,7 @@ class CandyPrivacyHostContractTest {
                 trimCrossSiteReferrer = true,
                 strictBlocking = true,
                 engineTrackingProtection = false,
+                fingerprintingProtection = false,
                 globalBlockAdsAndTrackers = false,
                 compatibilityRequestHosts = compatHosts,
             ),
@@ -937,6 +939,7 @@ class CandyPrivacyHostContractTest {
             trimCrossSiteReferrer = true,
             strictBlocking = true,
             engineTrackingProtection = false,
+            fingerprintingProtection = false,
             globalBlockAdsAndTrackers = false,
             compatibilityRequestHosts = compatHosts,
             topInsetPx = 88,
@@ -975,6 +978,7 @@ class CandyPrivacyHostContractTest {
             trimCrossSiteReferrer = true,
             strictBlocking = true,
             engineTrackingProtection = false,
+            fingerprintingProtection = false,
             globalBlockAdsAndTrackers = false,
             compatibilityRequestHosts = compatHosts,
             topInsetPx = 88,
@@ -1014,6 +1018,58 @@ class CandyPrivacyHostContractTest {
         assertEquals(expectedWire, viaSecondary.toMessage(token = "session-token", revision = 99L).toString())
         assertEquals(expectedWire, viaCompatCopy.toMessage(token = "session-token", revision = 99L).toString())
         assertEquals(expectedWire, viaWith.toMessage(token = "session-token", revision = 99L).toString())
+    }
+
+    @Test
+    fun `trusted popup binding requires content script environment, matching session, top level, and skipBootstrap`() {
+        assertTrue(
+            CandyPrivacyHostContract.isTrustedPopupBindingMessage(
+                nativeApp = CandyPrivacyHostContract.NATIVE_APP,
+                extensionId = CandyPrivacyHostContract.EXTENSION_ID,
+                environmentType = 2,
+                expectedEnvironmentType = 2,
+                hasExpectedSession = true,
+                isTopLevel = true,
+                messageType = "bind-popup",
+                messageToken = "tok-1",
+                expectedToken = "tok-1",
+                messageRevision = 1L,
+                currentRevision = 2L,
+                allowWithoutBootstrap = true,
+            ),
+        )
+        assertFalse(
+            CandyPrivacyHostContract.isTrustedPopupBindingMessage(
+                nativeApp = CandyPrivacyHostContract.NATIVE_APP,
+                extensionId = CandyPrivacyHostContract.EXTENSION_ID,
+                environmentType = 2,
+                expectedEnvironmentType = 2,
+                hasExpectedSession = true,
+                isTopLevel = false,
+                messageType = "bind-popup",
+                messageToken = "tok-1",
+                expectedToken = "tok-1",
+                messageRevision = 1L,
+                currentRevision = 2L,
+                allowWithoutBootstrap = true,
+            ),
+        )
+        assertFalse(
+            CandyPrivacyHostContract.isTrustedPopupBindingMessage(
+                nativeApp = CandyPrivacyHostContract.NATIVE_APP,
+                extensionId = CandyPrivacyHostContract.EXTENSION_ID,
+                environmentType = 2,
+                expectedEnvironmentType = 2,
+                hasExpectedSession = true,
+                isTopLevel = true,
+                messageType = "bind-popup",
+                messageToken = "tok-1",
+                expectedToken = "tok-1",
+                messageRevision = 1L,
+                currentRevision = 2L,
+                allowWithoutBootstrap = false,
+            ),
+        )
     }
 
     private fun rule(

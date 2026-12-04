@@ -205,4 +205,23 @@ class RequestBlockerTest {
         assertTrue(familyAware.shouldBlockHosts("adservice.google.com", "google.evil.com"))
         assertTrue(familyAware.shouldBlockHosts("adservice.google.com", "google.com.evil"))
     }
+
+    @Test
+    fun `bundled family allowlist keeps Google id hosts unblocked on Google and YouTube only`() {
+        val familyFile = sequenceOf(
+            java.io.File("src/blocking/assets/first_party_family_allowed_host_pairs.txt"),
+            java.io.File("app/src/blocking/assets/first_party_family_allowed_host_pairs.txt"),
+        ).first(java.io.File::isFile)
+        val blocker = RequestBlocker(
+            hostRules = sequenceOf("id.google.com", "id.l.google.com"),
+            allowedFirstPartyFamilyPairs = familyFile.readLines().asSequence(),
+        )
+
+        assertFalse(blocker.shouldBlockHosts("id.google.com", "accounts.google.com"))
+        assertFalse(blocker.shouldBlockHosts("id.google.com", "m.youtube.com"))
+        assertFalse(blocker.shouldBlockHosts("id.l.google.com", "mail.google.com"))
+        assertFalse(blocker.shouldBlockHosts("id.l.google.com", "youtube.de"))
+        assertTrue(blocker.shouldBlockHosts("id.google.com", "unrelated.example"))
+        assertTrue(blocker.shouldBlockHosts("id.google.com", "youtube.evil.com"))
+    }
 }

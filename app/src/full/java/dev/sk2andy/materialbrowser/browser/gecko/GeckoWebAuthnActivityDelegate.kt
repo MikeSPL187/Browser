@@ -92,10 +92,12 @@ internal class GeckoWebAuthnActivityDelegate(
         pendingResult = null
         pendingActivityResult = null
         onPendingChanged(false)
-        if (activityResult.resultCode == Activity.RESULT_OK) {
-            result.complete(activityResult.data)
-        } else {
-            result.completeExceptionally(
+        when (GeckoWebAuthnDeliveryRules.outcomeForResultCode(activityResult.resultCode)) {
+            GeckoWebAuthnActivityResultOutcome.Complete -> result.complete(activityResult.data)
+            GeckoWebAuthnActivityResultOutcome.Cancel -> result.completeExceptionally(
+                java.util.concurrent.CancellationException("WebAuthn activity was canceled"),
+            )
+            GeckoWebAuthnActivityResultOutcome.Error -> result.completeExceptionally(
                 IllegalStateException("WebAuthn activity did not return a successful result"),
             )
         }

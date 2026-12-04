@@ -1,6 +1,7 @@
 package dev.sk2andy.materialbrowser.browser
 
 import dev.sk2andy.materialbrowser.blocking.CandyRule
+import dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineFactory
 import dev.sk2andy.materialbrowser.browser.engine.BrowserWebContentColorScheme
 import dev.sk2andy.materialbrowser.browser.userscript.UserScript
@@ -56,6 +57,9 @@ internal fun AndroidBrowserEngineFactory.asPolicyTarget(): EnginePolicyTarget = 
     override fun setBlockThirdPartyCookies(blocked: Boolean) =
         this@asPolicyTarget.setBlockThirdPartyCookies(blocked)
 
+    override fun setPasskeysEnabled(enabled: Boolean) =
+        this@asPolicyTarget.setPasskeysEnabled(enabled)
+
     override fun setWebRtcProtectionMode(mode: WebRtcProtectionMode) =
         this@asPolicyTarget.setWebRtcProtectionMode(mode)
 
@@ -92,6 +96,7 @@ internal fun BrowserAppearanceMode.toEngineColorScheme(): BrowserWebContentColor
 
 internal interface EnginePolicyTarget {
     fun setBlockThirdPartyCookies(blocked: Boolean)
+    fun setPasskeysEnabled(enabled: Boolean) = Unit
     fun setWebRtcProtectionMode(mode: WebRtcProtectionMode)
     fun setDnsOverHttpsSettings(settings: DnsOverHttpsSettings)
     fun setHttpsOnlyMode(mode: HttpsOnlyMode)
@@ -129,6 +134,7 @@ internal class BrowserStartupCoordinator(
 
     private var engineTarget: EnginePolicyTarget? = null
     private var blockThirdPartyCookies = true
+    private var passkeysEnabled = PasskeySupport.DEFAULT_ENABLED
     private var webRtcProtectionMode = WebRtcProtectionMode.Default
     private var dnsOverHttpsSettings = DnsOverHttpsSettings()
     private var httpsOnlyMode = HttpsOnlyMode.Default
@@ -243,6 +249,7 @@ internal class BrowserStartupCoordinator(
 
     fun seedInitialEnginePolicies(
         blockThirdPartyCookies: Boolean,
+        passkeysEnabled: Boolean = PasskeySupport.DEFAULT_ENABLED,
         webRtcProtectionMode: WebRtcProtectionMode,
         dnsOverHttpsSettings: DnsOverHttpsSettings,
         httpsOnlyMode: HttpsOnlyMode,
@@ -253,6 +260,7 @@ internal class BrowserStartupCoordinator(
         webContentFontSizeFactor: Float,
     ) {
         this.blockThirdPartyCookies = blockThirdPartyCookies
+        this.passkeysEnabled = passkeysEnabled
         this.webRtcProtectionMode = webRtcProtectionMode
         this.dnsOverHttpsSettings = dnsOverHttpsSettings
         this.httpsOnlyMode = httpsOnlyMode
@@ -266,6 +274,11 @@ internal class BrowserStartupCoordinator(
     fun updateBlockThirdPartyCookies(blocked: Boolean) {
         blockThirdPartyCookies = blocked
         engineTarget?.setBlockThirdPartyCookies(blocked)
+    }
+
+    fun updatePasskeysEnabled(enabled: Boolean) {
+        passkeysEnabled = enabled
+        engineTarget?.setPasskeysEnabled(enabled)
     }
 
     fun updateWebRtcProtectionMode(mode: WebRtcProtectionMode) {
@@ -317,6 +330,7 @@ internal class BrowserStartupCoordinator(
         if (isDestroyed()) return
         engineTarget = target
         target.setBlockThirdPartyCookies(blockThirdPartyCookies)
+        target.setPasskeysEnabled(passkeysEnabled)
         target.setWebRtcProtectionMode(webRtcProtectionMode)
         target.setDnsOverHttpsSettings(dnsOverHttpsSettings)
         target.setHttpsOnlyMode(httpsOnlyMode)

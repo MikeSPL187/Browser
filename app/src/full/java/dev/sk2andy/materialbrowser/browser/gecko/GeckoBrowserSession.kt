@@ -27,6 +27,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoAndroidPermissionRequestL
 import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionStateListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoCloseRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContentPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContextDownloadRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseListener
@@ -86,6 +87,8 @@ internal interface GeckoBrowserSession {
     fun setNavigationRequestListener(listener: GeckoNavigationRequestListener?)
 
     fun setNewSessionListener(listener: GeckoNewSessionListener?) = Unit
+
+    fun setCloseRequestListener(listener: GeckoCloseRequestListener?) = Unit
 
     fun setDownloadResponseListener(listener: GeckoDownloadResponseListener?) = Unit
 

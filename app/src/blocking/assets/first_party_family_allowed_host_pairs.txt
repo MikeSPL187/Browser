@@ -1,3 +1,11 @@
 # Curated owner-family exceptions for broad built-in host rules.
 # Format: request-host<TAB>page-host-pattern
 adservice.google.com	google.*
+id.google.com	google.*
+id.google.com	youtube.*
+id.google.com	youtubekids.com
+id.google.com	youtu.be
+id.l.google.com	google.*
+id.l.google.com	youtube.*
+id.l.google.com	youtubekids.com
+id.l.google.com	youtu.be

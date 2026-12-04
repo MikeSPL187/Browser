@@ -172,7 +172,13 @@ test("privacy host uses required MV2 web origins for document-start scripts", ()
   assert.equal(manifest.manifest_version, 2);
   assert.ok(manifest.permissions.includes("<all_urls>"));
   assert.ok(manifest.permissions.includes("privacy"));
+  assert.ok(manifest.permissions.includes("nativeMessagingFromContent"));
   assert.equal(manifest.host_permissions, undefined);
+  const contentText = fs.readFileSync(
+    new URL("../app/src/gecko/assets/candy_privacy/content.js", import.meta.url),
+    "utf8",
+  );
+  assert.match(contentText, /const NATIVE_APP = "dev\.sk2andy\.materialbrowser\.privacy";/);
   assert.equal(manifest.content_scripts[0].all_frames, false);
   assert.deepEqual(
     manifest.content_scripts[0].js,

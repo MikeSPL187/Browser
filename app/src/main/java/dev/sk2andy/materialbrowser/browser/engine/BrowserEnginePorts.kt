@@ -185,6 +185,8 @@ internal interface AndroidBrowserEngineSessionPort :
 
     fun setNewSessionListener(listener: GeckoNewSessionListener?) = Unit
 
+    fun setCloseRequestListener(listener: GeckoCloseRequestListener?) = Unit
+
     fun setDownloadResponseListener(listener: GeckoDownloadResponseListener?) = Unit
 
     fun startContextDownload(

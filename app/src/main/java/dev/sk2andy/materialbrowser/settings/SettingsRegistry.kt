@@ -169,6 +169,12 @@ internal object SettingsRegistry {
             R.string.settings_auto_de_amp_title,
             R.string.settings_auto_de_amp_summary,
         ),
+        setting(
+            "passkeys",
+            ProtectionAndData,
+            R.string.settings_passkeys_title,
+            R.string.settings_passkeys_summary,
+        ),
         setting("dns_over_https", ProtectionAndData, R.string.settings_dns_over_https_title, null),
         setting(
             "webrtc_protection",
@@ -334,6 +340,7 @@ internal object SettingsRegistry {
         "do_not_track",
         "global_privacy_control",
         "auto_de_amp",
+        "passkeys",
         "dns_over_https",
         "webrtc_protection",
         "recall",

@@ -27,6 +27,7 @@
   "permissions": [
     "geckoViewAddons",
     "nativeMessaging",
+    "nativeMessagingFromContent",
     "privacy",
     "webNavigation",
     "webRequest",

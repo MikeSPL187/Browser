@@ -7,6 +7,9 @@ const EXEMPT_SITES_FILE = "financial_sites.txt";
 const policiesByToken = new Map();
 const latestPolicyRevisionByToken = new Map();
 const tokenByTab = new Map();
+const createdTabs = new Map();
+const pendingPopupTokens = new Map();
+const PENDING_POPUP_TTL_MILLIS = 15_000;
 const globalBlockingPolicy = {
   blockAds: true,
   pausedHosts: [],
@@ -808,6 +811,152 @@ function topFrameHostFromDetails(details, documentHost) {
   return null;
 }
 
+function prunePendingPopups(now = Date.now()) {
+  if (pendingPopupTokens.size === 0) return;
+  const boundTokens = new Set(tokenByTab.values());
+  for (const [token, createdAt] of Array.from(pendingPopupTokens.entries())) {
+    if (
+      boundTokens.has(token) ||
+      !policiesByToken.has(token) ||
+      !Number.isFinite(createdAt) ||
+      now - createdAt > PENDING_POPUP_TTL_MILLIS
+    ) {
+      pendingPopupTokens.delete(token);
+    }
+  }
+}
+
+function resolvePopupFallback(tabId, details) {
+  prunePendingPopups();
+  if (!createdTabs.has(tabId) || pendingPopupTokens.size === 0) return null;
+  const openerTabId = createdTabs.get(tabId)?.openerTabId;
+  const openerToken = openerTabId != null ? tokenByTab.get(openerTabId) : null;
+  const openerPolicy = openerToken ? policiesByToken.get(openerToken) : null;
+  const pageHost = hostFromUrl(details?.originUrl) ||
+    hostFromUrl(details?.documentUrl) ||
+    topFrameHostFromDetails(details) ||
+    openerPolicy?.pageHost ||
+    null;
+  if (openerPolicy) {
+    return { token: openerToken, policy: openerPolicy, pageHost };
+  }
+  const matched = findTabPolicyForHost(pageHost, details?.cookieStoreId);
+  if (matched) {
+    return {
+      token: matched.token,
+      policy: matched.policy,
+      pageHost: pageHost || matched.policy.pageHost || null,
+    };
+  }
+  if (pendingPopupTokens.size === 1) {
+    const [pendingToken] = pendingPopupTokens.keys();
+    const pendingPolicy = policiesByToken.get(pendingToken);
+    if (pendingPolicy) {
+      return {
+        token: pendingToken,
+        policy: pendingPolicy,
+        pageHost: pageHost || pendingPolicy.pageHost || null,
+      };
+    }
+  }
+  return { token: null, policy: globalBlockingPolicy, pageHost };
+}
+
+function evaluateSubresourcePolicy(
+  details,
+  token,
+  policy,
+  pageHost,
+  parsedRequestUrl,
+  requestHost,
+  documentHost,
+) {
+  const observesCompatibility = Array.isArray(policy.compatibilityRequestHosts) &&
+    policy.compatibilityRequestHosts.some((host) => hostMatches(requestHost, host));
+  if (observesCompatibility && token) {
+    queueEvent(token, policy.revision, {
+      requestUrl: details.url,
+      pageUrl: pageHost ? `https://${pageHost}/` : null,
+      compatibilityObservation: true,
+    });
+  }
+  if (isPaused(policy, pageHost)) return {};
+  if (policy.hideConsent && !cookieRules) return { cancel: true };
+  if (policy.hideConsent && !policy.cookieBannerRemovalDisabled &&
+      (requestHost === "cmp.inmobi.com" || requestHost.endsWith(".cmp.inmobi.com"))) {
+    if (token) {
+      queueEvent(token, policy.revision, {
+        requestUrl: details.url,
+        pageUrl: pageHost ? `https://${pageHost}/` : null,
+        action: "B",
+        builtIn: true,
+        source: "consent_rules",
+      });
+    }
+    return { cancel: true };
+  }
+  if (policy.blockAds === true) {
+    return networkDecision(details, token, policy, pageHost, parsedRequestUrl, documentHost);
+  }
+  return {};
+}
+
+async function bindPopupTab(tabId) {
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const existing = tokenByTab.get(tabId);
+  if (existing) return existing;
+  prunePendingPopups();
+  for (const candidateToken of Array.from(pendingPopupTokens.keys())) {
+    const candidatePolicy = policiesByToken.get(candidateToken);
+    if (!candidatePolicy) {
+      pendingPopupTokens.delete(candidateToken);
+      continue;
+    }
+    let accepted = false;
+    try {
+      const reply = await browser.tabs.sendMessage(
+        tabId,
+        {
+          type: "popup-bind-request",
+          token: candidateToken,
+          revision: candidatePolicy.revision,
+        },
+        { frameId: 0 },
+      );
+      accepted = reply?.accepted === true;
+    } catch (_) {
+      accepted = false;
+    }
+    if (
+      accepted &&
+      policiesByToken.get(candidateToken) === candidatePolicy &&
+      !tokenByTab.has(tabId)
+    ) {
+      tokenByTab.set(tabId, candidateToken);
+      pendingPopupTokens.delete(candidateToken);
+      createdTabs.delete(tabId);
+      if (nativePort) {
+        nativePort.postMessage({
+          type: "session-bound",
+          protocolVersion: PROTOCOL_VERSION,
+          token: candidateToken,
+          revision: candidatePolicy.revision,
+          tabId,
+        });
+      }
+      return candidateToken;
+    }
+  }
+  return tokenByTab.get(tabId) || null;
+}
+
+browser.tabs?.onCreated?.addListener((tab) => {
+  if (!Number.isInteger(tab?.id) || tab.id < 0) return;
+  createdTabs.set(tab.id, {
+    openerTabId: Number.isInteger(tab.openerTabId) && tab.openerTabId >= 0 ? tab.openerTabId : null,
+  });
+});
+
 browser.webNavigation?.onCommitted?.addListener((details) => {
   if (details?.frameId !== 0 || !Number.isInteger(details.tabId) || details.tabId < 0) return;
   inlineVideosByTab.delete(details.tabId);
@@ -816,6 +965,11 @@ browser.webNavigation?.onCommitted?.addListener((details) => {
   const policy = token && policiesByToken.get(token);
   if (policy) {
     policy.pageHost = hostFromUrl(details.url);
+  } else if (pendingPopupTokens.size > 0) {
+    bindPopupTab(details.tabId).then((boundToken) => {
+      const boundPolicy = boundToken && policiesByToken.get(boundToken);
+      if (boundPolicy) boundPolicy.pageHost = hostFromUrl(details.url);
+    }).catch(() => {});
   }
 });
 
@@ -859,48 +1013,44 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   const token = tokenByTab.get(details.tabId);
   const policy = token && policiesByToken.get(token);
   if (details.type === "main_frame") {
-    if (policy) {
+    const mainTarget = policy ?
+      { token, policy } :
+      resolvePopupFallback(details.tabId, details);
+    if (mainTarget?.token && mainTarget.policy) {
       trackMainFrameRequest(details.requestId, {
-        token,
-        revision: policy.revision,
-        navigationGeneration: policy.navigationGeneration,
+        token: mainTarget.token,
+        revision: mainTarget.policy.revision,
+        navigationGeneration: mainTarget.policy.navigationGeneration,
       });
     }
     return {};
   }
-  if (!policy) {
-    return { cancel: true };
-  }
   const hasAncestors = Array.isArray(details?.frameAncestors) && details.frameAncestors.length > 0;
   const documentHost = !hasAncestors && (details?.frameId === 0 || details?.type === "sub_frame") ?
     hostFromUrl(details.documentUrl) : undefined;
+  if (!policy) {
+    const fallback = resolvePopupFallback(details.tabId, details);
+    if (!fallback) return { cancel: true };
+    return evaluateSubresourcePolicy(
+      details,
+      fallback.token,
+      fallback.policy,
+      fallback.pageHost || hostFromUrl(details?.documentUrl),
+      parsedRequestUrl,
+      requestHost,
+      documentHost,
+    );
+  }
   const pageHost = topFrameHostFromDetails(details, documentHost) || policy.pageHost;
-  const observesCompatibility = Array.isArray(policy.compatibilityRequestHosts) &&
-    policy.compatibilityRequestHosts.some((host) => hostMatches(requestHost, host));
-  if (observesCompatibility) {
-    queueEvent(token, policy.revision, {
-      requestUrl: details.url,
-      pageUrl: pageHost ? `https://${pageHost}/` : null,
-      compatibilityObservation: true,
-    });
-  }
-  if (isPaused(policy, pageHost)) return {};
-  if (policy.hideConsent && !cookieRules) return { cancel: true };
-  if (policy.hideConsent && !policy.cookieBannerRemovalDisabled &&
-      (requestHost === "cmp.inmobi.com" || requestHost.endsWith(".cmp.inmobi.com"))) {
-    queueEvent(token, policy.revision, {
-      requestUrl: details.url,
-      pageUrl: pageHost ? `https://${pageHost}/` : null,
-      action: "B",
-      builtIn: true,
-      source: "consent_rules",
-    });
-    return { cancel: true };
-  }
-  if (policy.blockAds === true) {
-    return networkDecision(details, token, policy, pageHost, parsedRequestUrl, documentHost);
-  }
-  return {};
+  return evaluateSubresourcePolicy(
+    details,
+    token,
+    policy,
+    pageHost,
+    parsedRequestUrl,
+    requestHost,
+    documentHost,
+  );
 }, { urls: ["http://*/*", "https://*/*"] }, ["blocking"]);
 
 function handleBeforeSendHeaders(details) {
@@ -909,7 +1059,9 @@ function handleBeforeSendHeaders(details) {
   let policy = null;
   if (Number.isInteger(details?.tabId) && details.tabId >= 0) {
     const token = tokenByTab.get(details.tabId);
-    policy = token && policiesByToken.get(token);
+    policy = (token && policiesByToken.get(token)) ||
+      resolvePopupFallback(details.tabId, details)?.policy ||
+      null;
   } else {
     const pageHost = hostFromUrl(details?.originUrl) || hostFromUrl(details?.documentUrl);
     policy = findTabPolicyForHost(pageHost, details?.cookieStoreId)?.policy || null;
@@ -1004,6 +1156,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
   if (message.type === "bind" && policiesByToken.has(message.token)) {
     tokenByTab.set(sender.tab.id, message.token);
+    pendingPopupTokens.delete(message.token);
+    createdTabs.delete(sender.tab.id);
     const policy = policiesByToken.get(message.token);
     return Promise.resolve({ type: "bound", revision: policy.revision });
   }
@@ -1033,8 +1187,22 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
   if (message.type === "content-policy-request") {
     const token = tokenByTab.get(sender.tab.id);
-    const policy = token && policiesByToken.get(token);
-    return Promise.resolve(contentPolicy(policy));
+    if (token) {
+      return Promise.resolve(contentPolicy(policiesByToken.get(token)));
+    }
+    prunePendingPopups();
+    if (pendingPopupTokens.size > 0) {
+      return bindPopupTab(sender.tab.id).then((boundToken) => {
+        const boundPolicy = boundToken && policiesByToken.get(boundToken);
+        if (boundPolicy && !boundPolicy.pageHost) {
+          boundPolicy.pageHost = hostFromUrl(
+            sender.tab?.url || (sender.frameId === 0 ? sender.url : null),
+          );
+        }
+        return contentPolicy(boundPolicy);
+      });
+    }
+    return Promise.resolve(contentPolicy(null));
   }
   if (message.type === "inline-video-state") {
     updateInlineVideoState(message, sender);
@@ -1161,12 +1329,24 @@ browser.runtime.onMessage.addListener((message, sender) => {
 
 browser.tabs.onRemoved.addListener((tabId) => {
   const token = tokenByTab.get(tabId);
+  const wasCreated = createdTabs.has(tabId);
   tokenByTab.delete(tabId);
+  createdTabs.delete(tabId);
   inlineVideosByTab.delete(tabId);
   if (token) {
+    pendingPopupTokens.delete(token);
     policiesByToken.delete(token);
     latestPolicyRevisionByToken.delete(token);
     reconcileBeforeSendHeadersListener();
+  } else {
+    prunePendingPopups();
+    if (wasCreated && createdTabs.size === 0 && pendingPopupTokens.size === 1) {
+      const [onlyToken] = pendingPopupTokens.keys();
+      pendingPopupTokens.delete(onlyToken);
+      policiesByToken.delete(onlyToken);
+      latestPolicyRevisionByToken.delete(onlyToken);
+      reconcileBeforeSendHeadersListener();
+    }
   }
 });
 
@@ -1637,6 +1817,13 @@ function connectNative() {
           !tokenByTab.has(message.tabId)
         ) {
           tokenByTab.set(message.tabId, message.token);
+          pendingPopupTokens.delete(message.token);
+          createdTabs.delete(message.tabId);
+        } else if (
+          message.skipBootstrap === true &&
+          !Array.from(tokenByTab.values()).includes(message.token)
+        ) {
+          pendingPopupTokens.set(message.token, Date.now());
         }
         if (readyPolicy.blockAds === true) {
           ensureNetworkBlocker().catch(() => {});
@@ -1676,6 +1863,7 @@ function connectNative() {
         });
       });
     } else if (message.type === "remove" && typeof message.token === "string") {
+      pendingPopupTokens.delete(message.token);
       policiesByToken.delete(message.token);
       latestPolicyRevisionByToken.delete(message.token);
       reconcileBeforeSendHeadersListener();

@@ -608,6 +608,7 @@ internal class PrivacyProtectionCoordinator(
             allowThirdPartyCookiesForSite = SiteProtectionRules.acceptsThirdPartyCookies(site),
             trimCrossSiteReferrer = site.trimCrossSiteReferrer,
             engineTrackingProtection = site.engineTrackingProtection,
+            fingerprintingProtection = site.fingerprintingProtection,
             strictBlocking = site.ignoreCompatibilityAllowLists,
             globalBlockAdsAndTrackers = host.workerSettings.blockAdsAndTrackers,
             topInsetPx = topInsetPx,

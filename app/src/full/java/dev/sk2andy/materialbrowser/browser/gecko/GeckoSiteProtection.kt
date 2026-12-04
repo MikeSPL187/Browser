@@ -27,11 +27,37 @@ internal object GeckoFingerprintingExceptions {
         "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$",
     )
 
+    val defaultWebCompatHosts: Set<String> = setOf(
+        "accounts.google.com",
+        "id.google.com",
+        "id.l.google.com",
+        "challenges.cloudflare.com",
+        "recaptcha.net",
+        "hcaptcha.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+    )
+
     /** Whether Gecko can except [host]; the panel hides the fingerprinting switch when it cannot. */
     fun supports(
         host: String,
         registrableDomain: (String) -> String? = CandyPublicSuffixRules::registrableDomain,
     ): Boolean = exceptionDomain(host, registrableDomain) != null
+
+    /**
+     * Combines user per-site fingerprinting exceptions (registrable-domain scoped) with exact-host
+     * bundled auth/CAPTCHA webcompat defaults so Gecko FPP stays active elsewhere on shared parents.
+     */
+    fun prefValueWithWebCompat(
+        userHosts: Collection<String>,
+        registrableDomain: (String) -> String? = CandyPublicSuffixRules::registrableDomain,
+    ): String {
+        val userDomains = userHosts.asSequence()
+            .mapNotNull { host -> exceptionDomain(host, registrableDomain) }
+        val compatDomains = defaultWebCompatHosts.asSequence()
+            .mapNotNull(::exactDomain)
+        return formatOverridesJson((userDomains + compatDomains).toSortedSet())
+    }
 
     /**
      * The pref value for [hosts]: their registrable domains, sorted, as Gecko's JSON; empty with no
@@ -45,6 +71,10 @@ internal object GeckoFingerprintingExceptions {
         val domains = hosts.asSequence()
             .mapNotNull { host -> exceptionDomain(host, registrableDomain) }
             .toSortedSet()
+        return formatOverridesJson(domains)
+    }
+
+    private fun formatOverridesJson(domains: Set<String>): String {
         if (domains.isEmpty()) return ""
         return domains.joinToString(separator = ",", prefix = "[", postfix = "]") { domain ->
             """{"firstPartyDomain":"$domain","overrides":"$ALL_TARGETS_OFF"},""" +
@@ -52,8 +82,11 @@ internal object GeckoFingerprintingExceptions {
         }
     }
 
+    private fun exactDomain(host: String): String? =
+        PrivacyRequestSanitizer.normalizeHost(host)?.takeIf(GECKO_DOMAIN::matches)
+
     private fun exceptionDomain(host: String, registrableDomain: (String) -> String?): String? {
-        val normalized = PrivacyRequestSanitizer.normalizeHost(host) ?: return null
+        val normalized = exactDomain(host) ?: return null
         return (registrableDomain(normalized) ?: normalized).takeIf(GECKO_DOMAIN::matches)
     }
 }
@@ -117,6 +150,20 @@ internal object GeckoContentBlockingCounts {
     }
 
     data class BlockedEvent(val origin: String?, val category: Int, val blocked: Boolean)
+}
+
+/**
+ * Pure policy mapping for GeckoView's runtime cookie behavior (Total Cookie Protection by default).
+ */
+internal object GeckoCookieBehaviorRules {
+    fun desiredBehavior(
+        globallyBlocked: Boolean,
+        hasActiveSiteException: Boolean,
+    ): Int = if (!globallyBlocked || hasActiveSiteException) {
+        ContentBlocking.CookieBehavior.ACCEPT_ALL
+    } else {
+        ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+    }
 }
 
 /**

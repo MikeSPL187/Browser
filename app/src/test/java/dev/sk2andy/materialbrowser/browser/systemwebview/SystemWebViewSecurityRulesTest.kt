@@ -6,7 +6,9 @@ import dev.sk2andy.materialbrowser.browser.permissions.SitePermission
 import dev.sk2andy.materialbrowser.shared.browser.BrowserEngineFailureKind
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SystemWebViewSecurityRulesTest {
@@ -82,6 +84,23 @@ class SystemWebViewSecurityRulesTest {
         assertNull(SystemWebViewRequestContextRules.mainFrameSnapshotCandidate("about:blank"))
         assertNull(SystemWebViewRequestContextRules.mainFrameSnapshotCandidate("file:///data/local"))
         assertNull(SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(null))
+    }
+
+    @Test
+    fun `observesCompatibilityHost matches exact and subdomain compatibility hosts only`() {
+        val compat = setOf("accounts.google.com", "apis.google.com")
+        assertTrue(
+            SystemWebViewRequestContextRules.observesCompatibilityHost("accounts.google.com", compat),
+        )
+        assertTrue(
+            SystemWebViewRequestContextRules.observesCompatibilityHost("SUB.ACCOUNTS.GOOGLE.COM.", compat),
+        )
+        assertFalse(
+            SystemWebViewRequestContextRules.observesCompatibilityHost("accounts.google.com.evil", compat),
+        )
+        assertFalse(
+            SystemWebViewRequestContextRules.observesCompatibilityHost(null, compat),
+        )
     }
 
     @Test

@@ -204,4 +204,57 @@ class GeckoSiteProtectionTest {
         assertTrue(AndroidBrowserEngineCapabilities.GeckoView.perSiteFingerprintingProtection)
         assertFalse(AndroidBrowserEngineCapabilities.SystemWebView.perSiteFingerprintingProtection)
     }
+
+    @Test
+    fun `cookie behavior uses total cookie protection by default and accepts all on override`() {
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+            GeckoCookieBehaviorRules.desiredBehavior(
+                globallyBlocked = true,
+                hasActiveSiteException = false,
+            ),
+        )
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_ALL,
+            GeckoCookieBehaviorRules.desiredBehavior(
+                globallyBlocked = true,
+                hasActiveSiteException = true,
+            ),
+        )
+        assertEquals(
+            ContentBlocking.CookieBehavior.ACCEPT_ALL,
+            GeckoCookieBehaviorRules.desiredBehavior(
+                globallyBlocked = false,
+                hasActiveSiteException = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `webcompat fingerprinting exceptions protect google auth and captcha hosts by default without collapsing parent domains`() {
+        val parentDomains = registrable + mapOf(
+            "accounts.google.com" to "google.com",
+            "id.google.com" to "google.com",
+            "id.l.google.com" to "google.com",
+            "challenges.cloudflare.com" to "cloudflare.com",
+            "appleid.apple.com" to "apple.com",
+            "login.microsoftonline.com" to "microsoftonline.com",
+        )
+        val value = GeckoFingerprintingExceptions.prefValueWithWebCompat(emptyList()) { parentDomains[it] }
+        assertTrue(value.contains(""""firstPartyDomain":"accounts.google.com""""))
+        assertTrue(value.contains(""""firstPartyDomain":"id.google.com""""))
+        assertTrue(value.contains(""""firstPartyDomain":"id.l.google.com""""))
+        assertTrue(value.contains(""""firstPartyDomain":"challenges.cloudflare.com""""))
+        assertFalse(value.contains(""""firstPartyDomain":"google.com""""))
+        assertFalse(value.contains(""""firstPartyDomain":"cloudflare.com""""))
+        assertFalse(value.contains(""""firstPartyDomain":"apple.com""""))
+        assertFalse(value.contains(""""firstPartyDomain":"microsoftonline.com""""))
+
+        val withUserSite = GeckoFingerprintingExceptions.prefValueWithWebCompat(
+            listOf("maps.example.com"),
+        ) { parentDomains[it] }
+        assertTrue(withUserSite.contains(""""firstPartyDomain":"example.com""""))
+        assertTrue(withUserSite.contains(""""firstPartyDomain":"id.google.com""""))
+        assertFalse(withUserSite.contains(""""firstPartyDomain":"google.com""""))
+    }
 }

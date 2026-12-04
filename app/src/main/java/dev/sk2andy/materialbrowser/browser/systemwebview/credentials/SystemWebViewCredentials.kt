@@ -27,20 +27,33 @@ object SystemWebViewCredentials {
      * provider therefore leaves WebAuthn at its safe default instead of throwing during startup.
      */
     @MainThread
-    fun configure(webView: WebView): WebViewCredentialSupport {
+    fun configure(
+        webView: WebView,
+        passkeysEnabled: Boolean = true,
+    ): WebViewCredentialSupport {
         enableSystemAutofill(webView)
-
-        val webAuthentication = when (CredentialFeaturePolicy.webAuthenticationMode(
-            featureSupported = isWebAuthenticationSupported(),
-        )) {
-            WebAuthenticationMode.NONE -> WebAuthenticationSupport.UNAVAILABLE
-            WebAuthenticationMode.BROWSER -> enableBrowserWebAuthentication(webView)
-        }
 
         return WebViewCredentialSupport(
             systemAutofillReady = true,
-            webAuthentication = webAuthentication,
+            webAuthentication = updateWebAuthentication(webView, passkeysEnabled),
         )
+    }
+
+    @MainThread
+    fun updateWebAuthentication(
+        webView: WebView,
+        passkeysEnabled: Boolean,
+    ): WebAuthenticationSupport = when (
+        CredentialFeaturePolicy.webAuthenticationMode(
+            featureSupported = isWebAuthenticationSupported(),
+            passkeysEnabled = passkeysEnabled,
+        )
+    ) {
+        WebAuthenticationMode.NONE -> {
+            disableBrowserWebAuthentication(webView)
+            WebAuthenticationSupport.UNAVAILABLE
+        }
+        WebAuthenticationMode.BROWSER -> enableBrowserWebAuthentication(webView)
     }
 
     /** Reasserts Autofill eligibility after a retained WebView moves between tab containers. */
@@ -73,6 +86,16 @@ object SystemWebViewCredentials {
         // Provider could change between feature detection and settings access. Keep default mode.
         WebAuthenticationSupport.CONFIGURATION_FAILED
     }
+
+    private fun disableBrowserWebAuthentication(webView: WebView) {
+        if (!isWebAuthenticationSupported()) return
+        runCatching {
+            WebSettingsCompat.setWebAuthenticationSupport(
+                webView.settings,
+                WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_NONE,
+            )
+        }
+    }
 }
 
 data class WebViewCredentialSupport(
@@ -93,8 +116,15 @@ internal enum class WebAuthenticationMode {
 }
 
 internal object CredentialFeaturePolicy {
-    fun webAuthenticationMode(featureSupported: Boolean): WebAuthenticationMode =
-        if (featureSupported) WebAuthenticationMode.BROWSER else WebAuthenticationMode.NONE
+    fun webAuthenticationMode(
+        featureSupported: Boolean,
+        passkeysEnabled: Boolean = true,
+    ): WebAuthenticationMode =
+        if (featureSupported && passkeysEnabled) {
+            WebAuthenticationMode.BROWSER
+        } else {
+            WebAuthenticationMode.NONE
+        }
 
     fun configuredSupport(appliedSupport: Int): WebAuthenticationSupport =
         if (appliedSupport == WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER) {

@@ -378,6 +378,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onLoginFieldFocus: () -> Unit = {},
         onBound: () -> Unit,
         onFailure: (String) -> Unit,
+        skipBootstrapNavigation: Boolean = false,
     ): GeckoPrivacyBinding = bindHandle(
         session = AndroidGeckoPrivacySessionHandle(session),
         policy = policy,
@@ -390,6 +391,7 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onLoginFieldFocus = onLoginFieldFocus,
         onBound = onBound,
         onFailure = onFailure,
+        skipBootstrapNavigation = skipBootstrapNavigation,
     )
 
     internal fun bindHandle(
@@ -404,11 +406,15 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         onLoginFieldFocus: () -> Unit = {},
         onBound: () -> Unit,
         onFailure: (String) -> Unit,
+        skipBootstrapNavigation: Boolean = false,
     ): GeckoPrivacyBinding {
         val token = UUID.randomUUID().toString()
         val binding = Binding(
             token = token,
             session = session,
+            handshake = GeckoPrivacyBindingHandshake(
+                requiresSessionBootstrap = !skipBootstrapNavigation,
+            ),
             domProbe = edge.createDomProbe(),
             textInputOcclusionProbe = edge.createTextInputOcclusionProbe(),
             inlineVideoOpenGate = GeckoInlineVideoOpenRequestGate(edge::nowUptimeMillis),
@@ -751,7 +757,12 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         refreshTimeout(binding)
         port?.postMessage(
             policy.toMessage(binding.token, binding.handshake.publishedRevision)
-                .apply { binding.tabId?.let { put("tabId", it) } }
+                .apply {
+                    binding.tabId?.let { put("tabId", it) }
+                    if (!binding.handshake.requiresSessionBootstrap) {
+                        put("skipBootstrap", true)
+                    }
+                }
                 .put("domDiagnosticsEnabled", BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS && !binding.session.isPrivate)
                 .put(
                     "performanceDiagnosticsEnabled",
@@ -1624,7 +1635,9 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
         val phase = when {
             !binding.handshake.isCurrentPolicyAcknowledged ->
                 "policy revision ${binding.handshake.publishedRevision}"
-            binding.bound != null && !binding.handshake.sessionBound ->
+            binding.bound != null &&
+                binding.handshake.requiresSessionBootstrap &&
+                !binding.handshake.sessionBound ->
                 "session bootstrap binding"
             else -> null
         }
@@ -1822,19 +1835,36 @@ internal class GeckoViewPrivacyHostRuntime internal constructor(
             sender: WebExtension.MessageSender,
         ): GeckoResult<Any> {
             val value = message as? JSONObject
-            val accepted = CandyPrivacyHostContract.isTrustedSessionBindingMessage(
-                nativeApp = nativeApp,
-                extensionId = sender.webExtension.id,
-                environmentType = sender.environmentType,
-                expectedEnvironmentType = WebExtension.MessageSender.ENV_TYPE_EXTENSION,
-                hasExpectedSession = binding.session.matches(sender.session),
-                messageType = value?.optString("type"),
-                messageToken = value?.optString("token"),
-                expectedToken = binding.token,
-                messageRevision = value?.optLong("revision", -1) ?: -1,
-                currentRevision = binding.handshake.publishedRevision,
-                bootstrapStarted = binding.handshake.bootstrapStarted,
-            )
+            val accepted = if (value?.optString("type") == "bind-popup") {
+                CandyPrivacyHostContract.isTrustedPopupBindingMessage(
+                    nativeApp = nativeApp,
+                    extensionId = sender.webExtension.id,
+                    environmentType = sender.environmentType,
+                    expectedEnvironmentType = WebExtension.MessageSender.ENV_TYPE_CONTENT_SCRIPT,
+                    hasExpectedSession = binding.session.matches(sender.session),
+                    isTopLevel = sender.isTopLevel,
+                    messageType = value.optString("type"),
+                    messageToken = value.optString("token"),
+                    expectedToken = binding.token,
+                    messageRevision = value.optLong("revision", -1),
+                    currentRevision = binding.handshake.publishedRevision,
+                    allowWithoutBootstrap = !binding.handshake.requiresSessionBootstrap,
+                )
+            } else {
+                CandyPrivacyHostContract.isTrustedSessionBindingMessage(
+                    nativeApp = nativeApp,
+                    extensionId = sender.webExtension.id,
+                    environmentType = sender.environmentType,
+                    expectedEnvironmentType = WebExtension.MessageSender.ENV_TYPE_EXTENSION,
+                    hasExpectedSession = binding.session.matches(sender.session),
+                    messageType = value?.optString("type"),
+                    messageToken = value?.optString("token"),
+                    expectedToken = binding.token,
+                    messageRevision = value?.optLong("revision", -1) ?: -1,
+                    currentRevision = binding.handshake.publishedRevision,
+                    bootstrapStarted = binding.handshake.bootstrapStarted,
+                )
+            }
             if (accepted) {
                 val transition = GeckoPrivacyBindingHandshakeRules.authenticateSession(
                     state = binding.handshake,

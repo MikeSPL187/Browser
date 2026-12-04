@@ -22,6 +22,7 @@ import dev.sk2andy.materialbrowser.browser.engine.EngineSessionState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionStateListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoCloseRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoFindResult
 import dev.sk2andy.materialbrowser.browser.engine.GeckoFullscreenStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoMainFrameNavigationRequest
@@ -818,6 +819,24 @@ class GeckoBrowserEngineAdapterTest {
 
         assertTrue(events.isEmpty())
     }
+
+    @Test
+    fun `window close requests forward while adapter is open`() {
+        val session = FakeGeckoBrowserSession()
+        val adapter = GeckoBrowserEngineSessionAdapter(
+            tabId = "tab-1",
+            session = session,
+            eventSink = BrowserEngineEventSink { },
+        )
+        var closeCount = 0
+        adapter.setCloseRequestListener { closeCount += 1 }
+
+        session.emitCloseRequest()
+        adapter.execute(BrowserEngineCommands.close())
+        session.emitCloseRequest()
+
+        assertEquals(1, closeCount)
+    }
 }
 
 private class FakeGeckoBrowserSession(
@@ -852,6 +871,7 @@ private class FakeGeckoBrowserSession(
     private var scrollListener: BrowserEngineScrollListener? = null
     private var contentTargetListener: BrowserContentTargetListener? = null
     private var navigationRequestListener: GeckoNavigationRequestListener? = null
+    private var closeRequestListener: GeckoCloseRequestListener? = null
     private var fullscreenStateListener: GeckoFullscreenStateListener? = null
     @JvmField
     var notificationPermissionDecisionProvider: ((String) -> dev.sk2andy.materialbrowser.browser.permissions.SitePermissionDecision)? = null
@@ -877,6 +897,10 @@ private class FakeGeckoBrowserSession(
 
     override fun setNavigationRequestListener(listener: GeckoNavigationRequestListener?) {
         navigationRequestListener = listener
+    }
+
+    override fun setCloseRequestListener(listener: GeckoCloseRequestListener?) {
+        closeRequestListener = listener
     }
 
     override fun setMediaStateListener(listener: GeckoMediaSessionStateListener?) = Unit
@@ -1043,4 +1067,8 @@ private class FakeGeckoBrowserSession(
         request: GeckoMainFrameNavigationRequest,
     ): GeckoNavigationRequestDecision = navigationRequestListener?.onNavigationRequest(request)
         ?: GeckoNavigationRequestDecision.Allow
+
+    fun emitCloseRequest() {
+        closeRequestListener?.onCloseRequest()
+    }
 }

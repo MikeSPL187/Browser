@@ -59,6 +59,7 @@ internal object ProtectionSettingsTestTags {
     const val DoNotTrack = "protection_settings_do_not_track"
     const val GlobalPrivacyControl = "protection_settings_global_privacy_control"
     const val AutoDeAmp = "protection_settings_auto_de_amp"
+    const val Passkeys = "protection_settings_passkeys"
     const val WebRtcProtection = "protection_settings_webrtc_protection"
     const val DnsOverHttps = "protection_settings_dns_over_https"
     const val HttpsOnly = "protection_settings_https_only"
@@ -80,6 +81,8 @@ internal fun ProtectionAndDataSettingsPage(
     webRtcProtectionMode: WebRtcProtectionMode = WebRtcProtectionMode.Default,
     privacySignalSettings: PrivacySignalSettings = PrivacySignalSettings.Default,
     isAutoDeAmpEnabled: Boolean = true,
+    isPasskeysEnabled: Boolean = false,
+    isPasskeysSupported: Boolean = false,
     isProtectionCardVisible: Boolean = true,
     privateTabsLock: PrivateTabLock? = null,
     dnsOverHttpsSettings: DnsOverHttpsSettings = DnsOverHttpsRules.Default,
@@ -91,6 +94,7 @@ internal fun ProtectionAndDataSettingsPage(
     onWebRtcProtectionModeChanged: (WebRtcProtectionMode) -> Unit = {},
     onPrivacySignalSettingsChanged: (PrivacySignalSettings) -> Unit = {},
     onAutoDeAmpEnabledChanged: (Boolean) -> Unit = {},
+    onPasskeysEnabledChanged: (Boolean) -> Unit = {},
     onProtectionCardVisibleChanged: (Boolean) -> Unit = {},
     onDnsOverHttpsSettingsChanged: (DnsOverHttpsSettings) -> Unit = {},
     onHttpsOnlyModeChanged: (HttpsOnlyMode) -> Unit = {},
@@ -338,9 +342,25 @@ internal fun ProtectionAndDataSettingsPage(
                         summary = stringResource(R.string.settings_auto_de_amp_summary),
                         checked = isAutoDeAmpEnabled,
                         dividerColor = dividerColor,
-                        divider = false,
+                        divider = true,
                         onCheckedChange = onAutoDeAmpEnabledChanged,
                         modifier = Modifier.testTag(ProtectionSettingsTestTags.AutoDeAmp),
+                    )
+                    ProtectionSwitch(
+                        title = stringResource(R.string.settings_passkeys_title),
+                        summary = stringResource(
+                            if (isPasskeysSupported) {
+                                R.string.settings_passkeys_summary
+                            } else {
+                                R.string.settings_passkeys_unavailable_summary
+                            },
+                        ),
+                        checked = isPasskeysEnabled && isPasskeysSupported,
+                        dividerColor = dividerColor,
+                        enabled = isPasskeysSupported,
+                        divider = false,
+                        onCheckedChange = onPasskeysEnabledChanged,
+                        modifier = Modifier.testTag(ProtectionSettingsTestTags.Passkeys),
                     )
                 }
                 Text(

@@ -45,6 +45,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -57,6 +58,9 @@ import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineKind
 import dev.sk2andy.materialbrowser.browser.AndroidBrowserEngineRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingRules
 import dev.sk2andy.materialbrowser.browser.AntiFingerprintingScript
+import dev.sk2andy.materialbrowser.browser.BLANK_URL
+import dev.sk2andy.materialbrowser.browser.UserAgentBrandVersion
+import dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptRequest
 import dev.sk2andy.materialbrowser.browser.BrowserEngineAuthPromptResponse
 import dev.sk2andy.materialbrowser.browser.BrowserEngineBooleanResponse
@@ -96,7 +100,10 @@ import dev.sk2andy.materialbrowser.browser.WebContentTopInsetTransitionRules
 import dev.sk2andy.materialbrowser.browser.smoothWebContentTopInsetChange
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineFactory
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineContentKind
+import dev.sk2andy.materialbrowser.browser.engine.BrowserEnginePreparedSession
+import dev.sk2andy.materialbrowser.browser.engine.GeckoCloseRequestListener
 import dev.sk2andy.materialbrowser.browser.integration.BrowserUriPolicy
+import dev.sk2andy.materialbrowser.browser.integration.ExternalAuthNavigationRules
 import dev.sk2andy.materialbrowser.browser.systemwebview.credentials.SystemWebViewCredentials
 import dev.sk2andy.materialbrowser.browser.systemwebview.commands.WebViewProfileCookies
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineSessionPort
@@ -127,6 +134,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNewSessionListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoNewSessionRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy
@@ -181,12 +189,14 @@ internal class SystemWebViewBrowserEngineFactory(
     private var toppingDelegate = GeckoToppingInteractionDelegate.None
     private var toppingStateListener: (GeckoToppingHostState) -> Unit = {}
     private var blockThirdPartyCookies = true
+    private var passkeysEnabled = PasskeySupport.DEFAULT_ENABLED
     private var webRtcProtectionMode = WebRtcProtectionMode.Default
     private var fontSizeFactor = 1f
     private var forceDarkWebsites = false
     private val appContext = context.applicationContext
     private val shutDown = AtomicBoolean(false)
     private val sessions = mutableSetOf<SystemWebViewBrowserEngineSession>()
+    private val preparedSessions = mutableMapOf<String, SystemWebViewPreparedSession>()
     private val activePrivateProfileCounts = ConcurrentHashMap<String, Int>()
     private val knownCookieManagers = mutableListOf<CookieManager>()
     private var privateGeneration = WebViewProfileRules.newPrivateGeneration()
@@ -269,9 +279,22 @@ internal class SystemWebViewBrowserEngineFactory(
         }.getOrDefault(false)
     }
 
+    override fun prepareSession(tabId: String, session: BrowserEnginePreparedSession): Boolean {
+        if (shutDown.get()) return false
+        val prepared = session as? SystemWebViewPreparedSession ?: return false
+        if (tabId.isBlank() || preparedSessions.containsKey(tabId)) return false
+        preparedSessions[tabId] = prepared
+        return true
+    }
+
     override fun setBlockThirdPartyCookies(blocked: Boolean) {
         blockThirdPartyCookies = blocked
         sessions.forEach { it.setGlobalThirdPartyCookieBlocking(blocked) }
+    }
+
+    override fun setPasskeysEnabled(enabled: Boolean) {
+        passkeysEnabled = PasskeySupport.isEffectiveEnabled(appContext, enabled)
+        sessions.forEach { it.setPasskeysEnabled(passkeysEnabled) }
     }
 
     override fun setWebRtcProtectionMode(mode: WebRtcProtectionMode) {
@@ -301,6 +324,8 @@ internal class SystemWebViewBrowserEngineFactory(
         if (!shutDown.compareAndSet(false, true)) return
         unregisterProcessLifecycleObserver()
         activePrivateProfileCounts.clear()
+        preparedSessions.values.forEach { prepared -> runCatching { prepared.webView.destroy() } }
+        preparedSessions.clear()
         if (supportsMultiProfile()) deletePrivateProfiles(excludeActive = false)
         regularDownloadTransfer.close()
         knownCookieManagers.clear()
@@ -318,7 +343,13 @@ internal class SystemWebViewBrowserEngineFactory(
         eventSink: BrowserEngineEventSink,
     ): AndroidBrowserEngineSessionPort {
         val multiProfileSupported = supportsMultiProfile()
-        val incognitoProfileName = WebViewProfileRules.privateProfileName(privateGeneration, profileId)
+        val preparedSession = preparedSessions.remove(tabId)
+        val incognitoProfileName = if (isPrivate && multiProfileSupported) {
+            preparedSession?.profileName
+                ?: WebViewProfileRules.privateProfileName(privateGeneration, profileId)
+        } else {
+            WebViewProfileRules.privateProfileName(privateGeneration, profileId)
+        }
         if (isPrivate && multiProfileSupported) {
             registerActivePrivateProfile(incognitoProfileName)
         }
@@ -340,13 +371,16 @@ internal class SystemWebViewBrowserEngineFactory(
                 privacyEventSink = privacyEventSink,
                 eventSink = eventSink,
                 blockThirdPartyCookies = blockThirdPartyCookies,
+                initialPasskeysEnabled = passkeysEnabled,
                 initialWebRtcProtectionMode = webRtcProtectionMode,
                 fontSizeFactor = fontSizeFactor,
                 forceDarkWebsites = forceDarkWebsites,
+                preparedSession = preparedSession,
                 onClosed = sessions::remove,
                 onPrivateSessionClosed = ::onPrivateSessionClosed,
             )
         }.onFailure {
+            preparedSession?.webView?.let { popup -> runCatching { popup.destroy() } }
             if (isPrivate && multiProfileSupported) {
                 unregisterActivePrivateProfile(incognitoProfileName)
             }
@@ -524,6 +558,11 @@ internal class SystemWebViewBrowserEngineFactory(
     }
 }
 
+private class SystemWebViewPreparedSession(
+    val webView: SystemWebViewHost,
+    val profileName: String?,
+) : BrowserEnginePreparedSession
+
 @SuppressLint("SetJavaScriptEnabled")
 private class SystemWebViewBrowserEngineSession(
     context: Context,
@@ -542,9 +581,11 @@ private class SystemWebViewBrowserEngineSession(
     private val privacyEventSink: GeckoPrivacyEventSink,
     private val eventSink: BrowserEngineEventSink,
     blockThirdPartyCookies: Boolean,
+    initialPasskeysEnabled: Boolean,
     initialWebRtcProtectionMode: WebRtcProtectionMode,
     fontSizeFactor: Float,
     forceDarkWebsites: Boolean,
+    preparedSession: SystemWebViewPreparedSession? = null,
     private val onClosed: (SystemWebViewBrowserEngineSession) -> Unit,
     private val onPrivateSessionClosed: (String?, Profile?, CookieManager?) -> Unit,
 ) : AndroidBrowserEngineSessionPort {
@@ -556,8 +597,13 @@ private class SystemWebViewBrowserEngineSession(
     private var currentFontSizeFactor = fontSizeFactor
     private var currentForceDarkWebsites = forceDarkWebsites
     private var currentBlockThirdPartyCookies = blockThirdPartyCookies
+    private var currentPasskeysEnabled = initialPasskeysEnabled
     private var currentScripts: List<UserScript> = initialScripts
-    private var webView = SystemWebViewHost(context, ::onSafeAreaFallback, ::onReaderAvailable)
+    private var webView = preparedSession?.webView ?: SystemWebViewHost(
+        context,
+        ::onSafeAreaFallback,
+        ::onReaderAvailable,
+    )
     private val host: SystemWebViewHost
         get() = webView
     private var webViewDestroyed = false
@@ -589,6 +635,7 @@ private class SystemWebViewBrowserEngineSession(
     private var policyRevision = 0L
     private var navigationRequestListener: GeckoNavigationRequestListener? = null
     private var newSessionListener: GeckoNewSessionListener? = null
+    private var closeRequestListener: GeckoCloseRequestListener? = null
     private var downloadResponseListener: GeckoDownloadResponseListener? = null
     private var filePromptListener: GeckoFilePromptListener? = null
     private var androidPermissionListener: GeckoAndroidPermissionRequestListener? = null
@@ -606,11 +653,13 @@ private class SystemWebViewBrowserEngineSession(
     private var scrollListener: BrowserEngineScrollListener? = null
     private var contentTargetListener: dev.sk2andy.materialbrowser.browser.actions.BrowserContentTargetListener? = null
     private var antiFingerprintingScriptHandler: ScriptHandler? = null
+    private var appliedAntiFingerprintingKey: String? = null
     private var animationPolicyScriptHandler: ScriptHandler? = null
     private var privacySignalScriptHandler: ScriptHandler? = null
     private var privacySignalHeaderRefreshPending = false
     private var autoplayScriptHandler: ScriptHandler? = null
     private var webRtcScriptHandler: ScriptHandler? = null
+    private var appliedWebRtcKey: String? = null
     private var proceduralCosmeticScriptHandler: ScriptHandler? = null
     private var mediaScriptHandler: ScriptHandler? = null
     private var desktopViewportScriptHandler: ScriptHandler? = null
@@ -666,14 +715,20 @@ private class SystemWebViewBrowserEngineSession(
         } else {
             null
         }
+        webView.onFallback = ::onSafeAreaFallback
+        webView.onReaderAvailable = ::onReaderAvailable
         defaultUserAgent = AntiFingerprintingRules.reduceUserAgent(webView.settings.userAgentString)
-        initializeWebView()
+        initializeWebView(
+            skipProfileAssignment = preparedSession?.profileName != null,
+        )
     }
 
-    private fun initializeWebView() {
-        if (multiProfileSupported && assignedProfileName != null) {
+    private fun initializeWebView(skipProfileAssignment: Boolean = false) {
+        if (multiProfileSupported && assignedProfileName != null && !skipProfileAssignment) {
             WebViewCompat.setProfile(webView, assignedProfileName)
         }
+        appliedAntiFingerprintingKey = null
+        appliedWebRtcKey = null
         configureWebView(
             fontSizeFactor = currentFontSizeFactor,
             forceDarkWebsites = currentForceDarkWebsites,
@@ -835,6 +890,17 @@ private class SystemWebViewBrowserEngineSession(
 
     override fun setNewSessionListener(listener: GeckoNewSessionListener?) {
         newSessionListener = listener
+    }
+
+    override fun setCloseRequestListener(listener: GeckoCloseRequestListener?) {
+        closeRequestListener = listener
+    }
+
+    fun setPasskeysEnabled(enabled: Boolean) {
+        currentPasskeysEnabled = enabled
+        if (!isPrivate && !isWebViewUnavailable) {
+            SystemWebViewCredentials.updateWebAuthentication(webView, enabled)
+        }
     }
 
     override fun setDownloadResponseListener(listener: GeckoDownloadResponseListener?) {
@@ -1081,6 +1147,7 @@ private class SystemWebViewBrowserEngineSession(
         } else {
             defaultUserAgent
         }
+        configureUserAgentMetadata(desktop = enabled)
         webView.settings.useWideViewPort = enabled
         webView.settings.loadWithOverviewMode = enabled
         installDesktopViewportPolicy()
@@ -1255,7 +1322,13 @@ private class SystemWebViewBrowserEngineSession(
             )
         }
         applyPrivacyPolicy()
-        if (reloadOnCookiePermissionChange && cookiePolicyChanged) reloadWithPrivacySignals()
+        if (
+            reloadOnCookiePermissionChange &&
+            cookiePolicyChanged &&
+            !ExternalAuthNavigationRules.isOAuthCallbackOrAuthUrl(webView.url ?: currentPageUrl)
+        ) {
+            reloadWithPrivacySignals()
+        }
         onReady()
     }
 
@@ -1357,6 +1430,8 @@ private class SystemWebViewBrowserEngineSession(
             }
         }
         closed = true
+        newSessionListener = null
+        closeRequestListener = null
         cancelPendingEvictionRecovery()
         evictionRecovery.reset()
         evictedStateBundle = null
@@ -1500,13 +1575,18 @@ private class SystemWebViewBrowserEngineSession(
             applyWebsiteDarkeningPolicy(forceDarkWebsites)
         }
         webView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        configureUserAgentMetadata(desktop = desktopMode)
         if (isPrivate) {
             webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             @Suppress("DEPRECATION")
             webView.settings.saveFormData = false
+            SystemWebViewCredentials.updateWebAuthentication(webView, passkeysEnabled = false)
         } else {
-            SystemWebViewCredentials.configure(webView)
+            SystemWebViewCredentials.configure(
+                webView,
+                passkeysEnabled = currentPasskeysEnabled,
+            )
         }
         webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             scrollListener?.onScrollChanged(
@@ -1689,6 +1769,10 @@ private class SystemWebViewBrowserEngineSession(
                     decision.blocked
                 }
             }
+            val observesCompatibility = SystemWebViewRequestContextRules.observesCompatibilityHost(
+                requestHost = request.url.host,
+                compatibilityRequestHosts = policy.compatibilityRequestHosts,
+            )
             if (candyDecision?.action == CandyDecisionAction.Allow) {
                 privacyEventSink.onEvent(
                     GeckoPrivacyEvent(
@@ -1697,13 +1781,27 @@ private class SystemWebViewBrowserEngineSession(
                         ruleId = candyDecision.ruleId,
                         wasBlocked = false,
                         isBuiltIn = false,
-                        isCompatibilityObservation = false,
+                        isCompatibilityObservation = observesCompatibility,
                         source = dev.sk2andy.materialbrowser.blocking.BlockingRequestSource.USER_RULE,
                     ),
                 )
                 return null
             }
-            if (!blocked) return null
+            if (!blocked) {
+                if (observesCompatibility) {
+                    privacyEventSink.onEvent(
+                        GeckoPrivacyEvent(
+                            requestUrl = url,
+                            pageUrl = pageContextUrl,
+                            ruleId = null,
+                            wasBlocked = false,
+                            isBuiltIn = false,
+                            isCompatibilityObservation = true,
+                        ),
+                    )
+                }
+                return null
+            }
             privacyEventSink.onEvent(
                 GeckoPrivacyEvent(
                     requestUrl = url,
@@ -1743,6 +1841,8 @@ private class SystemWebViewBrowserEngineSession(
             mainFrameUrlSnapshot.set(
                 SystemWebViewRequestContextRules.mainFrameSnapshotCandidate(url),
             )
+            installAntiFingerprintingPolicy()
+            installWebRtcPolicy()
             toppingRuntime.clearMenuCommands(webView, startingUrl = url)
             latestMediaState = GeckoMediaSessionState()
             mediaStateListener?.onStateChanged(latestMediaState)
@@ -1772,11 +1872,21 @@ private class SystemWebViewBrowserEngineSession(
                     null,
                 )
             }
+            val effectivePageUrl = url ?: privacyPolicy.pageHost
             if (
                 webRtcScriptHandler == null &&
+                !privacyPolicy.isPausedFor(effectivePageUrl) &&
                 WebRtcProtectionRules.blocksSystemWebViewPeerConnections(webRtcProtectionMode)
             ) {
-                view.evaluateJavascript(WebRtcBlockerScript.installScript, null)
+                view.evaluateJavascript(
+                    WebRtcBlockerScript.create(
+                        compatibilityMode = webRtcProtectionMode != WebRtcProtectionMode.Block ||
+                            ExternalAuthNavigationRules.isAuthOrCaptchaCompatHost(effectivePageUrl),
+                        exemptHosts = privacyPolicy.pausedHosts +
+                            ExternalAuthNavigationRules.authAndCaptchaCompatHosts,
+                    ),
+                    null,
+                )
             }
             host.onPageCommitVisibleTopInset()
             applyDocumentCosmetics(url)
@@ -2007,7 +2117,53 @@ private class SystemWebViewBrowserEngineSession(
             isUserGesture: Boolean,
             resultMsg: Message,
         ): Boolean {
+            if (isWebViewUnavailable) return false
             val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            val listener = newSessionListener
+            if (listener != null) {
+                val openerUrl = runCatching { webView.url }.getOrNull() ?: currentPageUrl
+                val sitePaused = privacyPolicy.isPausedFor(openerUrl ?: privacyPolicy.pageHost)
+                val popupBlocked = !isUserGesture && contentBlocker.shouldBlockPopup(
+                    targetUrl = BLANK_URL,
+                    openerUrl = openerUrl,
+                    sitePaused = sitePaused,
+                    blockerEnabled = privacyPolicy.blockAdsAndTrackers,
+                )
+                if (popupBlocked) return false
+                val popup = SystemWebViewHost(
+                    sessionContext,
+                    ::onSafeAreaFallback,
+                    ::onReaderAvailable,
+                )
+                var accepted = false
+                try {
+                    assignedProfileName?.let { profileName ->
+                        WebViewCompat.setProfile(popup, profileName)
+                    }
+                    popup.settings.javaScriptEnabled = true
+                    if (isPrivate) {
+                        popup.importantForAutofill =
+                            View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                        popup.settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    }
+                    val prepared = SystemWebViewPreparedSession(
+                        webView = popup,
+                        profileName = assignedProfileName?.takeIf { multiProfileSupported },
+                    )
+                    accepted = listener.onNewSession(
+                        GeckoNewSessionRequest(url = BLANK_URL, session = prepared),
+                    )
+                    if (accepted) {
+                        transport.webView = popup
+                        resultMsg.sendToTarget()
+                    }
+                    return accepted
+                } finally {
+                    if (!accepted) {
+                        runCatching { popup.destroy() }
+                    }
+                }
+            }
             val popup = WebView(view.context)
             popup.settings.javaScriptEnabled = false
             assignedProfileName?.let { profileName -> WebViewCompat.setProfile(popup, profileName) }
@@ -2132,6 +2288,11 @@ private class SystemWebViewBrowserEngineSession(
                 ),
             )
             return true
+        }
+
+        override fun onCloseWindow(window: WebView) {
+            if (isWebViewUnavailable) return
+            closeRequestListener?.onCloseRequest()
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
@@ -2270,6 +2431,10 @@ private class SystemWebViewBrowserEngineSession(
 
     private fun applyPrivacyPolicy() {
         setGlobalThirdPartyCookieBlocking(privacyPolicy.blockThirdPartyCookies)
+        if (!isWebViewUnavailable) {
+            installAntiFingerprintingPolicy()
+            installWebRtcPolicy()
+        }
         host.updatePolicy(
             topInsetEnabled = privacyPolicy.topInsetPx > 0,
             animationsEnabled = privacyPolicy.animationsEnabled,
@@ -2368,9 +2533,70 @@ private class SystemWebViewBrowserEngineSession(
         lastSafeBrowsingBlockedUrl = null
     }
 
+    private fun configureUserAgentMetadata(desktop: Boolean) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        runCatching {
+            val existing = WebSettingsCompat.getUserAgentMetadata(webView.settings)
+            val reduced = AntiFingerprintingRules.reducedUserAgentMetadata(
+                brands = existing.brandVersionList.map { entry ->
+                    UserAgentBrandVersion(
+                        brand = entry.brand,
+                        majorVersion = entry.majorVersion,
+                        fullVersion = entry.fullVersion,
+                    )
+                },
+                userAgent = defaultUserAgent,
+                desktop = desktop,
+            )
+            val builder = UserAgentMetadata.Builder()
+                .setBrandVersionList(
+                    reduced.brands.map { entry ->
+                        UserAgentMetadata.BrandVersion.Builder()
+                            .setBrand(entry.brand)
+                            .setMajorVersion(entry.majorVersion)
+                            .setFullVersion(entry.fullVersion)
+                            .build()
+                    },
+                )
+                .setFullVersion(reduced.fullVersion)
+                .setPlatform(reduced.platform)
+                .setPlatformVersion(reduced.platformVersion)
+                .setModel(reduced.model)
+                .setArchitecture(reduced.architecture)
+                .setBitness(reduced.bitness)
+                .setWow64(reduced.wow64)
+                .setMobile(reduced.mobile)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS)) {
+                builder.setFormFactors(
+                    listOf(
+                        if (desktop) {
+                            UserAgentMetadata.FORM_FACTOR_DESKTOP
+                        } else {
+                            UserAgentMetadata.FORM_FACTOR_MOBILE
+                        },
+                    ),
+                )
+            }
+            WebSettingsCompat.setUserAgentMetadata(webView.settings, builder.build())
+        }
+    }
+
     private fun installAntiFingerprintingPolicy() {
+        val effectivePageUrl = currentPageUrl ?: privacyPolicy.pageHost
+        val sitePaused = privacyPolicy.isPausedFor(effectivePageUrl)
+        val compatSite = ExternalAuthNavigationRules.isAuthOrCaptchaCompatHost(effectivePageUrl)
+        val enabled = privacyPolicy.fingerprintingProtection && !sitePaused && !compatSite
+        val exemptHosts = privacyPolicy.pausedHosts + ExternalAuthNavigationRules.authAndCaptchaCompatHosts
+        val key = if (enabled) exemptHosts.sorted().joinToString(",") else "disabled"
+        if (appliedAntiFingerprintingKey == key && (antiFingerprintingScriptHandler != null || !enabled)) {
+            return
+        }
+        appliedAntiFingerprintingKey = key
+        antiFingerprintingScriptHandler?.remove()
+        antiFingerprintingScriptHandler = null
+        if (!enabled) return
         antiFingerprintingScriptHandler = addDocumentStartScript(
-            AntiFingerprintingScript.create(antiFingerprintingSeed),
+            AntiFingerprintingScript.create(antiFingerprintingSeed, exemptHosts),
         )
     }
 
@@ -2443,13 +2669,30 @@ private class SystemWebViewBrowserEngineSession(
     }
 
     private fun installWebRtcPolicy() {
-        webRtcScriptHandler?.remove()
-        webRtcScriptHandler = null
         webView.settings.javaScriptEnabled = true
-        if (!WebRtcProtectionRules.blocksSystemWebViewPeerConnections(webRtcProtectionMode)) {
+        val effectivePageUrl = currentPageUrl ?: privacyPolicy.pageHost
+        val sitePaused = privacyPolicy.isPausedFor(effectivePageUrl)
+        val blocks = !sitePaused &&
+            WebRtcProtectionRules.blocksSystemWebViewPeerConnections(webRtcProtectionMode)
+        val compatMode = webRtcProtectionMode != WebRtcProtectionMode.Block ||
+            ExternalAuthNavigationRules.isAuthOrCaptchaCompatHost(effectivePageUrl)
+        val exemptHosts = privacyPolicy.pausedHosts + ExternalAuthNavigationRules.authAndCaptchaCompatHosts
+        val key = if (blocks) "$compatMode|${exemptHosts.sorted().joinToString(",")}" else "disabled"
+        if (appliedWebRtcKey == key && (webRtcScriptHandler != null || !blocks)) {
             return
         }
-        webRtcScriptHandler = addDocumentStartScript(WebRtcBlockerScript.installScript)
+        appliedWebRtcKey = key
+        webRtcScriptHandler?.remove()
+        webRtcScriptHandler = null
+        if (!blocks) {
+            return
+        }
+        webRtcScriptHandler = addDocumentStartScript(
+            WebRtcBlockerScript.create(
+                compatibilityMode = compatMode,
+                exemptHosts = exemptHosts,
+            ),
+        )
         if (webRtcScriptHandler == null) {
             Log.w(
                 "VolaSystemWebView",
@@ -2716,8 +2959,8 @@ private class SystemWebViewBrowserEngineSession(
 
 private class SystemWebViewHost(
     context: Context,
-    private val onFallback: (Int, Long, String?, Boolean) -> Unit,
-    private val onReaderAvailable: (Int, Long, Boolean) -> Unit = { _, _, _ -> },
+    var onFallback: (Int, Long, String?, Boolean) -> Unit,
+    var onReaderAvailable: (Int, Long, Boolean) -> Unit = { _, _, _ -> },
 ) : WebView(context), GeckoViewInsetHost {
     private var topInsetPx = 0
     private var layoutTopInsetPx = 0

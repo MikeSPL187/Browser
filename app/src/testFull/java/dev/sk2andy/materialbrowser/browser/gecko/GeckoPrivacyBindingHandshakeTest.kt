@@ -120,4 +120,19 @@ class GeckoPrivacyBindingHandshakeTest {
         assertTrue(bound.accepted)
         assertTrue(bound.state.isReady)
     }
+
+    @Test
+    fun `popup handshake skips bootstrap navigation and becomes ready on policy ack`() {
+        val initial = GeckoPrivacyBindingHandshake(requiresSessionBootstrap = false)
+        val published = GeckoPrivacyBindingHandshakeRules.publish(initial)
+        assertFalse(published.isReady)
+
+        val ack = GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(published, revision = 1)
+        assertTrue(ack.accepted)
+        assertFalse(ack.startBootstrap)
+        assertTrue(ack.state.isReady)
+
+        val stale = GeckoPrivacyBindingHandshakeRules.acknowledgePolicy(ack.state, revision = 0)
+        assertFalse(stale.accepted)
+    }
 }

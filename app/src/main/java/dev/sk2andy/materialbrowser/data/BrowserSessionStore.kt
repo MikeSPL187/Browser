@@ -1716,6 +1716,21 @@ class BrowserSessionStore internal constructor(
         }
     }
 
+    fun loadPasskeysEnabled(): Boolean = synchronized(STORE_LOCK) {
+        preferences.getBoolean(
+            KEY_PASSKEYS_ENABLED,
+            dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport.DEFAULT_ENABLED,
+        )
+    }
+
+    fun savePasskeysEnabled(enabled: Boolean) {
+        synchronized(COMMIT_LOCK) {
+            synchronized(STORE_LOCK) {
+                preferences.edit().putBoolean(KEY_PASSKEYS_ENABLED, enabled).apply()
+            }
+        }
+    }
+
     fun loadDnsOverHttpsSettings(): DnsOverHttpsSettings = synchronized(STORE_LOCK) {
         DnsOverHttpsRules.sanitize(
             DnsOverHttpsSettings(
@@ -2115,6 +2130,7 @@ class BrowserSessionStore internal constructor(
         const val KEY_DO_NOT_TRACK_ENABLED = "do_not_track_enabled"
         const val KEY_GLOBAL_PRIVACY_CONTROL_ENABLED = "global_privacy_control_enabled"
         const val KEY_AUTO_DE_AMP_ENABLED = "auto_de_amp_enabled"
+        const val KEY_PASSKEYS_ENABLED = "passkeys_enabled"
         const val KEY_DNS_OVER_HTTPS_PROVIDER = "dns_over_https_provider"
         const val KEY_DNS_OVER_HTTPS_CUSTOM_ENDPOINT = "dns_over_https_custom_endpoint"
         const val KEY_HTTPS_ONLY_MODE = "https_only_mode"

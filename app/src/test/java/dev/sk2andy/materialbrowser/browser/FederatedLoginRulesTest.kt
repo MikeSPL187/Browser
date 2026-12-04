@@ -30,6 +30,34 @@ class FederatedLoginRulesTest {
                 pageUrl = "http://127.0.0.1/login",
             ),
         )
+        assertEquals(
+            FederatedLoginProvider.Google,
+            FederatedLoginRules.providerForSubresource(
+                requestUrl = "https://accounts.google.com/RotateCookiesPage?origin=https%3A%2F%2Fwww.youtube.com",
+                pageUrl = "https://www.youtube.com/",
+            ),
+        )
+        assertEquals(
+            FederatedLoginProvider.Google,
+            FederatedLoginRules.providerForSubresource(
+                requestUrl = "https://accounts.google.com/o/oauth2/iframe",
+                pageUrl = "https://app.example/dashboard",
+            ),
+        )
+        assertEquals(
+            FederatedLoginProvider.Google,
+            FederatedLoginRules.providerForSubresource(
+                requestUrl = "https://accounts.google.com/gsi/iframe/select",
+                pageUrl = "https://app.example/login",
+            ),
+        )
+        assertEquals(
+            FederatedLoginProvider.Google,
+            FederatedLoginRules.providerForSubresource(
+                requestUrl = "https://apis.google.com/js/platform.js",
+                pageUrl = "https://app.example/login",
+            ),
+        )
     }
 
     @Test

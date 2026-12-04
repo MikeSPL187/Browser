@@ -26,6 +26,40 @@ class GeckoWebAuthnInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
     @Test
+    fun webAuthnRemainsHiddenByDefaultUntilUserEnablesPasskeys() {
+        val title = AtomicReference<String?>(null)
+        EdgeToEdgeSiteFixtureServer { _ -> HTML }.use { server ->
+            ActivityScenario.launch(GeckoScrollTestActivity::class.java).use { scenario ->
+                lateinit var session: GeckoBrowserSession
+                lateinit var view: View
+                scenario.onActivity { activity ->
+                    GeckoRuntimeOwner.getOrCreate(activity).setPasskeysEnabled(PasskeySupport.DEFAULT_ENABLED)
+                    session = GeckoRuntimeOwner.getOrCreate(activity).createSession(
+                        profileId = "webauthn-default-${UUID.randomUUID()}",
+                        isPrivate = false,
+                    )
+                    session.bindExtensionTab("webauthn-default-${UUID.randomUUID()}", 1)
+                    session.setStateListener { state -> title.set(state.title) }
+                    view = session.createView(activity)
+                    activity.setContentView(view)
+                    session.setActive(true)
+                    assertTrue(session.loadUrl(server.fixtureUrl("/webauthn")))
+                }
+                try {
+                    val report = awaitReport(title)
+                    assertEquals(false, report.getBoolean("api"))
+                } finally {
+                    scenario.onActivity {
+                        session.releaseView(view)
+                        session.setActive(false)
+                        session.close()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun platformAuthenticatorQueryAnswersWithoutCrashingGecko() {
         val expectApi = PasskeySupport.current(instrumentation.targetContext) == PasskeyAvailability.Available
         val title = AtomicReference<String?>(null)
@@ -34,7 +68,9 @@ class GeckoWebAuthnInstrumentedTest {
                 lateinit var session: GeckoBrowserSession
                 lateinit var view: View
                 scenario.onActivity { activity ->
-                    session = GeckoRuntimeOwner.getOrCreate(activity).createSession(
+                    val runtime = GeckoRuntimeOwner.getOrCreate(activity)
+                    runtime.setPasskeysEnabled(true)
+                    session = runtime.createSession(
                         profileId = "webauthn-${UUID.randomUUID()}",
                         isPrivate = false,
                     )
@@ -52,10 +88,11 @@ class GeckoWebAuthnInstrumentedTest {
                         assertEquals(false, report.get("uvpaa"))
                     }
                 } finally {
-                    scenario.onActivity {
+                    scenario.onActivity { activity ->
                         session.releaseView(view)
                         session.setActive(false)
                         session.close()
+                        GeckoRuntimeOwner.getOrCreate(activity).setPasskeysEnabled(PasskeySupport.DEFAULT_ENABLED)
                     }
                 }
             }

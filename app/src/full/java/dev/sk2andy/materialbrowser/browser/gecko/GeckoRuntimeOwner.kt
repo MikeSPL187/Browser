@@ -57,6 +57,9 @@ internal interface GeckoRuntimeHandle {
     fun setBlockThirdPartyCookies(blocked: Boolean)
 
     @UiThread
+    fun setPasskeysEnabled(enabled: Boolean) = Unit
+
+    @UiThread
     fun setWebRtcProtectionMode(mode: WebRtcProtectionMode, onReady: () -> Unit = {})
 
     @UiThread

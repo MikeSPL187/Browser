@@ -65,4 +65,20 @@ class GeckoWebAuthnDeliveryRulesTest {
             ),
         )
     }
+
+    @Test
+    fun `canceled activity result resolves to cancel instead of generic error`() {
+        assertEquals(
+            GeckoWebAuthnActivityResultOutcome.Complete,
+            GeckoWebAuthnDeliveryRules.outcomeForResultCode(-1),
+        )
+        assertEquals(
+            GeckoWebAuthnActivityResultOutcome.Cancel,
+            GeckoWebAuthnDeliveryRules.outcomeForResultCode(0),
+        )
+        assertEquals(
+            GeckoWebAuthnActivityResultOutcome.Error,
+            GeckoWebAuthnDeliveryRules.outcomeForResultCode(1),
+        )
+    }
 }
