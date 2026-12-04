@@ -54,6 +54,10 @@ internal fun interface GeckoNewSessionListener {
     fun onNewSession(request: GeckoNewSessionRequest): Boolean
 }
 
+internal fun interface GeckoCloseRequestListener {
+    fun onCloseRequest()
+}
+
 internal class GeckoExternalDownloadResponse(
     val metadata: BrowserEngineDownloadResponse,
     private val startTransfer: (GeckoDownloadTransferListener) -> GeckoDownloadCancellation?,

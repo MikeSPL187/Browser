@@ -417,6 +417,61 @@ class WebRtcProtectionRulesTest {
         assertTrue(result.output.contains("OK"))
     }
 
+    @Test
+    fun `compatibilityMode skips DOM insertion prototype hooks and exemptHosts skip blocking cleanly`() {
+        val compatScript = WebRtcBlockerScript.create(
+            compatibilityMode = true,
+            exemptHosts = setOf("accounts.google.com"),
+        )
+        assertFalse(compatScript.contains("appendChild"))
+        assertFalse(compatScript.contains("innerHTML"))
+
+        assumeTrue("node runtime is required for JS execution tests", isNodeRuntimeAvailable())
+        val harness = """
+            const assert = require("node:assert/strict");
+            const vm = require("node:vm");
+            const script = ${JSONObject.quote(compatScript)};
+
+            function makeWindow(hostname) {
+              function NativeRtc() { return { ok: true }; }
+              function Node() {}
+              const originalAppend = function (x) { return x; };
+              Node.prototype.appendChild = originalAppend;
+              const win = {
+                DOMException: Error,
+                RTCPeerConnection: NativeRtc,
+                webkitRTCPeerConnection: NativeRtc,
+                mozRTCPeerConnection: NativeRtc,
+                RTCDataChannel: NativeRtc,
+                RTCSessionDescription: NativeRtc,
+                RTCIceCandidate: NativeRtc,
+                Node,
+                location: { hostname },
+                document: { readyState: "complete" },
+                frames: [],
+              };
+              win.window = win;
+              win.globalThis = win;
+              return { win, originalAppend };
+            }
+
+            const regular = makeWindow("example.com");
+            vm.runInContext(script, vm.createContext(regular.win));
+            assert.throws(() => new regular.win.RTCPeerConnection());
+            assert.equal(regular.win.Node.prototype.appendChild, regular.originalAppend);
+            assert.equal(Object.getOwnPropertyDescriptor(regular.win, "RTCPeerConnection").configurable, true);
+
+            const exempt = makeWindow("accounts.google.com");
+            vm.runInContext(script, vm.createContext(exempt.win));
+            assert.deepEqual(new exempt.win.RTCPeerConnection(), { ok: true });
+            console.log("OK");
+        """.trimIndent()
+
+        val result = runNodeHarness(harness)
+        assertEquals("Node JS compat harness failed:\n${result.output}", 0, result.exitCode)
+        assertTrue(result.output.contains("OK"))
+    }
+
     private data class NodeResult(val exitCode: Int, val output: String)
 
     private fun isNodeRuntimeAvailable(): Boolean = try {

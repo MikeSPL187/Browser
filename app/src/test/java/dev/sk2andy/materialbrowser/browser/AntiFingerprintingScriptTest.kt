@@ -48,9 +48,55 @@ class AntiFingerprintingScriptTest {
         assertTrue(script.contains("uaFullVersion"))
         assertTrue(script.contains("fullVersionList"))
         assertTrue(script.contains("formFactors"))
-        assertTrue(script.contains("configurable: false"))
-        assertTrue(script.contains("writable: false"))
+        assertTrue(script.contains("configurable: true"))
+        assertTrue(script.contains("writable: true"))
+        assertFalse(script.contains("configurable: false"))
+        assertFalse(script.contains("writable: false"))
         assertFalse("perturbPixels must not use self-inverse XOR ^= 1", script.contains("^= 1"))
+    }
+
+    @Test
+    fun `exempt hosts skip anti-fingerprinting prototype overrides cleanly`() {
+        assumeTrue("node runtime is required for JS execution tests", isNodeRuntimeAvailable())
+
+        val scriptJson = JSONObject.quote(
+            AntiFingerprintingScript.create(
+                sessionSeed = "0123456789abcdef",
+                exemptHosts = setOf("accounts.google.com", "paused.example"),
+            ),
+        )
+        val harness = """
+            const assert = require("node:assert/strict");
+            const vm = require("node:vm");
+            const script = $scriptJson;
+
+            function runForHost(hostname) {
+              function Navigator() {}
+              Object.defineProperty(Navigator.prototype, "hardwareConcurrency", {
+                configurable: true,
+                enumerable: true,
+                get() { return 12; },
+              });
+              const context = vm.createContext({
+                location: { hostname },
+                screen: { width: 1080, height: 2400 },
+                Navigator,
+              });
+              context.globalThis = context;
+              context.window = context;
+              vm.runInContext(script, context);
+              return new context.Navigator().hardwareConcurrency;
+            }
+
+            assert.equal(runForHost("accounts.google.com"), 12);
+            assert.equal(runForHost("sub.paused.example"), 12);
+            assert.equal(runForHost("tracker.example"), 4);
+            console.log("OK");
+        """.trimIndent()
+
+        val result = runNodeHarness(harness)
+        assertEquals("Node JS harness failed:\n${result.output}", 0, result.exitCode)
+        assertTrue(result.output.contains("OK"))
     }
 
     @Test

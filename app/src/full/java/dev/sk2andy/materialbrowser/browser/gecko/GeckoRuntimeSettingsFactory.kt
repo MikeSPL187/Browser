@@ -40,6 +40,11 @@ internal object GeckoRuntimeSettingsFactory {
             applyDnsOverHttpsSettings(dnsOverHttpsSettings)
             applyHttpsOnlyMode(httpsOnlyMode)
             applyWebAuthn(webAuthnEnabled)
+            CandyGeckoPrefsBridge.commitRuntimePref(
+                this,
+                GeckoFingerprintingExceptions.PREF,
+                GeckoFingerprintingExceptions.prefValueWithWebCompat(emptySet()),
+            )
             // Gecko's own default isolates every site in its own process (1), the most memory there
             // is; Firefox for Android isolates only sites someone signed in to or that ask for it.
             setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
@@ -92,7 +97,7 @@ internal const val WEB_AUTHN_PREF = "security.webauth.webauthn"
  */
 @UiThread
 internal fun GeckoRuntimeSettings.applyWebAuthn(enabled: Boolean) {
-    CandyGeckoPrefsBridge.setStartupPref(this, WEB_AUTHN_PREF, enabled)
+    CandyGeckoPrefsBridge.commitRuntimePref(this, WEB_AUTHN_PREF, enabled)
 }
 
 /**

@@ -93,6 +93,8 @@ import dev.sk2andy.materialbrowser.browser.commands.CommandCookieScope
 import dev.sk2andy.materialbrowser.browser.commands.CommandMatcher
 import dev.sk2andy.materialbrowser.browser.credentials.HttpAuthPrompt
 import dev.sk2andy.materialbrowser.browser.credentials.HttpAuthPromptRules
+import dev.sk2andy.materialbrowser.browser.credentials.PasskeyAvailability
+import dev.sk2andy.materialbrowser.browser.credentials.PasskeySupport
 import dev.sk2andy.materialbrowser.browser.engine.AndroidBrowserEngineFactory
 import dev.sk2andy.materialbrowser.browser.engine.BrowserEngineContentKind
 import dev.sk2andy.materialbrowser.browser.engine.BrowserWebContentColorScheme
@@ -162,6 +164,7 @@ import dev.sk2andy.materialbrowser.browser.integration.ExternalNavigationRollbac
 import dev.sk2andy.materialbrowser.browser.integration.ExternalPreviewDownloadGrantRules
 import dev.sk2andy.materialbrowser.browser.integration.IncomingTabRules
 import dev.sk2andy.materialbrowser.browser.integration.PageShareLauncher
+import dev.sk2andy.materialbrowser.browser.integration.TabAuthFlowCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.DownloadsPermissionsCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.ExtensionHostCoordinator
 import dev.sk2andy.materialbrowser.browser.coordinators.InlineMediaPlayerLabels
@@ -526,6 +529,8 @@ class BrowserController(
         private set
     var isAutoDeAmpEnabled by mutableStateOf(true)
         private set
+    var isPasskeysEnabled by mutableStateOf(PasskeySupport.DEFAULT_ENABLED)
+        private set
     var dnsOverHttpsSettings by mutableStateOf(DnsOverHttpsRules.Default)
         private set
     var httpsOnlyMode by mutableStateOf(HttpsOnlyMode.Default)
@@ -588,6 +593,8 @@ class BrowserController(
 
     val isHttpPasswordAutofillSupported: Boolean
         get() = browserEngineCapabilities.insecureHttpPasswordManagerSelection
+
+    val isPasskeysSupported: Boolean get() = PasskeySupport.current(activity.applicationContext) == PasskeyAvailability.Available
 
     val isUserScriptSupported: Boolean
         get() = isUserScriptSupportedState
@@ -893,7 +900,7 @@ class BrowserController(
     internal val pageTranslationRecoveryOffer: PageTranslationRecoveryOffer?
         get() = pageTranslation.offer
     private val federatedLoginPopupTabIds = mutableSetOf<String>()
-    private val federatedLoginCompatibilityTabIds = mutableSetOf<String>()
+    private val tabAuthFlow = TabAuthFlowCoordinator()
     internal val pageUrls = ConcurrentHashMap<String, String>()
     private val historyVisits = mutableMapOf<String, HistoryEntry>() // last saved visit per tab
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1796,6 +1803,7 @@ class BrowserController(
         webRtcProtectionMode = store.loadWebRtcProtectionMode()
         privacySignalSettings = store.loadPrivacySignalSettings()
         isAutoDeAmpEnabled = store.loadAutoDeAmpEnabled()
+        isPasskeysEnabled = store.loadPasskeysEnabled()
         dnsOverHttpsSettings = store.loadDnsOverHttpsSettings()
         httpsOnlyMode = store.loadHttpsOnlyMode()
         val nowMillis = System.currentTimeMillis()
@@ -1854,6 +1862,7 @@ class BrowserController(
         siteDomainSettings.forEach { it.keepProfiles(restoredProfileIds, storedProfiles.hasUnreadableEntries) }
         startupCoordinator.seedInitialEnginePolicies(
             blockThirdPartyCookies = workerSettings.blockThirdPartyCookies,
+            passkeysEnabled = isPasskeysEnabled,
             webRtcProtectionMode = webRtcProtectionMode,
             dnsOverHttpsSettings = dnsOverHttpsSettings,
             httpsOnlyMode = httpsOnlyMode,
@@ -3114,6 +3123,7 @@ class BrowserController(
             event.type == BrowserEngineEventType.NavigationCommitted ||
             event.type == BrowserEngineEventType.NavigationFailed
         ) {
+            if (event.type == BrowserEngineEventType.NavigationCommitted) tabAuthFlow.onCommittedNavigation(runtime.policyTab.id, safeUrl)
             completeExternalNavigationRollback(runtime.policyTab.id)
         }
         if (externalLinkPreviewRuntime === runtime && wasSafeAreaForced != isExternalLinkPreviewSafeAreaForced(runtime.binding.view)) {
@@ -3165,20 +3175,12 @@ class BrowserController(
                 isRedirect = request.isRedirect,
                 nowElapsedRealtime = nowElapsedRealtime,
             )
-            val hasUserNavigationGrant = ExternalNavigationGrantRules.isActive(
-                externalNavigationGrants[runtime.policyTab.id],
-                nowElapsedRealtime,
-            )
             val handoffGrant = externalNavigationGrants[runtime.policyTab.id]
-            val shouldAttemptExternalLaunch = ExternalNavigationPolicy.shouldAttemptExternalLaunch(
-                scheme = scheme,
-                isForMainFrame = true,
-                hasGesture = request.hasUserGesture,
-                isRedirect = request.isRedirect,
-                hasUserNavigationGrant = hasUserNavigationGrant,
-                currentPageUrl = externalLinkPreviewState?.currentUrl
-                    ?: runtime.policyTab.url,
-                targetUrl = safeHttpUrl,
+            val hasUserNavigationGrant = ExternalNavigationGrantRules.isActive(handoffGrant, nowElapsedRealtime)
+            val previewUrl = externalLinkPreviewState?.currentUrl ?: runtime.policyTab.url
+            val openerUrl = tabs.firstOrNull { it.id == runtime.policyTab.id }?.openerTabId?.let { pageUrls[it] }
+            val shouldAttemptExternalLaunch = tabAuthFlow.recordAndShouldAttemptExternalLaunch(
+                runtime.policyTab.id, scheme, request.hasUserGesture, request.isRedirect, hasUserNavigationGrant, previewUrl, safeHttpUrl, openerUrl = openerUrl,
             )
             val source = runtime.externalAppHandoffSource()
             val appNavigationHandling = if (shouldAttemptExternalLaunch) {
@@ -3363,6 +3365,7 @@ class BrowserController(
         if (clearState) externalLinkPreviewState = null
         runtime?.policyTab?.id?.let { policyTabId ->
             externalNavigationGrants.remove(policyTabId)
+            tabAuthFlow.forgetTab(policyTabId)
             if (pendingExternalNavigationRollback?.tabId == policyTabId) {
                 pendingExternalNavigationRollback = null
             }
@@ -3868,9 +3871,6 @@ class BrowserController(
         }
         blockedPopupOffer = null
         transientPopupTabIds.remove(tab.id)
-        if (!FederatedLoginRules.isProviderNavigation(offer.targetUrl)) {
-            federatedLoginCompatibilityTabIds.remove(tab.id)
-        }
         updateTab(tab.id) { current -> current.startingLoad(url = offer.targetUrl) }
         loadGeckoWithPrivacy(tab.id, view, offer.targetUrl)
         selectTab(tab.id)
@@ -6612,6 +6612,13 @@ class BrowserController(
         store.saveAutoDeAmpEnabled(enabled)
     }
 
+    fun updatePasskeysEnabled(enabled: Boolean) {
+        if (isPasskeysEnabled == enabled) return
+        isPasskeysEnabled = enabled
+        store.savePasskeysEnabled(enabled)
+        startupCoordinator.updatePasskeysEnabled(enabled)
+    }
+
     fun updateDnsOverHttpsSettings(settings: DnsOverHttpsSettings) {
         if (!isDnsOverHttpsSupported) return
         val sanitized = DnsOverHttpsRules.sanitize(settings)
@@ -7377,7 +7384,7 @@ class BrowserController(
         persist()
         store.flushSessionPersist()
         federatedLoginPopupTabIds.clear()
-        federatedLoginCompatibilityTabIds.clear()
+        tabAuthFlow.clear()
         destroyLinkPeekPreviewSessions()
         if (!isChangingConfigurations && tabs.any(BrowserTab::isIncognito)) {
             prepareIncognitoProfileForRemoval()
@@ -7496,6 +7503,7 @@ class BrowserController(
                 session.setNewSessionListener { request ->
                     onGeckoNewSession(tab.id, session, request)
                 }
+                session.setCloseRequestListener { mainHandler.post { if (!destroyed && browserEngineSessions[tab.id] === session && tabAuthFlow.isScriptOpenedPopup(tab.id)) closeTab(tab.id) } }
                 session.setDownloadResponseListener { response ->
                     onGeckoDownloadResponse(tab.id, session, response)
                 }
@@ -7705,31 +7713,13 @@ class BrowserController(
                 nowElapsedRealtime = nowElapsedRealtime,
             )
         }
-        val hasGrant = ExternalNavigationGrantRules.isActive(
-            externalNavigationGrants[tabId],
-            nowElapsedRealtime,
-        )
         val handoffGrant = externalNavigationGrants[tabId]
+        val hasGrant = ExternalNavigationGrantRules.isActive(handoffGrant, nowElapsedRealtime)
         val sourceTab = tabs.firstOrNull { tab -> tab.id == tabId }
-        val source = sourceTab?.let { tab ->
-            ExternalAppHandoffSource.Tab(
-                tabId = tab.id,
-                profileId = tab.profileId,
-                isPrivate = tab.isIncognito,
-                session = session,
-            )
-        }
-        if (
-            ExternalNavigationPolicy.shouldAttemptExternalLaunch(
-                scheme = scheme,
-                isForMainFrame = true,
-                hasGesture = request.hasUserGesture,
-                isRedirect = request.isRedirect,
-                hasUserNavigationGrant = hasGrant,
-                currentPageUrl = currentPageUrl,
-                targetUrl = safeHttpUrl,
-            )
-        ) {
+        val source = sourceTab?.let { ExternalAppHandoffSource.Tab(it.id, it.profileId, it.isIncognito, session) }
+        val openerUrl = sourceTab?.openerTabId?.let { pageUrls[it] ?: tabs.firstOrNull { t -> t.id == it }?.url }
+        val historyUrl = session.historyUrlAtOffset(0)
+        if (tabAuthFlow.recordAndShouldAttemptExternalLaunch(tabId, scheme, request.hasUserGesture, request.isRedirect, hasGrant, currentPageUrl, safeHttpUrl, historyUrl, openerUrl)) {
             val requestUri = Uri.parse(request.url)
             val webTargetUrl = externalApps.webTargetUrl(requestUri)
             val appNavigationHandling = source?.let {
@@ -7799,9 +7789,7 @@ class BrowserController(
             closeTab(popupTabId)
             return false
         }
-        if (privacyCoordinator.isFederatedLoginCompatibilityEnabled(opener, openerUrl)) {
-            federatedLoginCompatibilityTabIds += popupTabId
-        }
+        tabAuthFlow.markScriptOpenedPopup(popupTabId)
         val pending = PendingPopupNavigation(openerTabId, openerUrl, opener.profileId, opener.isIncognito, sitePaused, hadUserGesture = true)
         pendingPopupNavigations[popupTabId] = pending
         if (geckoBlocksPopups(openerTabId, openerUrl)) {
@@ -8259,6 +8247,7 @@ class BrowserController(
                 invalidateExternalAppPromptForNavigation(event.tabId)
                 addressBar.cancelAutoDockProbe(event.tabId)
                 val navigatingSession = browserEngineSessions[event.tabId] ?: return
+                if (event.address != null && handlePendingPopupNavigation(event.tabId, navigatingSession, event.address).isBlocked) return
                 val previousTab = tabs.firstOrNull { it.id == event.tabId }
                 if (
                     previousTab != null &&
@@ -8381,6 +8370,8 @@ class BrowserController(
             BrowserEngineEventType.NavigationCommitted -> {
                 navigationSourceTabs.remove(event.tabId)
                 externalAppNavigationRecoveries.remove(event.tabId)
+                tabAuthFlow.onCommittedNavigation(event.tabId, event.address)
+                if (event.address != null && event.tabId in pendingPopupNavigations && browserEngineSessions[event.tabId]?.let { handlePendingPopupNavigation(event.tabId, it, event.address).isBlocked } == true) return
                 val previousUrl = tabs.firstOrNull { it.id == event.tabId }?.url
                 event.address?.let { address ->
                     if (previousUrl != null && FaviconRules.changedSite(previousUrl, address)) {
@@ -8697,7 +8688,7 @@ class BrowserController(
         if (index < 0) {
             transientPopupTabIds.remove(tabId)
             federatedLoginPopupTabIds.remove(tabId)
-            federatedLoginCompatibilityTabIds.remove(tabId)
+            tabAuthFlow.forgetTab(tabId)
             return
         }
         removeTabResources(tabId)
@@ -9376,7 +9367,7 @@ class BrowserController(
         }
         transientPopupTabIds.remove(tabId)
         federatedLoginPopupTabIds.remove(tabId)
-        federatedLoginCompatibilityTabIds.remove(tabId)
+        tabAuthFlow.forgetTab(tabId)
         if (blockedPopupOffer?.popupTabId == tabId) blockedPopupOffer = null
         pageTranslation.dismissOfferFor(tabId)
         previewCache.remove(tabId)
@@ -9400,7 +9391,7 @@ class BrowserController(
         }
         transientPopupTabIds.remove(tab.id)
         federatedLoginPopupTabIds.remove(tab.id)
-        federatedLoginCompatibilityTabIds.remove(tab.id)
+        tabAuthFlow.forgetTab(tab.id)
         if (blockedPopupOffer?.popupTabId == tab.id) blockedPopupOffer = null
         privacyCoordinator.popupPromptOffers.dismissFor(tab.id)
         pageTranslation.dismissOfferFor(tab.id)

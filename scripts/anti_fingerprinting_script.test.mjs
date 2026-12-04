@@ -15,9 +15,16 @@ const kotlinSource = readFileSync(
 
 const scriptTemplate = kotlinSource
   .split('        return """\n')[1]
-  .split('\n        """.trimIndent()')[0];
+  .split('\n        """.trimIndent()')[0]
+  .replaceAll("$normalizedExempt", "[]");
 
-const script = scriptTemplate.replaceAll("$sessionSeed", SESSION_SEED);
+const buildAntiFingerprintingScript = (exemptHosts = []) => kotlinSource
+  .split('        return """\n')[1]
+  .split('\n        """.trimIndent()')[0]
+  .replaceAll("$normalizedExempt", JSON.stringify(exemptHosts))
+  .replaceAll("$sessionSeed", SESSION_SEED);
+
+const script = buildAntiFingerprintingScript();
 
 const webRtcKotlinSource = readFileSync(
   new URL(
@@ -27,9 +34,17 @@ const webRtcKotlinSource = readFileSync(
   "utf8",
 );
 
-const webRtcScript = webRtcKotlinSource
-  .split('    val installScript = """\n')[1]
-  .split('\n    """.trimIndent()')[0];
+const webRtcDomHooks = webRtcKotlinSource
+  .split('        val domPrototypeHooks = if (compatibilityMode) {\n            ""\n        } else {\n            """\n')[1]
+  .split('\n            """.trimIndent()')[0];
+
+const buildWebRtcScript = ({ compatibilityMode = false, exemptHosts = [] } = {}) => webRtcKotlinSource
+  .split('        return """\n')[1]
+  .split('\n    """.trimIndent()')[0]
+  .replaceAll("$normalizedExempt", JSON.stringify(exemptHosts))
+  .replaceAll("$domPrototypeHooks", compatibilityMode ? "" : webRtcDomHooks);
+
+const webRtcScript = buildWebRtcScript();
 
 const advancedFilterKotlinSource = readFileSync(
   new URL(
@@ -589,4 +604,30 @@ test("composes AntiFingerprintingScript, WebRtcBlockerScript, and CandyWindowOpe
   const accessedRev = new revWin.HTMLIFrameElement(revChild).contentWindow;
   assertWebRtcBlocked(accessedRev, "reverse-order iframe");
   assert.equal(accessedRev.navigator.hardwareConcurrency, 4);
+});
+
+test("exemptHosts bypasses anti-fingerprinting and WebRTC hooks for auth, regional Google accounts, and paused origins", () => {
+  for (const host of ["accounts.google.com", "accounts.google.co.uk"]) {
+    const exemptRealm = makeRealm({ hostname: host });
+    const exemptCtx = vm.createContext(exemptRealm);
+    vm.runInContext(buildAntiFingerprintingScript(["accounts.google.com"]), exemptCtx);
+    const nav = new exemptRealm.Navigator();
+    const scr = new exemptRealm.Screen();
+    assert.equal(nav.hardwareConcurrency, 12);
+    assert.equal(scr.width, 412);
+
+    const compatWin = {
+      location: { hostname: host },
+      Node: { prototype: { appendChild: function appendChild() {} } },
+      RTCPeerConnection: function RTCPeerConnection() {},
+      DOMException: Error,
+    };
+    compatWin.globalThis = compatWin;
+    compatWin.window = compatWin;
+    vm.runInContext(
+      buildWebRtcScript({ compatibilityMode: true, exemptHosts: ["accounts.google.com"] }),
+      vm.createContext(compatWin),
+    );
+    assert.doesNotThrow(() => new compatWin.RTCPeerConnection());
+  }
 });

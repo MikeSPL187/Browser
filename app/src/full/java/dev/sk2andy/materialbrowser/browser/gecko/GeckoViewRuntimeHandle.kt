@@ -134,6 +134,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoAuthPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryState
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserHistoryStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionStateListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoCloseRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContentPermissionRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoContextDownloadRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadResponseListener
@@ -184,6 +185,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionReques
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionPermissionRequestKind
 import dev.sk2andy.materialbrowser.browser.engine.GeckoExtensionChromeHost
 import dev.sk2andy.materialbrowser.browser.engine.GeckoToppingHostState
+import dev.sk2andy.materialbrowser.browser.integration.ExternalAuthNavigationRules
 import java.util.Locale
 
 internal class GeckoViewRuntimeHandle private constructor(
@@ -344,9 +346,16 @@ internal class GeckoViewRuntimeHandle private constructor(
             CandyGeckoPrefsBridge.commitRuntimePref(
                 runtime.settings,
                 GeckoFingerprintingExceptions.PREF,
-                GeckoFingerprintingExceptions.prefValue(hosts),
+                GeckoFingerprintingExceptions.prefValueWithWebCompat(hosts),
             )
         }
+    }
+
+    @UiThread
+    override fun setPasskeysEnabled(enabled: Boolean) {
+        runtime.settings.applyWebAuthn(
+            PasskeySupport.isEffectiveEnabled(appContext, enabled),
+        )
     }
 
     @UiThread
@@ -421,10 +430,10 @@ internal class GeckoViewRuntimeHandle private constructor(
                 .antiTracking(GeckoEtpPolicyRules.DEFAULT_ANTI_TRACKING)
                 .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
                 .cookieBehavior(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                 )
                 .cookieBehaviorPrivateMode(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                 )
                 .build()
             val store = BrowserSessionStore.getInstance(appContext)
@@ -433,7 +442,7 @@ internal class GeckoViewRuntimeHandle private constructor(
                 dnsOverHttpsSettings = store.loadDnsOverHttpsSettings(),
                 httpsOnlyMode = store.loadHttpsOnlyMode(),
                 globalPrivacyControl = store.loadPrivacySignalSettings().globalPrivacyControlEnabled,
-                webAuthnEnabled = PasskeySupport.current(appContext) == PasskeyAvailability.Available,
+                webAuthnEnabled = PasskeySupport.isEffectiveEnabled(appContext, store.loadPasskeysEnabled()),
             )
             val runtime = StartupTimeline.section("GeckoRuntimeCreate") {
                 GeckoRuntime.create(appContext, runtimeSettings)
@@ -508,8 +517,8 @@ private class GeckoCookieBehaviorCoordinator(
 
     private val claims = mutableMapOf<Any, Claim>()
     private var globallyBlocked = true
-    private var appliedNormalBehavior = ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
-    private var appliedPrivateBehavior = ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
+    private var appliedNormalBehavior = ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+    private var appliedPrivateBehavior = ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
 
     fun setGloballyBlocked(blocked: Boolean): Boolean {
         globallyBlocked = blocked
@@ -544,15 +553,12 @@ private class GeckoCookieBehaviorCoordinator(
     }
 
     private fun desiredBehavior(privateMode: Boolean): Int =
-        if (
-            !globallyBlocked || claims.values.any { claim ->
+        GeckoCookieBehaviorRules.desiredBehavior(
+            globallyBlocked = globallyBlocked,
+            hasActiveSiteException = claims.values.any { claim ->
                 claim.active && claim.allow && claim.privateMode == privateMode
-            }
-        ) {
-            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
-        } else {
-            ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
-        }
+            },
+        )
 }
 
 /**
@@ -1059,7 +1065,7 @@ private class GeckoViewBrowserSession(
             .useTrackingProtection(true)
             .build(),
     ),
-    openSession: Boolean = true,
+    private val openSession: Boolean = true,
 ) : GeckoBrowserSession {
     private data class CookieNavigationAttempt(
         val generation: Long,
@@ -1114,6 +1120,9 @@ private class GeckoViewBrowserSession(
 
     @Volatile
     private var newSessionListener: GeckoNewSessionListener? = null
+
+    @Volatile
+    private var closeRequestListener: GeckoCloseRequestListener? = null
 
     @Volatile
     private var downloadResponseListener: GeckoDownloadResponseListener? = null
@@ -1253,6 +1262,10 @@ private class GeckoViewBrowserSession(
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 fullscreenStateListener?.onStateChanged(fullScreen)
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                closeRequestListener?.onCloseRequest()
             }
 
             override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -1477,15 +1490,14 @@ private class GeckoViewBrowserSession(
                         owner = trackingPermissionOwner,
                         permission = permission,
                         allow = privacyPolicy.allowsThirdPartyCookiesForSite(permission),
-                        reloadOwnerOnChange = !cookieBehaviorChanged,
+                        reloadOwnerOnChange = !cookieBehaviorChanged &&
+                            !ExternalAuthNavigationRules.isOAuthCallbackOrAuthUrl(url),
                         reload = ::reloadCurrentPage,
                     )
                 }
                 updateState { current -> current.copy(url = url) }
                 if (autoplayPermissionChanged) {
                     beginAutoplayPermissionSync(url)
-                } else if (cookieBehaviorChanged) {
-                    reloadCurrentPage()
                 }
             }
 
@@ -2192,7 +2204,10 @@ private class GeckoViewBrowserSession(
         if (openSession) session.open(runtime)
         session.setActive(false)
         applyEtpPolicy(initialPrivacyPolicy, null)
-        privacyBinding = bindPrivacyHost(initialPrivacyPolicy)
+        privacyBinding = bindPrivacyHost(
+            policy = initialPrivacyPolicy,
+            skipBootstrapNavigation = !openSession,
+        )
         if (BuildConfig.ENABLE_PERFORMANCE_DIAGNOSTICS) {
             GeckoDomDiagnostics.bindProbe(session, cancel = { privacyBinding.cancelDomProbe() }) { onResult ->
                 val view = boundView
@@ -2250,6 +2265,10 @@ private class GeckoViewBrowserSession(
 
     override fun setNewSessionListener(listener: GeckoNewSessionListener?) {
         newSessionListener = listener
+    }
+
+    override fun setCloseRequestListener(listener: GeckoCloseRequestListener?) {
+        closeRequestListener = listener
     }
 
     override fun setDownloadResponseListener(listener: GeckoDownloadResponseListener?) {
@@ -2907,10 +2926,7 @@ private class GeckoViewBrowserSession(
         session.setActive(active)
         // Tells Gecko the selected tab matters most, so it keeps that session state as long as possible.
         session.setPriorityHint(if (active) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT)
-        val cookieBehaviorChanged = reconcileActiveSessionHooks(active)
-        if (cookieBehaviorChanged && active && currentPageUrl != null) {
-            reloadCurrentPage()
-        }
+        reconcileActiveSessionHooks(active)
     }
 
     private fun reconcileActiveSessionHooks(active: Boolean): Boolean {
@@ -3357,13 +3373,15 @@ private class GeckoViewBrowserSession(
         privacyPolicy = policy
         applyEtpPolicy(policy, currentPageUrl)
         boundView?.setAnimationsEnabled(policy.animationsEnabled)
+        val reloadPermitted = reloadOnCookiePermissionChange &&
+            !ExternalAuthNavigationRules.isOAuthCallbackOrAuthUrl(currentPageUrl)
         val cookieBehaviorChanged = reconcileCookieBehavior()
         trackingPermissions.updateClaim(
             owner = trackingPermissionOwner,
             allow = trackingPermission?.let(policy::allowsThirdPartyCookiesForSite) == true,
-            reloadOwnerOnChange = reloadOnCookiePermissionChange && !cookieBehaviorChanged,
+            reloadOwnerOnChange = reloadPermitted && !cookieBehaviorChanged,
         )
-        if (cookieBehaviorChanged && reloadOnCookiePermissionChange) reloadCurrentPage()
+        if (cookieBehaviorChanged && reloadPermitted) reloadCurrentPage()
         privacyBinding.update(policy, onReady)
     }
 
@@ -3745,7 +3763,10 @@ private class GeckoViewBrowserSession(
         listener?.onStateChanged(state)
     }
 
-    private fun bindPrivacyHost(policy: GeckoPrivacyPolicy): GeckoPrivacyBinding = privacyHost.bind(
+    private fun bindPrivacyHost(
+        policy: GeckoPrivacyPolicy,
+        skipBootstrapNavigation: Boolean = false,
+    ): GeckoPrivacyBinding = privacyHost.bind(
         session = session,
         policy = policy,
         sink = { event -> this.privacyEventSink.onEvent(event) },
@@ -3781,6 +3802,7 @@ private class GeckoViewBrowserSession(
             loadPendingUrlIfReady()
         },
         onFailure = ::failPrivacyGate,
+        skipBootstrapNavigation = skipBootstrapNavigation,
     )
 
     private fun rebindPrivacyHost() {

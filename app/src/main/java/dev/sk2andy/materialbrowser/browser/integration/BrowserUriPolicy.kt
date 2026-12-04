@@ -231,10 +231,25 @@ object ExternalNavigationPolicy {
         hasUserNavigationGrant: Boolean = false,
         currentPageUrl: String? = null,
         targetUrl: String? = null,
+        isPopupOrAuthTab: Boolean = false,
+        visitedDomains: Set<String> = emptySet(),
+        openerUrl: String? = null,
     ): Boolean {
         if (!isForMainFrame) return false
         val normalizedScheme = scheme?.lowercase(Locale.ROOT)?.takeIf(String::isNotBlank) ?: return false
         if (normalizedScheme == "http" || normalizedScheme == "https") {
+            if (
+                ExternalAuthNavigationRules.shouldKeepHttpNavigationInBrowser(
+                    currentPageUrl = currentPageUrl,
+                    targetUrl = targetUrl,
+                    isRedirect = isRedirect,
+                    isPopupOrAuthTab = isPopupOrAuthTab,
+                    visitedDomains = visitedDomains,
+                    openerUrl = openerUrl,
+                )
+            ) {
+                return false
+            }
             if (
                 isSameSiteWebNavigation(currentPageUrl, targetUrl) &&
                 !GooglePlayAppLinkRules.shouldOpenInPlayStore(targetUrl)

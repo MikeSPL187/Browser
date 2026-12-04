@@ -14,7 +14,6 @@ class GeckoPromptOnlyPermissionRulesTest {
             PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS,
             PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS,
             PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS,
-            PermissionDelegate.PERMISSION_STORAGE_ACCESS,
             PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
         ).forEach { type ->
             assertTrue(GeckoPromptOnlyPermissionRules.needsReset(type, ContentPermission.VALUE_ALLOW))
@@ -24,9 +23,10 @@ class GeckoPromptOnlyPermissionRulesTest {
     }
 
     @Test
-    fun `notifications and tracking keep their own reconciliation`() {
+    fun `notifications, storage access, and tracking keep their own permission persistence`() {
         listOf(
             PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION,
+            PermissionDelegate.PERMISSION_STORAGE_ACCESS,
             PermissionDelegate.PERMISSION_TRACKING,
             PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE,
         ).forEach { type ->

@@ -251,6 +251,34 @@ class BrowserStartupCoordinatorTest {
     }
 
     @Test
+    fun `passkeys policy replays on attach and updates attached engine live`() {
+        val coordinator = BrowserStartupCoordinator(
+            backgroundExecutor = QueuedExecutor(),
+            postToMainThread = { it() },
+            isDestroyed = { false },
+            tracer = RecordingTracer(),
+        )
+        coordinator.seedInitialEnginePolicies(
+            blockThirdPartyCookies = true,
+            passkeysEnabled = true,
+            webRtcProtectionMode = WebRtcProtectionMode.Default,
+            dnsOverHttpsSettings = DnsOverHttpsSettings(),
+            httpsOnlyMode = HttpsOnlyMode.Default,
+            globalPrivacyControlEnabled = true,
+            fingerprintingExceptions = emptySet(),
+            webContentColorScheme = BrowserWebContentColorScheme.System,
+            forceDarkWebsites = false,
+            webContentFontSizeFactor = 1f,
+        )
+        val target = RecordingEnginePolicyTarget()
+        coordinator.attachEngine(target)
+        assertEquals(true, target.recordedPasskeysEnabled)
+
+        coordinator.updatePasskeysEnabled(false)
+        assertEquals(false, target.recordedPasskeysEnabled)
+    }
+
+    @Test
     fun `onFirstFrameRendered is idempotent and destroyed guard drops callbacks`() {
         val background = QueuedExecutor()
         val main = QueuedExecutor()
@@ -465,6 +493,7 @@ class BrowserStartupCoordinatorTest {
 
     private class RecordingEnginePolicyTarget : EnginePolicyTarget {
         var recordedBlockThirdPartyCookies: Boolean? = null
+        var recordedPasskeysEnabled: Boolean? = null
         var recordedWebRtcProtectionMode: WebRtcProtectionMode? = null
         var recordedDnsOverHttpsSettings: DnsOverHttpsSettings? = null
         var recordedHttpsOnlyMode: HttpsOnlyMode? = null
@@ -477,6 +506,10 @@ class BrowserStartupCoordinatorTest {
 
         override fun setBlockThirdPartyCookies(blocked: Boolean) {
             recordedBlockThirdPartyCookies = blocked
+        }
+
+        override fun setPasskeysEnabled(enabled: Boolean) {
+            recordedPasskeysEnabled = enabled
         }
 
         override fun setWebRtcProtectionMode(mode: WebRtcProtectionMode) {

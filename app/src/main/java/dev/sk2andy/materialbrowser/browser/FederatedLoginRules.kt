@@ -32,7 +32,7 @@ object FederatedLoginRules {
     private val versionTokenPattern = Regex("""\s+Version/\S+""", RegexOption.IGNORE_CASE)
     private val repeatedWhitespacePattern = Regex("""\s{2,}""")
 
-    internal val compatibilityRequestHosts = setOf(GOOGLE_ACCOUNTS_HOST)
+    internal val compatibilityRequestHosts = setOf(GOOGLE_ACCOUNTS_HOST, GOOGLE_APIS_HOST)
 
     fun providerForSubresource(
         requestUrl: String,
@@ -45,7 +45,12 @@ object FederatedLoginRules {
         ) return null
         val path = webPath(requestUrl) ?: return null
         return when {
-            requestHost == GOOGLE_ACCOUNTS_HOST && path in GOOGLE_SDK_PATHS ->
+            requestHost == GOOGLE_ACCOUNTS_HOST && (
+                path == GOOGLE_ROTATE_COOKIES_PATH ||
+                    path == GOOGLE_OAUTH_IFRAME_PATH ||
+                    GOOGLE_GSI_PATH_PREFIXES.any(path::startsWith)
+                ) -> FederatedLoginProvider.Google
+            requestHost == GOOGLE_APIS_HOST && path == GOOGLE_APIS_PLATFORM_PATH ->
                 FederatedLoginProvider.Google
             else -> null
         }
@@ -72,10 +77,15 @@ object FederatedLoginRules {
         ?.takeIf { uri -> uri.scheme?.lowercase(Locale.ROOT) == "https" }
 
     private const val GOOGLE_ACCOUNTS_HOST = "accounts.google.com"
-    private val GOOGLE_SDK_PATHS = setOf("/gsi/client", "/gsi/fedcm.json")
+    private const val GOOGLE_APIS_HOST = "apis.google.com"
+    private const val GOOGLE_ROTATE_COOKIES_PATH = "/rotatecookiespage"
+    private const val GOOGLE_OAUTH_IFRAME_PATH = "/o/oauth2/iframe"
+    private const val GOOGLE_APIS_PLATFORM_PATH = "/js/platform.js"
+    private val GOOGLE_GSI_PATH_PREFIXES = listOf("/gsi/")
     private val GOOGLE_AUTH_PATH_PREFIXES = listOf(
         "/gsi/",
         "/o/oauth2/",
         "/signin/oauth/",
+        "/rotatecookiespage",
     )
 }

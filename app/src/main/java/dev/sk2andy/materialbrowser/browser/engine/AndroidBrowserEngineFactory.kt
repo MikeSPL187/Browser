@@ -93,6 +93,8 @@ internal interface AndroidBrowserEngineFactory {
 
     fun setBlockThirdPartyCookies(blocked: Boolean)
 
+    fun setPasskeysEnabled(enabled: Boolean) = Unit
+
     fun setWebRtcProtectionMode(mode: WebRtcProtectionMode)
 
     fun setDnsOverHttpsSettings(settings: DnsOverHttpsSettings) = Unit

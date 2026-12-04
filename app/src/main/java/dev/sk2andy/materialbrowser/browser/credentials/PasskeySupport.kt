@@ -27,11 +27,27 @@ object PasskeySupport {
     /** `PackageManager.FEATURE_CREDENTIALS`, spelled out so the check compiles below API 34. */
     const val CREDENTIALS_FEATURE = "android.software.credentials"
 
+    /**
+     * Non-allowlisted builds keep passkeys off by default so auth providers like accounts.google.com
+     * fall back directly to password sign-in unless the user explicitly opts into Credential Manager.
+     */
+    const val DEFAULT_ENABLED = false
+
     fun availability(sdkInt: Int, hasCredentialManager: Boolean): PasskeyAvailability = when {
         sdkInt < MIN_SDK -> PasskeyAvailability.NeedsAndroid14
         !hasCredentialManager -> PasskeyAvailability.NoCredentialManager
         else -> PasskeyAvailability.Available
     }
+
+    fun effectiveEnabled(
+        availability: PasskeyAvailability,
+        userEnabled: Boolean = DEFAULT_ENABLED,
+    ): Boolean = availability == PasskeyAvailability.Available && userEnabled
+
+    fun isEffectiveEnabled(
+        context: Context,
+        userEnabled: Boolean = DEFAULT_ENABLED,
+    ): Boolean = effectiveEnabled(current(context), userEnabled)
 
     fun current(context: Context): PasskeyAvailability {
         val sdkInt = Build.VERSION.SDK_INT

@@ -1,5 +1,7 @@
 "use strict";
 
+const NATIVE_APP = "dev.sk2andy.materialbrowser.privacy";
+
 const candyUsesBackgroundVideoVisibilityFix =
   /(^|\.)youtube(?:-nocookie)?\.com$/.test(location.hostname);
 if (candyUsesBackgroundVideoVisibilityFix) {
@@ -3237,6 +3239,19 @@ function extractCandyReaderPayload() {
 
 browser.runtime.onMessage.addListener((message) => {
   if (!message) return undefined;
+  if (
+    self === top &&
+    message.type === "popup-bind-request" &&
+    typeof message.token === "string" &&
+    Number.isSafeInteger(message.revision)
+  ) {
+    return browser.runtime.sendNativeMessage(NATIVE_APP, {
+      type: "bind-popup",
+      token: message.token,
+      revision: message.revision,
+    }).then((accepted) => ({ accepted: accepted === true }))
+      .catch(() => ({ accepted: false }));
+  }
   if (message.type === "content-policy") {
     CandyPrivacySignals.installDocumentSignals(globalThis.wrappedJSObject || globalThis, message);
     CandyAnimationPolicy.installContentPolicy(globalThis, message.animationsEnabled);

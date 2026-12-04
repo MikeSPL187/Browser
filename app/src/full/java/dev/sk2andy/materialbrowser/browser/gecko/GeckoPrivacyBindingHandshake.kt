@@ -4,6 +4,7 @@ internal data class GeckoPrivacyBindingHandshake(
     val publishedRevision: Long = 0,
     val acknowledgedRevision: Long = 0,
     val minimumValidRevision: Long = 1,
+    val requiresSessionBootstrap: Boolean = true,
     val bootstrapStarted: Boolean = false,
     val authenticatedBindingRevisions: Set<Long> = emptySet(),
     val sessionBound: Boolean = false,
@@ -12,7 +13,7 @@ internal data class GeckoPrivacyBindingHandshake(
         get() = publishedRevision > 0 && acknowledgedRevision == publishedRevision
 
     val isReady: Boolean
-        get() = isCurrentPolicyAcknowledged && sessionBound
+        get() = isCurrentPolicyAcknowledged && (!requiresSessionBootstrap || sessionBound)
 }
 
 internal data class GeckoPrivacyBindingTransition(
@@ -33,11 +34,11 @@ internal object GeckoPrivacyBindingHandshakeRules {
         if (revision !in state.minimumValidRevision..state.publishedRevision) {
             return GeckoPrivacyBindingTransition(state = state, accepted = false)
         }
-        val shouldStartBootstrap = !state.bootstrapStarted
+        val shouldStartBootstrap = state.requiresSessionBootstrap && !state.bootstrapStarted
         return GeckoPrivacyBindingTransition(
             state = state.copy(
                 acknowledgedRevision = maxOf(state.acknowledgedRevision, revision),
-                bootstrapStarted = true,
+                bootstrapStarted = state.bootstrapStarted || shouldStartBootstrap,
             ),
             accepted = true,
             startBootstrap = shouldStartBootstrap,
@@ -48,7 +49,7 @@ internal object GeckoPrivacyBindingHandshakeRules {
         state: GeckoPrivacyBindingHandshake,
         revision: Long,
     ): GeckoPrivacyBindingTransition {
-        val accepted = state.bootstrapStarted &&
+        val accepted = (state.bootstrapStarted || !state.requiresSessionBootstrap) &&
             revision in state.minimumValidRevision..state.publishedRevision
         return GeckoPrivacyBindingTransition(
             state = if (accepted) {

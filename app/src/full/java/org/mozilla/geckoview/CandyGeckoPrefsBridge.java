@@ -25,6 +25,9 @@ public final class CandyGeckoPrefsBridge {
     private static final Map<
                     GeckoRuntimeSettings, Map<String, WeakReference<RuntimeSettings.Pref<String>>>>
             sRuntimeStringPrefs = new WeakHashMap<>();
+    private static final Map<
+                    GeckoRuntimeSettings, Map<String, WeakReference<RuntimeSettings.Pref<Boolean>>>>
+            sRuntimeBooleanPrefs = new WeakHashMap<>();
 
     private CandyGeckoPrefsBridge() {}
 
@@ -46,6 +49,29 @@ public final class CandyGeckoPrefsBridge {
         RuntimeSettings.Pref<String> pref = ref != null ? ref.get() : null;
         if (pref == null) {
             pref = settings.new PrefWithoutDefault<String>(name);
+            prefs.put(name, new WeakReference<>(pref));
+        }
+        pref.commit(value);
+    }
+
+    /**
+     * Sets boolean {@code name} to {@code value} on the runtime that uses {@code settings}, now if
+     * it runs and at its start otherwise.
+     */
+    public static synchronized void commitRuntimePref(
+            @NonNull final GeckoRuntimeSettings settings,
+            @NonNull final String name,
+            final boolean value) {
+        Map<String, WeakReference<RuntimeSettings.Pref<Boolean>>> prefs =
+                sRuntimeBooleanPrefs.get(settings);
+        if (prefs == null) {
+            prefs = new HashMap<>();
+            sRuntimeBooleanPrefs.put(settings, prefs);
+        }
+        WeakReference<RuntimeSettings.Pref<Boolean>> ref = prefs.get(name);
+        RuntimeSettings.Pref<Boolean> pref = ref != null ? ref.get() : null;
+        if (pref == null) {
+            pref = settings.new PrefWithoutDefault<Boolean>(name);
             prefs.put(name, new WeakReference<>(pref));
         }
         pref.commit(value);

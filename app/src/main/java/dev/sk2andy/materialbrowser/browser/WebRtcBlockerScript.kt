@@ -1,9 +1,71 @@
 package dev.sk2andy.materialbrowser.browser
 
+import java.util.Locale
+import org.json.JSONArray
+
 internal object WebRtcBlockerScript {
-    val installScript = """
+    fun create(
+        compatibilityMode: Boolean = false,
+        exemptHosts: Set<String> = emptySet(),
+    ): String {
+        val normalizedExempt = JSONArray(
+            exemptHosts.mapNotNull { host ->
+                host.trim().trimEnd('.').lowercase(Locale.ROOT).takeIf(String::isNotEmpty)
+            }.distinct(),
+        ).toString()
+        val domPrototypeHooks = if (compatibilityMode) {
+            ""
+        } else {
+            """
+            patchDomInsertion(target.Node && target.Node.prototype, [
+              "appendChild",
+              "insertBefore",
+              "replaceChild",
+            ]);
+            patchDomInsertion(target.Element && target.Element.prototype, [
+              "append",
+              "prepend",
+              "after",
+              "before",
+              "replaceWith",
+              "replaceChildren",
+              "insertAdjacentElement",
+              "insertAdjacentHTML",
+              "setHTMLUnsafe",
+            ]);
+            patchDomInsertion(target.DocumentFragment && target.DocumentFragment.prototype, [
+              "append",
+              "prepend",
+              "replaceChildren",
+            ]);
+            patchDomInsertion(target.Range && target.Range.prototype, [
+              "insertNode",
+              "surroundContents",
+            ]);
+            patchDomInsertion(target.ShadowRoot && target.ShadowRoot.prototype, [
+              "setHTMLUnsafe",
+            ]);
+            patchDomInsertion(target.Document && target.Document.prototype, [
+              "write",
+              "writeln",
+            ]);
+            patchHtmlSetter(target.Element && target.Element.prototype, "innerHTML");
+            patchHtmlSetter(target.Element && target.Element.prototype, "outerHTML");
+            patchHtmlSetter(target.ShadowRoot && target.ShadowRoot.prototype, "innerHTML");
+            """.trimIndent()
+        }
+        return """
         (() => {
           "use strict";
+          const exemptHosts = $normalizedExempt;
+          const currentHost = String(globalThis.location?.hostname || "").toLowerCase().replace(/\.$/, "");
+          const isExempt = currentHost && (
+            exemptHosts.some((host) => currentHost === host || currentHost.endsWith("." + host)) ||
+            (exemptHosts.includes("accounts.google.com") && /^accounts\.google\.[a-z]{2,6}(\.[a-z]{2})?$/.test(currentHost))
+          );
+          if (isExempt) {
+            return;
+          }
           const blockedNames = [
             "RTCPeerConnection",
             "webkitRTCPeerConnection",
@@ -29,7 +91,7 @@ internal object WebRtcBlockerScript {
               const blocked = makeBlocked(name);
               try {
                 Object.defineProperty(target, name, {
-                  configurable: false,
+                  configurable: true,
                   enumerable: false,
                   get: () => blocked,
                   set: () => {},
@@ -121,41 +183,7 @@ internal object WebRtcBlockerScript {
             patchFrameContainer(target.HTMLIFrameElement && target.HTMLIFrameElement.prototype);
             patchFrameContainer(target.HTMLFrameElement && target.HTMLFrameElement.prototype);
             patchFrameContainer(target.HTMLObjectElement && target.HTMLObjectElement.prototype);
-            patchDomInsertion(target.Node && target.Node.prototype, [
-              "appendChild",
-              "insertBefore",
-              "replaceChild",
-            ]);
-            patchDomInsertion(target.Element && target.Element.prototype, [
-              "append",
-              "prepend",
-              "after",
-              "before",
-              "replaceWith",
-              "replaceChildren",
-              "insertAdjacentElement",
-              "insertAdjacentHTML",
-              "setHTMLUnsafe",
-            ]);
-            patchDomInsertion(target.DocumentFragment && target.DocumentFragment.prototype, [
-              "append",
-              "prepend",
-              "replaceChildren",
-            ]);
-            patchDomInsertion(target.Range && target.Range.prototype, [
-              "insertNode",
-              "surroundContents",
-            ]);
-            patchDomInsertion(target.ShadowRoot && target.ShadowRoot.prototype, [
-              "setHTMLUnsafe",
-            ]);
-            patchDomInsertion(target.Document && target.Document.prototype, [
-              "write",
-              "writeln",
-            ]);
-            patchHtmlSetter(target.Element && target.Element.prototype, "innerHTML");
-            patchHtmlSetter(target.Element && target.Element.prototype, "outerHTML");
-            patchHtmlSetter(target.ShadowRoot && target.ShadowRoot.prototype, "innerHTML");
+            $domPrototypeHooks
             try {
               const openDesc = Object.getOwnPropertyDescriptor(target, "open");
               const originalOpen = target.open;
@@ -196,4 +224,7 @@ internal object WebRtcBlockerScript {
           blockOn(globalThis);
         })();
     """.trimIndent()
+    }
+
+    val installScript: String = create()
 }

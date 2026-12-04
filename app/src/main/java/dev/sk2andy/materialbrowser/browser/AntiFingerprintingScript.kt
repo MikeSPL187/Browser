@@ -1,13 +1,33 @@
 package dev.sk2andy.materialbrowser.browser
 
+import java.util.Locale
+import org.json.JSONArray
+
 internal object AntiFingerprintingScript {
     private val validSeed = Regex("[A-Za-z0-9_-]{16,64}")
 
-    fun create(sessionSeed: String): String {
+    fun create(
+        sessionSeed: String,
+        exemptHosts: Set<String> = emptySet(),
+    ): String {
         require(validSeed.matches(sessionSeed)) { "Invalid anti-fingerprinting seed" }
+        val normalizedExempt = JSONArray(
+            exemptHosts.mapNotNull { host ->
+                host.trim().trimEnd('.').lowercase(Locale.ROOT).takeIf(String::isNotEmpty)
+            }.distinct(),
+        ).toString()
         return """
             (() => {
               "use strict";
+              const exemptHosts = $normalizedExempt;
+              const currentHost = String(globalThis.location?.hostname || "").toLowerCase().replace(/\.$/, "");
+              const isExempt = currentHost && (
+                exemptHosts.some((host) => currentHost === host || currentHost.endsWith("." + host)) ||
+                (exemptHosts.includes("accounts.google.com") && /^accounts\.google\.[a-z]{2,6}(\.[a-z]{2})?$/.test(currentHost))
+              );
+              if (isExempt) {
+                return;
+              }
               let siteSeed = 2166136261;
               const seedInput = "$sessionSeed|" + (globalThis.location?.hostname || "opaque");
               for (let index = 0; index < seedInput.length; index += 1) {
@@ -57,7 +77,7 @@ internal object AntiFingerprintingScript {
                     const descriptor = Object.getOwnPropertyDescriptor(owner, name);
                     if (descriptor && !descriptor.configurable) return;
                     Object.defineProperty(owner, name, {
-                      configurable: false,
+                      configurable: true,
                       enumerable: descriptor?.enumerable ?? true,
                       get: getter,
                     });
@@ -69,9 +89,9 @@ internal object AntiFingerprintingScript {
                     const descriptor = Object.getOwnPropertyDescriptor(owner, name);
                     if (descriptor && !descriptor.configurable) return;
                     Object.defineProperty(owner, name, {
-                      configurable: false,
+                      configurable: true,
                       enumerable: descriptor?.enumerable ?? false,
-                      writable: false,
+                      writable: true,
                       value: fn,
                     });
                   } catch (_) {}

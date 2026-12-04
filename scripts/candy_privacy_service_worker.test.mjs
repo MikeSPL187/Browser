@@ -33,6 +33,10 @@ function createServiceWorkerHarness() {
   let beforeRequestListener = null;
   let activeBeforeSendHeadersListener = null;
   let tabRemovedListener = null;
+  let tabCreatedListener = null;
+  let runtimeMessageListener = null;
+  let headersReceivedListener = null;
+  let sendMessageResponder = () => Promise.resolve();
   const posted = [];
   const timers = [];
   let nextTimerId = 1;
@@ -81,10 +85,11 @@ function createServiceWorkerHarness() {
           onMessage: { addListener: (fn) => { nativeMessageListener = fn; } },
           onDisconnect: { addListener: () => {} },
         }),
-        onMessage: { addListener: () => {} },
+        onMessage: { addListener: (fn) => { runtimeMessageListener = fn; } },
       },
       tabs: {
-        sendMessage: () => Promise.resolve(),
+        sendMessage: (...args) => sendMessageResponder(...args),
+        onCreated: { addListener: (fn) => { tabCreatedListener = fn; } },
         onRemoved: { addListener: (fn) => { tabRemovedListener = fn; } },
       },
       contentScripts: { register: async () => ({ unregister: async () => {} }) },
@@ -97,7 +102,7 @@ function createServiceWorkerHarness() {
             if (activeBeforeSendHeadersListener === fn) activeBeforeSendHeadersListener = null;
           },
         },
-        onHeadersReceived: { addListener: () => {} },
+        onHeadersReceived: { addListener: (fn) => { headersReceivedListener = fn; } },
         onCompleted: { addListener: () => {} },
         onErrorOccurred: { addListener: () => {} },
       },
@@ -161,6 +166,9 @@ function createServiceWorkerHarness() {
   return {
     posted,
     publishPolicy,
+    createTab: (tab) => tabCreatedListener(tab),
+    sendRuntimeMessage: (msg, sender) => runtimeMessageListener(msg, sender),
+    setSendMessageResponder: (fn) => { sendMessageResponder = fn; },
     removeTab: (tabId) => tabRemovedListener(tabId),
     removePolicy: (token) => nativeMessageListener({ type: "remove", protocolVersion: 2, token }),
     beforeRequest: async (details) => JSON.parse(JSON.stringify(await beforeRequestListener(details))),
@@ -168,6 +176,7 @@ function createServiceWorkerHarness() {
       if (!activeBeforeSendHeadersListener) return {};
       return JSON.parse(JSON.stringify(activeBeforeSendHeadersListener(details)));
     },
+    headersReceived: (details) => headersReceivedListener(details),
     hasBeforeSendHeadersListener: () => activeBeforeSendHeadersListener !== null,
     flushEventTimers,
   };
@@ -648,4 +657,175 @@ test("flushEvents clears pendingEvents and schedules reconnect if nativePort.pos
   reconnectTimer.fn();
   assert.equal(connectCount, 2);
   assert.equal(posted.filter((m) => m.type === "events").length, 0);
+});
+
+test("unbound popup tab inherits opener policy for subresources and binds cleanly without cancel-all", async () => {
+  const harness = createServiceWorkerHarness();
+  await harness.publishPolicy({
+    token: "opener-token",
+    tabId: 1,
+    pageHost: "app.example",
+    blockAds: true,
+    hideConsent: true,
+    cookieBannerRemovalDisabled: false,
+    doNotTrackEnabled: true,
+    trimCrossSiteReferrer: true,
+    rules: [],
+  });
+  await harness.publishPolicy({
+    token: "popup-token",
+    tabId: undefined,
+    skipBootstrap: true,
+    pageHost: null,
+    blockAds: true,
+    hideConsent: true,
+    cookieBannerRemovalDisabled: false,
+    doNotTrackEnabled: true,
+    trimCrossSiteReferrer: true,
+    rules: [],
+  });
+  harness.createTab({ id: 2, openerTabId: 1 });
+
+  // Arbitrary unknown non-popup tabId must STILL be fail-closed even while pendingPopupTokens > 0!
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 99,
+      type: "script",
+      url: "https://example.com/unknown-tab.js",
+    }),
+    { cancel: true },
+  );
+
+  // Unbound popup main_frame request is tracked so cf-mitigated/status reaches native pre-bind.
+  assert.deepEqual(
+    await harness.beforeRequest({
+      requestId: "req-popup-main",
+      tabId: 2,
+      type: "main_frame",
+      url: "https://accounts.google.com/o/oauth2/v2/auth",
+    }),
+    {},
+  );
+  harness.headersReceived({
+    requestId: "req-popup-main",
+    type: "main_frame",
+    url: "https://accounts.google.com/o/oauth2/v2/auth",
+    statusCode: 403,
+    responseHeaders: [{ name: "cf-mitigated", value: "challenge" }],
+  });
+  assert.ok(
+    harness.posted.some(
+      (msg) =>
+        msg.type === "main-frame-response" &&
+        msg.token === "opener-token" &&
+        msg.cloudflareChallenge === true,
+    ),
+  );
+
+  // Pre-bind beforeSendHeaders applies opener DNT and cross-site Referer trimming.
+  const preBindHeaders = harness.beforeSendHeaders({
+    tabId: 2,
+    url: "https://accounts.google.com/gsi/client",
+    originUrl: "https://app.example/",
+    requestHeaders: [{ name: "Referer", value: "https://app.example/login" }],
+  });
+  assert.deepEqual(preBindHeaders, {
+    requestHeaders: [
+      { name: "DNT", value: "1" },
+      { name: "Sec-GPC", value: "1" },
+    ],
+  });
+
+  // Normal OAuth script on unbound popup tab must NOT be cancelled while tabId binds.
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 2,
+      type: "script",
+      url: "https://accounts.google.com/gsi/client",
+    }),
+    {},
+  );
+  // Inherited opener blocker & consent rules still block trackers and cmp.inmobi.com on unbound popups.
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 2,
+      type: "script",
+      url: "https://doubleclick.net/collect.js",
+    }),
+    { cancel: true },
+  );
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 2,
+      type: "script",
+      url: "https://cmp.inmobi.com/choice.js",
+    }),
+    { cancel: true },
+  );
+
+  // Subframe request before top-frame bind MUST NOT overwrite boundPolicy.pageHost with subframe URL.
+  harness.setSendMessageResponder(async (tabId, message) => {
+    assert.equal(tabId, 2);
+    assert.equal(message.type, "popup-bind-request");
+    assert.equal(message.token, "popup-token");
+    return { accepted: true };
+  });
+  const subframeReply = await harness.sendRuntimeMessage(
+    { type: "content-policy-request" },
+    {
+      frameId: 12,
+      url: "https://malicious-subframe.example/embed",
+      tab: { id: 2, url: "https://accounts.google.com/o/oauth2/v2/auth" },
+    },
+  );
+  assert.equal(subframeReply.ready, true);
+
+  // Verify poisoned subframe host was NOT saved as top-level pageHost (pause/blocker stays scoped to accounts.google.com).
+  assert.ok(
+    harness.posted.some(
+      (msg) => msg.type === "session-bound" && msg.token === "popup-token" && msg.tabId === 2,
+    ),
+  );
+  // Even without tab.url, frameId !== 0 never sets pageHost to sender.url.
+  await harness.publishPolicy({
+    token: "popup-token-2",
+    tabId: undefined,
+    skipBootstrap: true,
+    pageHost: null,
+    pausedHosts: ["subframe.evil"],
+  });
+  harness.createTab({ id: 3, openerTabId: 1 });
+  harness.setSendMessageResponder(async () => ({ accepted: true }));
+  await harness.sendRuntimeMessage(
+    { type: "content-policy-request" },
+    { frameId: 5, url: "https://subframe.evil/frame", tab: { id: 3 } },
+  );
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 3,
+      type: "script",
+      url: "https://doubleclick.net/collect.js",
+      originUrl: "https://accounts.google.com/",
+      documentUrl: "https://accounts.google.com/",
+    }),
+    { cancel: true },
+  );
+
+  // Removing an unbound popup tab cleans up pendingPopupTokens cleanly so unknown tabs remain closed.
+  await harness.publishPolicy({
+    token: "popup-token-3",
+    tabId: undefined,
+    skipBootstrap: true,
+    pageHost: "accounts.google.com",
+  });
+  harness.createTab({ id: 4, openerTabId: 1 });
+  harness.removeTab(4);
+  assert.deepEqual(
+    await harness.beforeRequest({
+      tabId: 4,
+      type: "script",
+      url: "https://example.com/after-close.js",
+    }),
+    { cancel: true },
+  );
 });

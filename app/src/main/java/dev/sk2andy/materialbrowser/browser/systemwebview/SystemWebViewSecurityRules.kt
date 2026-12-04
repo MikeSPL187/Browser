@@ -26,6 +26,23 @@ internal object SystemWebViewRequestContextRules {
         return normalizePolicyPageHost(policyPageHost)
     }
 
+    fun observesCompatibilityHost(
+        requestHost: String?,
+        compatibilityRequestHosts: Set<String>,
+    ): Boolean {
+        if (compatibilityRequestHosts.isEmpty()) return false
+        val normalized = requestHost
+            ?.trim()
+            ?.trimEnd('.')
+            ?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf(String::isNotEmpty)
+            ?: return false
+        return compatibilityRequestHosts.any { candidate ->
+            val host = candidate.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+            host.isNotEmpty() && (normalized == host || normalized.endsWith(".$host"))
+        }
+    }
+
     private fun headerIgnoreCase(headers: Map<String, String>?, name: String): String? {
         if (headers.isNullOrEmpty()) return null
         headers[name]?.let { return it }

@@ -249,17 +249,17 @@ class CandyPrivacyHostInstrumentedTest {
                 }
 
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                     runtime.normalCookieBehaviorForTesting(),
                 )
                 assertTrue(session.loadUrl(server.cookiePageUrl()))
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
                 session.stop()
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                     runtime.normalCookieBehaviorForTesting(),
                 )
                 session.releaseView(view)
@@ -291,7 +291,7 @@ class CandyPrivacyHostInstrumentedTest {
                 }
                 assertTrue(session.loadUrl(server.slowCookiePageUrl()))
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
                 session.setActive(true)
@@ -303,7 +303,7 @@ class CandyPrivacyHostInstrumentedTest {
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 session.setActive(false)
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
             }
@@ -319,7 +319,7 @@ class CandyPrivacyHostInstrumentedTest {
             )
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                     runtime.normalCookieBehaviorForTesting(),
                 )
             }
@@ -388,7 +388,7 @@ class CandyPrivacyHostInstrumentedTest {
                 session.setActive(false)
                 session.close()
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                     runtime.normalCookieBehaviorForTesting(),
                 )
 
@@ -415,13 +415,13 @@ class CandyPrivacyHostInstrumentedTest {
                 restoreGate = server.blockNextCookiePage()
                 assertTrue(session.restoreSessionState(snapshot))
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
             }
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
                 session.setActive(true)
@@ -437,7 +437,7 @@ class CandyPrivacyHostInstrumentedTest {
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 session.setActive(false)
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL,
                     runtime.normalCookieBehaviorForTesting(),
                 )
             }
@@ -453,7 +453,7 @@ class CandyPrivacyHostInstrumentedTest {
             )
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 assertEquals(
-                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY,
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS,
                     runtime.normalCookieBehaviorForTesting(),
                 )
             }
@@ -594,6 +594,7 @@ class CandyPrivacyHostInstrumentedTest {
         policy: GeckoPrivacyPolicy,
         expectedTitle: String,
     ) {
+        val seeded = CountDownLatch(1)
         val titleReached = CountDownLatch(1)
         val finalState = AtomicReference<GeckoBrowserSessionState>()
         lateinit var session: GeckoBrowserSession
@@ -608,12 +609,20 @@ class CandyPrivacyHostInstrumentedTest {
             session.setActive(true)
             session.setStateListener { state ->
                 finalState.set(state)
+                if (state.title == COOKIE_SEEDED_TITLE) seeded.countDown()
                 if (state.title == expectedTitle) titleReached.countDown()
             }
-            assertTrue(session.loadUrl(server.cookiePageUrl()))
+            assertTrue(session.loadUrl(server.cookieSeedUrl()))
         }
 
         try {
+            assertTrue(
+                "First-party cookie seed did not finish; state=${finalState.get()}",
+                seeded.await(20, TimeUnit.SECONDS),
+            )
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertTrue(session.loadUrl(server.isolatedCookiePageUrl()))
+            }
             assertTrue(
                 "Third-party cookie fixture did not reach $expectedTitle; state=${finalState.get()}",
                 titleReached.await(20, TimeUnit.SECONDS),
@@ -644,7 +653,11 @@ class CandyPrivacyHostInstrumentedTest {
 
         fun pageUrl(host: String) = "http://$host:${socket.localPort}/"
 
+        fun cookieSeedUrl() = "http://$COOKIE_FRAME_HOST:${socket.localPort}/cookie-seed"
+
         fun cookiePageUrl() = "http://$COOKIE_PAGE_HOST:${socket.localPort}/cookie-page"
+
+        fun isolatedCookiePageUrl() = "http://$COOKIE_PAGE_HOST:${socket.localPort}/isolated-cookie-page"
 
         fun slowCookiePageUrl() = "http://$COOKIE_PAGE_HOST:${socket.localPort}/slow-cookie-page"
 
@@ -673,15 +686,21 @@ class CandyPrivacyHostInstrumentedTest {
                             }
                         }
                         val isScript = requestLine.contains(" /probe.js ")
+                        val isCookieSeed = requestLine.contains(" /cookie-seed ")
                         val isCookieFrame = requestLine.contains(" /cookie-frame ")
+                        val isCookieReadFrame = requestLine.contains(" /cookie-read-frame ")
                         val isSlowCookiePage = requestLine.contains(" /slow-cookie-page ")
+                        val isIsolatedCookiePage = requestLine.contains(" /isolated-cookie-page ")
                         val isCookiePage = requestLine.contains(" /cookie-page ")
                         val responseGate = if (isCookiePage) nextCookiePageGate.getAndSet(null) else null
                         val body = when {
                             isScript -> "document.title='$ALLOWED_TITLE';"
-                            isCookieFrame -> cookieFrame()
-                            isSlowCookiePage -> cookiePage()
-                            isCookiePage -> cookiePage()
+                            isCookieSeed -> cookieSeedPage()
+                            isCookieFrame -> cookieFrame(readOnly = false)
+                            isCookieReadFrame -> cookieFrame(readOnly = true)
+                            isSlowCookiePage -> cookiePage(readOnlyFrame = false)
+                            isIsolatedCookiePage -> cookiePage(readOnlyFrame = true)
+                            isCookiePage -> cookiePage(readOnlyFrame = false)
                             requestLine.contains(" /safe-area ") -> safeAreaPage()
                             else -> page(host)
                         }.toByteArray()
@@ -718,34 +737,52 @@ class CandyPrivacyHostInstrumentedTest {
             <body><script src="$scriptUrl"></script></body></html>
         """.trimIndent()
 
-        private fun cookiePage(): String = """
+        private fun cookieSeedPage(): String = """
             <!doctype html>
-            <html><head><title>Checking third-party cookie</title></head><body>
-            <script>
-            addEventListener('message', function(event) {
-              if (event.origin !== 'http://$COOKIE_FRAME_HOST:${socket.localPort}') return;
-              document.title = event.data === 'cookie-present' ?
-                '$COOKIE_ALLOWED_TITLE' : '$COOKIE_BLOCKED_TITLE';
-            });
-            </script>
-            <iframe src="http://$COOKIE_FRAME_HOST:${socket.localPort}/cookie-frame"></iframe>
-            </body></html>
-        """.trimIndent()
-
-        private fun cookieFrame(): String = """
-            <!doctype html>
-            <html><body><script>
-            var cookieVisible = false;
-            try {
-              document.cookie = 'candyThirdPartyCookie=present; path=/';
-              cookieVisible = document.cookie.indexOf('candyThirdPartyCookie=present') >= 0;
-            } catch (error) {}
-            parent.postMessage(
-              cookieVisible ? 'cookie-present' : 'cookie-blocked',
-              'http://$COOKIE_PAGE_HOST:${socket.localPort}'
-            );
+            <html><head><title>Seeding cookie</title></head><body><script>
+            document.cookie = 'candyThirdPartyCookie=present; path=/';
+            document.title = '$COOKIE_SEEDED_TITLE';
             </script></body></html>
         """.trimIndent()
+
+        private fun cookiePage(readOnlyFrame: Boolean): String {
+            val framePath = if (readOnlyFrame) "/cookie-read-frame" else "/cookie-frame"
+            return """
+                <!doctype html>
+                <html><head><title>Checking third-party cookie</title></head><body>
+                <script>
+                addEventListener('message', function(event) {
+                  if (event.origin !== 'http://$COOKIE_FRAME_HOST:${socket.localPort}') return;
+                  document.title = event.data === 'cookie-present' ?
+                    '$COOKIE_ALLOWED_TITLE' : '$COOKIE_BLOCKED_TITLE';
+                });
+                </script>
+                <iframe src="http://$COOKIE_FRAME_HOST:${socket.localPort}$framePath"></iframe>
+                </body></html>
+            """.trimIndent()
+        }
+
+        private fun cookieFrame(readOnly: Boolean): String {
+            val writeStatement = if (readOnly) {
+                ""
+            } else {
+                "document.cookie = 'candyThirdPartyCookie=present; path=/';"
+            }
+            return """
+                <!doctype html>
+                <html><body><script>
+                var cookieVisible = false;
+                try {
+                  $writeStatement
+                  cookieVisible = document.cookie.indexOf('candyThirdPartyCookie=present') >= 0;
+                } catch (error) {}
+                parent.postMessage(
+                  cookieVisible ? 'cookie-present' : 'cookie-blocked',
+                  'http://$COOKIE_PAGE_HOST:${socket.localPort}'
+                );
+                </script></body></html>
+            """.trimIndent()
+        }
 
         // Reports where the fixed header sits and whether anything was drawn above the document.
         private fun safeAreaPage(): String = """
@@ -789,6 +826,7 @@ class CandyPrivacyHostInstrumentedTest {
         const val COOKIE_FRAME_HOST = "127.0.0.1"
         const val BLOCKED_TITLE = "Candy Privacy Blocked"
         const val ALLOWED_TITLE = "Candy Privacy Allowed"
+        const val COOKIE_SEEDED_TITLE = "First-party cookie seeded"
         const val COOKIE_BLOCKED_TITLE = "Third-party cookie blocked"
         const val COOKIE_ALLOWED_TITLE = "Third-party cookie allowed"
         const val SAFE_AREA_INSET_PX = 96

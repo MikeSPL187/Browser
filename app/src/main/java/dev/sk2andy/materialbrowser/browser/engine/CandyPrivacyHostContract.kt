@@ -51,6 +51,29 @@ internal object CandyPrivacyHostContract {
         messageType == "bound" &&
         messageToken == expectedToken &&
         messageRevision in 1..currentRevision
+
+    fun isTrustedPopupBindingMessage(
+        nativeApp: String,
+        extensionId: String,
+        environmentType: Int,
+        expectedEnvironmentType: Int,
+        hasExpectedSession: Boolean,
+        isTopLevel: Boolean,
+        messageType: String?,
+        messageToken: String?,
+        expectedToken: String,
+        messageRevision: Long,
+        currentRevision: Long,
+        allowWithoutBootstrap: Boolean,
+    ): Boolean = nativeApp == NATIVE_APP &&
+        extensionId == EXTENSION_ID &&
+        environmentType == expectedEnvironmentType &&
+        hasExpectedSession &&
+        isTopLevel &&
+        allowWithoutBootstrap &&
+        messageType == "bind-popup" &&
+        messageToken == expectedToken &&
+        messageRevision in 1..currentRevision
 }
 
 private val DEFAULT_COMPATIBILITY_REQUEST_HOSTS =
@@ -75,6 +98,8 @@ internal data class PrivacyBlockingPolicy(
     val strictBlocking: Boolean = false,
     /** Native C++ Gecko Enhanced Tracking Protection toggle for this session. */
     val engineTrackingProtection: Boolean = true,
+    /** Per-site/pause anti-fingerprinting toggle (used by System WebView). */
+    val fingerprintingProtection: Boolean = true,
     /** Global ad/tracker blocking setting for background/Service-Worker requests (`tabId < 0`). */
     val globalBlockAdsAndTrackers: Boolean = true,
     val compatibilityRequestHosts: Set<String> = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
@@ -130,6 +155,7 @@ internal class GeckoPrivacyPolicy(
         trimCrossSiteReferrer: Boolean = false,
         strictBlocking: Boolean = false,
         engineTrackingProtection: Boolean = true,
+        fingerprintingProtection: Boolean = true,
         globalBlockAdsAndTrackers: Boolean = true,
         compatibilityRequestHosts: Set<String> = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
         topInsetPx: Int = 0,
@@ -167,6 +193,7 @@ internal class GeckoPrivacyPolicy(
             trimCrossSiteReferrer = trimCrossSiteReferrer,
             strictBlocking = strictBlocking,
             engineTrackingProtection = engineTrackingProtection,
+            fingerprintingProtection = fingerprintingProtection,
             globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
             compatibilityRequestHosts = compatibilityRequestHosts,
         ),
@@ -211,6 +238,7 @@ internal class GeckoPrivacyPolicy(
     val trimCrossSiteReferrer: Boolean get() = blocking.trimCrossSiteReferrer
     val strictBlocking: Boolean get() = blocking.strictBlocking
     val engineTrackingProtection: Boolean get() = blocking.engineTrackingProtection
+    val fingerprintingProtection: Boolean get() = blocking.fingerprintingProtection
     val globalBlockAdsAndTrackers: Boolean get() = blocking.globalBlockAdsAndTrackers
     val compatibilityRequestHosts: Set<String> get() = blocking.compatibilityRequestHosts
     val topInsetPx: Int get() = chrome.topInsetPx
@@ -262,6 +290,7 @@ internal class GeckoPrivacyPolicy(
         trimCrossSiteReferrer: Boolean = this.trimCrossSiteReferrer,
         strictBlocking: Boolean = this.strictBlocking,
         engineTrackingProtection: Boolean = this.engineTrackingProtection,
+        fingerprintingProtection: Boolean = this.fingerprintingProtection,
         globalBlockAdsAndTrackers: Boolean = this.globalBlockAdsAndTrackers,
         compatibilityRequestHosts: Set<String> = this.compatibilityRequestHosts,
         topInsetPx: Int = this.topInsetPx,
@@ -297,6 +326,7 @@ internal class GeckoPrivacyPolicy(
             trimCrossSiteReferrer = trimCrossSiteReferrer,
             strictBlocking = strictBlocking,
             engineTrackingProtection = engineTrackingProtection,
+            fingerprintingProtection = fingerprintingProtection,
             globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
             compatibilityRequestHosts = compatibilityRequestHosts,
         ),
@@ -399,6 +429,7 @@ internal object GeckoPrivacyPolicyRules {
             DeveloperSettings.DEFAULT_SAFE_AREA_REQUIRED_FAILURE_COUNT,
         hiddenDistractions: List<String> = emptyList(),
         engineTrackingProtection: Boolean = true,
+        fingerprintingProtection: Boolean = true,
         strictBlocking: Boolean = false,
         globalBlockAdsAndTrackers: Boolean = true,
     ): GeckoPrivacyPolicy {
@@ -422,6 +453,7 @@ internal object GeckoPrivacyPolicyRules {
                 trimCrossSiteReferrer = trimCrossSiteReferrer,
                 strictBlocking = strictBlocking,
                 engineTrackingProtection = engineTrackingProtection,
+                fingerprintingProtection = fingerprintingProtection,
                 globalBlockAdsAndTrackers = globalBlockAdsAndTrackers,
                 compatibilityRequestHosts = DEFAULT_COMPATIBILITY_REQUEST_HOSTS,
             ),

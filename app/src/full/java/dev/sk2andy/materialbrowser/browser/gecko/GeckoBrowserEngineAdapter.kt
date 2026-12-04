@@ -62,6 +62,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNewSessionListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoWebPromptListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoBrowserSessionState
+import dev.sk2andy.materialbrowser.browser.engine.GeckoCloseRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadCancellation
 import dev.sk2andy.materialbrowser.browser.engine.GeckoDownloadTransferListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPictureInPicturePreparation
@@ -133,6 +134,11 @@ internal class GeckoBrowserEngineSessionFactory(
     @UiThread
     override fun setBlockThirdPartyCookies(blocked: Boolean) {
         runtime.setBlockThirdPartyCookies(blocked)
+    }
+
+    @UiThread
+    override fun setPasskeysEnabled(enabled: Boolean) {
+        runtime.setPasskeysEnabled(enabled)
     }
 
     @UiThread
@@ -493,6 +499,11 @@ internal class GeckoBrowserEngineSessionAdapter(
     @UiThread
     override fun setNewSessionListener(listener: GeckoNewSessionListener?) {
         session.setNewSessionListener(if (closed) null else listener)
+    }
+
+    @UiThread
+    override fun setCloseRequestListener(listener: GeckoCloseRequestListener?) {
+        session.setCloseRequestListener(if (closed) null else listener)
     }
 
     @UiThread

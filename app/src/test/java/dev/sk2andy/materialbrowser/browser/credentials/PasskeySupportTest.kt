@@ -34,4 +34,22 @@ class PasskeySupportTest {
     fun featureNameMatchesTheFramework() {
         assertEquals("android.software.credentials", PasskeySupport.CREDENTIALS_FEATURE)
     }
+
+    @Test
+    fun effectiveEnabledDefaultsOffAndRequiresBothAvailabilityAndOptIn() {
+        assertEquals(false, PasskeySupport.DEFAULT_ENABLED)
+        assertEquals(false, PasskeySupport.effectiveEnabled(PasskeyAvailability.Available))
+        assertEquals(
+            true,
+            PasskeySupport.effectiveEnabled(PasskeyAvailability.Available, userEnabled = true),
+        )
+        assertEquals(
+            false,
+            PasskeySupport.effectiveEnabled(PasskeyAvailability.NeedsAndroid14, userEnabled = true),
+        )
+        assertEquals(
+            false,
+            PasskeySupport.effectiveEnabled(PasskeyAvailability.NoCredentialManager, userEnabled = true),
+        )
+    }
 }

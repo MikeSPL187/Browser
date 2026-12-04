@@ -105,6 +105,10 @@ test("the bundled lists load as the WebView blocker reads them", () => {
   assert.equal(bundled.shouldBlockHosts("analyticsengine.s3.amazonaws.com", "news.example"), true);
   assert.equal(bundled.shouldBlockHosts("stats.doubleclick.net", "news.example"), true);
   assert.equal(bundled.shouldBlockHosts("adservice.google.com", "www.google.com"), false);
+  assert.equal(bundled.shouldBlockHosts("id.google.com", "accounts.google.com"), false);
+  assert.equal(bundled.shouldBlockHosts("id.google.com", "m.youtube.com"), false);
+  assert.equal(bundled.shouldBlockHosts("id.l.google.com", "mail.google.com"), false);
+  assert.equal(bundled.shouldBlockHosts("id.google.com", "unrelated.example"), true);
   assert.equal(bundled.shouldBlockHosts("example.com", "news.example"), false);
   const lookups = 20_000;
   const lookupStarted = performance.now();

@@ -834,6 +834,9 @@
     <string name="settings_global_privacy_control_summary">Сообщать сайтам, что вы не разрешаете продавать или передавать ваши данные</string>
     <string name="settings_auto_de_amp_title">Обход AMP</string>
     <string name="settings_auto_de_amp_summary">Открывать исходную страницу издателя вместо просмотрщика и кэша Google AMP</string>
+    <string name="settings_passkeys_title">Ключи доступа (Passkeys / WebAuthn)</string>
+    <string name="settings_passkeys_summary">Разрешить сайтам вход по ключам доступа через Менеджер учётных данных Android. Отключите, если вход прерывается до ввода пароля.</string>
+    <string name="settings_passkeys_unavailable_summary">Требуется Android 14 или новее и системный Менеджер учётных данных</string>
     <string name="settings_webrtc_protection_title">Соединения WebRTC</string>
     <string name="settings_webrtc_mode_standard">Показывать IP-адрес</string>
     <string name="settings_webrtc_mode_hide_local_network_ip">Скрывать локальный IP</string>
