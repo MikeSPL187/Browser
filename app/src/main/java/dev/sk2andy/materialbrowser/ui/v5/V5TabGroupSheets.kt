@@ -435,6 +435,7 @@ private fun AddTabsPage(
                 Icon(VolaIcons.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = V5Theme.colors.label)
             }
         },
+        leadingIsButton = true,
     )
     Column(
         Modifier

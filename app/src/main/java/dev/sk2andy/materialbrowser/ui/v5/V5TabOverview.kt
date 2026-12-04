@@ -59,10 +59,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
@@ -500,7 +503,7 @@ private fun Segments(
                     .weight(1f)
                     .heightIn(min = V5Sizes.touchTarget)
                     .clip(V5Theme.shapes.full)
-                    .background(if (selected) colors.surface else colors.fill)
+                    .background(if (selected) colors.surface else Color.Transparent)
                     .selectable(selected = selected, role = Role.Tab, onClick = { onChange(private) })
                     .testTag(if (private) V5OverviewTestTags.SegmentPrivate else V5OverviewTestTags.SegmentTabs),
                 contentAlignment = Alignment.Center,
@@ -513,7 +516,9 @@ private fun Segments(
                     stringResource(R.string.v5_overview_tabs, counts.regular)
                 }
                 Row(
-                    Modifier.clearAndSetSemantics { contentDescription = spoken },
+                    Modifier
+                        .padding(horizontal = V5Spacing.space2)
+                        .clearAndSetSemantics { contentDescription = spoken },
                     horizontalArrangement = Arrangement.spacedBy(V5Spacing.space1),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -530,6 +535,8 @@ private fun Segments(
                         style = V5Theme.type.callout.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
                         color = if (selected) colors.label else colors.labelSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Text(
                         (if (private) counts.private else counts.regular).toString(),
@@ -777,8 +784,9 @@ private fun Toolbar(
     val colors = V5Theme.colors
     val view = LocalView.current
     val opaque = rememberV5OpaqueMaterials()
-    Row(
-        Modifier
+    val gapPx = with(LocalDensity.current) { V5Spacing.space2.roundToPx() }
+    Layout(
+        modifier = Modifier
             .fillMaxWidth()
             .background(V5Materials.regular.tint(dark = colors.isDark, blurAvailable = false, reduceTransparency = opaque))
             // A sideways swipe on the bar pages through the profiles; on the grid it closes a card.
@@ -786,124 +794,164 @@ private fun Toolbar(
             .windowInsetsPadding(WindowInsets.navigationBars.union(V5SafeSides))
             .heightIn(min = V5Sizes.bar)
             .padding(horizontal = V5Spacing.space2),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onNewTab != null) {
-            // «+» on a round plate, as the bar's round buttons (canvas «Overview»); long-press opens recently closed.
-            val recentlyClosedLabel = stringResource(R.string.v5_recently_closed_title)
-            val newTabClickModifier = if (onRecentlyClosed != null) {
-                Modifier.combinedClickable(
-                    role = Role.Button,
-                    onClick = onNewTab,
-                    onLongClickLabel = recentlyClosedLabel,
-                    onLongClick = {
-                        view.performV5Haptic(V5Haptic.LongPress)
-                        onRecentlyClosed()
-                    },
-                )
+        content = {
+            if (onNewTab != null) {
+                // «+» on a round plate, as the bar's round buttons (canvas «Overview»); long-press opens recently closed.
+                val recentlyClosedLabel = stringResource(R.string.v5_recently_closed_title)
+                val newTabClickModifier = if (onRecentlyClosed != null) {
+                    Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClick = onNewTab,
+                        onLongClickLabel = recentlyClosedLabel,
+                        onLongClick = {
+                            view.performV5Haptic(V5Haptic.LongPress)
+                            onRecentlyClosed()
+                        },
+                    )
+                } else {
+                    Modifier.clickable(role = Role.Button, onClick = onNewTab)
+                }
+                Box(
+                    Modifier
+                        .layoutId(TOOLBAR_SLOT_START)
+                        .size(V5Sizes.barCapsule)
+                        .clip(V5Theme.shapes.full)
+                        .background(colors.fill)
+                        .then(newTabClickModifier)
+                        .testTag(V5OverviewTestTags.NewTab),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        VolaIcons.Add,
+                        contentDescription = stringResource(R.string.cd_new_tab),
+                        tint = colors.label,
+                        modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                    )
+                }
             } else {
-                Modifier.clickable(role = Role.Button, onClick = onNewTab)
+                // Keep empty leading target width so the profile chip layout stays symmetric.
+                Box(Modifier.layoutId(TOOLBAR_SLOT_START).size(V5Sizes.touchTarget))
+            }
+            Box(Modifier.layoutId(TOOLBAR_SLOT_CENTER), contentAlignment = Alignment.Center) {
+                // The chip keeps its look; tapping it lists the profiles, its touch target is the bar's.
+                val chooseLabel = stringResource(R.string.v5_profiles_choose)
+                val nextLabel = stringResource(R.string.v5_overview_next_profile)
+                val previousLabel = stringResource(R.string.v5_overview_previous_profile)
+                val chip = if (onProfiles != null) {
+                    Modifier
+                        .heightIn(min = V5Sizes.touchTarget)
+                        .clickable(role = Role.Button, onClickLabel = chooseLabel, onClick = onProfiles)
+                        .semantics {
+                            // The swipe's actions for TalkBack (system-v5.md 8: «Next profile»).
+                            if (dots != null && onProfileStep != null) {
+                                customActions = listOfNotNull(
+                                    CustomAccessibilityAction(nextLabel) { onProfileStep(1); true }
+                                        .takeIf { V5ProfileDotsRules.target(dots, 1) != null },
+                                    CustomAccessibilityAction(previousLabel) { onProfileStep(-1); true }
+                                        .takeIf { V5ProfileDotsRules.target(dots, -1) != null },
+                                )
+                            }
+                        }
+                        .testTag(V5OverviewTestTags.Profile)
+                } else {
+                    Modifier
+                }
+                Box(chip, contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier
+                            .clip(V5Theme.shapes.full)
+                            .background(colors.fill)
+                            .padding(start = V5Spacing.space1, end = V5Spacing.space3, top = V5Spacing.space1, bottom = V5Spacing.space1),
+                        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // The profile's avatar: its symbol, or its first letter, white on its accent.
+                        Box(
+                            Modifier
+                                .size(V5Sizes.overviewAvatar)
+                                .clip(V5Theme.shapes.full)
+                                .background(colors.accentFill),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (profileIcon != null) {
+                                Icon(
+                                    profileIcon,
+                                    contentDescription = null,
+                                    tint = colors.onAccentFill,
+                                    modifier = Modifier.size(V5Sizes.overviewFavicon),
+                                )
+                            } else {
+                                Text(V5NewTabRules.letter(profileLabel), style = V5Theme.type.caption, color = colors.onAccentFill)
+                            }
+                        }
+                        Text(
+                            profileLabel,
+                            style = V5Theme.type.callout.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        dots?.takeIf { it.count > 1 }?.let { V5ProfileDotsRow(it) }
+                    }
+                }
             }
             Box(
                 Modifier
-                    .size(V5Sizes.barCapsule)
+                    .layoutId(TOOLBAR_SLOT_END)
+                    .widthIn(min = V5Sizes.touchTarget)
+                    .heightIn(min = V5Sizes.touchTarget)
                     .clip(V5Theme.shapes.full)
-                    .background(colors.fill)
-                    .then(newTabClickModifier)
-                    .testTag(V5OverviewTestTags.NewTab),
+                    .clickable(role = Role.Button, onClick = onDone)
+                    .padding(horizontal = V5Spacing.space2)
+                    .testTag(V5OverviewTestTags.Done),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    VolaIcons.Add,
-                    contentDescription = stringResource(R.string.cd_new_tab),
-                    tint = colors.label,
-                    modifier = Modifier.size(v5IconSize(V5Sizes.icon)),
+                Text(
+                    stringResource(R.string.action_done),
+                    style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val startPlaceable = measurables.first { it.layoutId == TOOLBAR_SLOT_START }.measure(loose)
+        val endPlaceable = measurables.first { it.layoutId == TOOLBAR_SLOT_END }.measure(loose)
+        val centerMaxWidth = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth - startPlaceable.width - endPlaceable.width - gapPx * 2).coerceAtLeast(0)
         } else {
-            // The bar keeps its layout: the chip stays centered.
-            Box(Modifier.size(V5Sizes.touchTarget))
+            Int.MAX_VALUE
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            // The chip keeps its look; tapping it lists the profiles, its touch target is the bar's.
-            val chooseLabel = stringResource(R.string.v5_profiles_choose)
-            val nextLabel = stringResource(R.string.v5_overview_next_profile)
-            val previousLabel = stringResource(R.string.v5_overview_previous_profile)
-            val chip = if (onProfiles != null) {
-                Modifier
-                    .heightIn(min = V5Sizes.touchTarget)
-                    .clickable(role = Role.Button, onClickLabel = chooseLabel, onClick = onProfiles)
-                    .semantics {
-                        // The swipe's actions for TalkBack (system-v5.md 8: «Next profile»).
-                        if (dots != null && onProfileStep != null) {
-                            customActions = listOfNotNull(
-                                CustomAccessibilityAction(nextLabel) { onProfileStep(1); true }
-                                    .takeIf { V5ProfileDotsRules.target(dots, 1) != null },
-                                CustomAccessibilityAction(previousLabel) { onProfileStep(-1); true }
-                                    .takeIf { V5ProfileDotsRules.target(dots, -1) != null },
-                            )
-                        }
-                    }
-                    .testTag(V5OverviewTestTags.Profile)
-            } else {
-                Modifier
-            }
-            Box(chip, contentAlignment = Alignment.Center) {
-                Row(
-                    Modifier
-                        .clip(V5Theme.shapes.full)
-                        .background(colors.fill)
-                        .padding(start = V5Spacing.space1, end = V5Spacing.space3, top = V5Spacing.space1, bottom = V5Spacing.space1),
-                    horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // The profile's avatar: its symbol, or its first letter, white on its accent.
-                    Box(
-                        Modifier
-                            .size(V5Sizes.overviewAvatar)
-                            .clip(V5Theme.shapes.full)
-                            .background(colors.accentFill),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (profileIcon != null) {
-                            Icon(
-                                profileIcon,
-                                contentDescription = null,
-                                tint = colors.onAccentFill,
-                                modifier = Modifier.size(V5Sizes.overviewFavicon),
-                            )
-                        } else {
-                            Text(V5NewTabRules.letter(profileLabel), style = V5Theme.type.caption, color = colors.onAccentFill)
-                        }
-                    }
-                    Text(
-                        profileLabel,
-                        style = V5Theme.type.callout.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    dots?.takeIf { it.count > 1 }?.let { V5ProfileDotsRow(it) }
-                }
-            }
+        val centerPlaceable = measurables.first { it.layoutId == TOOLBAR_SLOT_CENTER }
+            .measure(loose.copy(maxWidth = centerMaxWidth))
+        val width = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            (startPlaceable.width + endPlaceable.width + centerPlaceable.width + gapPx * 2)
+                .coerceAtLeast(constraints.minWidth)
         }
-        Box(
-            Modifier
-                .widthIn(min = V5Sizes.editorCancel)
-                .heightIn(min = V5Sizes.touchTarget)
-                .clickable(role = Role.Button, onClick = onDone)
-                .testTag(V5OverviewTestTags.Done),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                stringResource(R.string.action_done),
-                style = V5Theme.type.body.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.accent,
-            )
+        val height = maxOf(constraints.minHeight, startPlaceable.height, centerPlaceable.height, endPlaceable.height)
+        val centerX = V5TabOverviewRules.toolbarCenterItemX(
+            widthPx = width,
+            startWidthPx = startPlaceable.width,
+            endWidthPx = endPlaceable.width,
+            itemWidthPx = centerPlaceable.width,
+            gapPx = gapPx,
+        )
+        layout(width, height) {
+            startPlaceable.placeRelative(0, (height - startPlaceable.height) / 2)
+            centerPlaceable.placeRelative(centerX, (height - centerPlaceable.height) / 2)
+            endPlaceable.placeRelative(width - endPlaceable.width, (height - endPlaceable.height) / 2)
         }
     }
 }
+
+private const val TOOLBAR_SLOT_START = "start"
+private const val TOOLBAR_SLOT_CENTER = "center"
+private const val TOOLBAR_SLOT_END = "end"
 
 /**
  * A card's entrance into the overview: 0 → 1 on the overviewEnter spring after [order] steps of

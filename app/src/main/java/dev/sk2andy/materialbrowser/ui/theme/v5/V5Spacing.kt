@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
  */
 
 object V5Spacing {
+    val space0: Dp = 0.dp
     val space1: Dp = 4.dp
     val space2: Dp = 8.dp
     val space3: Dp = 12.dp
@@ -52,6 +53,9 @@ object V5Sizes {
     val barCollapsedLock: Dp = 12.dp
     /** Height the bar may grow to at 200 % font. */
     val barLargeFont: Dp = 72.dp
+    /** Approximate shield pill width with blocked counter vs private badge when resolving accessories. */
+    val barShieldCounter: Dp = 60.dp
+    val barShieldPrivate: Dp = 92.dp
     /** The loading line along the bar's top edge. */
     val barProgress: Dp = 2.dp
     /** The tab counter's outlined square on the round tabs button (canvas «Bar»). */
@@ -116,6 +120,8 @@ object V5Sizes {
     val editorCancel: Dp = 72.dp
     /** The round plate of «previous» and «next» beside the find-in-page field (canvas «FindInPage»). */
     val findStep: Dp = 40.dp
+    /** Minimum width kept for the find query field at 1.0x font scale before promoting the count row. */
+    val findMinQueryWidth: Dp = 64.dp
     /** The top of the suggestion list fades into the material over this height. */
     val suggestionFade: Dp = 36.dp
 
@@ -126,8 +132,9 @@ object V5Sizes {
     val overviewRing: Dp = 2.dp
     /** The gap of the background's color between the current tab's card and its ring. */
     val overviewRingGap: Dp = 2.5.dp
-    /** The profile's avatar in the overview's chip. */
+    /** The profile's avatar in the overview's chip, and the concentric visual height of the chip. */
     val overviewAvatar: Dp = 28.dp
+    val profileChip: Dp = 36.dp
     /** A profile's dot on the overview's chip (canvas «Overview»): the active one in the accent. */
     val profileDot: Dp = 6.dp
     /** The round plate of a card's close button; its touch target stays [touchTarget]. */
@@ -279,8 +286,8 @@ object V5Sizes {
     val emptyArtIcon: Dp = 40.dp
 
     // Link preview (canvas screen «н1»).
-    /** The address line over the live page in the preview card. */
-    val glanceHeader: Dp = 40.dp
+    /** The address line over the live page in the preview card (at least one 48 dp touch target). */
+    val glanceHeader: Dp = 48.dp
     /** The card's width on a wide window; a phone gives it the whole width less the margins. */
     val glanceMaxWidth: Dp = 480.dp
     /** The square the card grows from at the touch point, and its corners there. */

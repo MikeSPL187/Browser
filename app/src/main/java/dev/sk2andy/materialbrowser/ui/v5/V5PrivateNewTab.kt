@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -39,6 +41,8 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Glow
 
 object V5PrivateNewTabTestTags {
@@ -87,7 +91,8 @@ fun V5PrivateNewTab(
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     val colors = V5Theme.colors
-    val textPadding = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space1)
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+    val textPadding = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space1)
     BoxWithConstraints(
         modifier
             .fillMaxSize()
@@ -107,31 +112,39 @@ fun V5PrivateNewTab(
                     ),
                 ),
         )
-        Column(
+        Box(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .windowInsetsPadding(V5SafeSides)
                 .padding(contentPadding)
                 .padding(top = V5Spacing.space16, bottom = V5Spacing.space6),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Gem(textPadding)
-            Text(
-                stringResource(R.string.v5_private_title),
-                style = V5Theme.type.largeTitle,
-                color = colors.label,
-                modifier = textPadding
-                    .padding(top = V5Spacing.space6)
-                    .semantics { heading() },
-            )
-            Text(
-                state.body,
-                style = V5Theme.type.body,
-                color = colors.labelSecondary,
-                modifier = textPadding.padding(top = V5Spacing.space2),
-            )
-            Facts(state.facts, state.lock, onLockChange, Modifier.padding(top = V5Spacing.space6))
-            if (state.note != null) {
-                Note(state.note, textPadding.padding(top = V5Spacing.space4))
+            Column(
+                Modifier
+                    .widthIn(max = V5Sizes.wideColumnMax)
+                    .fillMaxWidth(),
+            ) {
+                Gem(textPadding)
+                Text(
+                    stringResource(R.string.v5_private_title),
+                    style = V5Type.cappedLargeTitle(),
+                    color = colors.label,
+                    modifier = textPadding
+                        .padding(top = V5Spacing.space6)
+                        .semantics { heading() },
+                )
+                Text(
+                    state.body,
+                    style = V5Theme.type.body,
+                    color = colors.labelSecondary,
+                    modifier = textPadding.padding(top = V5Spacing.space2),
+                )
+                Facts(state.facts, state.lock, onLockChange, horizontalMargin, Modifier.padding(top = V5Spacing.space6))
+                if (state.note != null) {
+                    Note(state.note, textPadding.padding(top = V5Spacing.space4))
+                }
             }
         }
     }
@@ -164,9 +177,10 @@ private fun Facts(
     facts: List<V5PrivateFact>,
     lock: V5PrivateLock?,
     onLockChange: (Boolean) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
-    V5ListGroup(modifier.padding(horizontal = V5Spacing.space1)) {
+    V5ListGroup(modifier = modifier, horizontalPadding = horizontalPadding) {
         facts.forEach { fact ->
             V5ListRow(
                 title = fact.title,
@@ -217,7 +231,7 @@ private fun FactTile(fact: V5PrivateFact) {
 private fun Note(text: String, modifier: Modifier) {
     val colors = V5Theme.colors
     Row(
-        modifier.padding(horizontal = V5Spacing.space1),
+        modifier,
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
         Icon(

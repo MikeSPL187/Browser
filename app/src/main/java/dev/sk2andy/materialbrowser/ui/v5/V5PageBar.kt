@@ -1,11 +1,13 @@
 package dev.sk2andy.materialbrowser.ui.v5
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -26,6 +28,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 
 /**
  * The bar on top of a v5 settings page: back in the accent, the title in the middle as a heading,
@@ -41,12 +44,18 @@ fun V5PageBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+    val sideButtonPadding = (horizontalMargin - V5Spacing.space3).coerceAtLeast(V5Spacing.space1)
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
     Layout(
-        modifier = modifier.fillMaxWidth().heightIn(min = V5Sizes.touchTarget),
+        modifier = Modifier.widthIn(max = V5Sizes.wideColumnMax).fillMaxWidth().heightIn(min = V5Sizes.touchTarget),
         content = {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.layoutId("leading").padding(start = V5Spacing.space1),
+                modifier = Modifier.layoutId("leading").padding(start = sideButtonPadding),
             ) {
                 Icon(VolaIcons.ArrowBack, contentDescription = backContentDescription, tint = colors.accent)
             }
@@ -63,7 +72,7 @@ fun V5PageBar(
                     .semantics { heading() },
             )
             Row(
-                Modifier.layoutId("trailing").padding(end = V5Spacing.space1),
+                Modifier.layoutId("trailing").padding(end = sideButtonPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 content = actions,
             )
@@ -98,6 +107,7 @@ fun V5PageBar(
             val titleX = idealTitleX.coerceIn(minTitleX, maxTitleX)
             titlePlaceable.placeRelative(titleX, (height - titlePlaceable.height) / 2)
         }
+    }
     }
 }
 

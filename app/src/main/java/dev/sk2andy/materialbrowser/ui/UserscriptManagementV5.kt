@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,12 +37,15 @@ import dev.sk2andy.materialbrowser.shared.topping.ToppingFrameScope
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SheetHeader
+import dev.sk2andy.materialbrowser.ui.v5.V5WideColumn
 import dev.sk2andy.materialbrowser.ui.v5.V5WindowSheet
 import dev.sk2andy.materialbrowser.ui.v5.rememberSheetRequest
 
@@ -83,18 +87,21 @@ internal fun UserscriptManagementV5(
         actionError = error
     }
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
         modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(UserscriptManagementTestTags.Screen),
     ) {
         V5PageBar(
             title = open?.name ?: stringResource(R.string.userscript_title),
             onBack = { if (open != null) openId = null else onDismiss() },
         )
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -109,7 +116,7 @@ internal fun UserscriptManagementV5(
                     style = V5Theme.type.footnote,
                     color = colors.danger,
                     modifier = Modifier
-                        .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                        .padding(horizontal = horizontalMargin + V5Spacing.space4)
                         .testTag(
                             if (notice.text != null) {
                                 UserscriptManagementTestTags.ActionError
@@ -157,6 +164,7 @@ internal fun UserscriptManagementV5(
                     },
                 )
             }
+        }
         }
     }
     UserscriptEditorSheet(
@@ -225,10 +233,11 @@ private fun UserscriptList(
         stringResource(R.string.userscript_no_gm_apis),
     ).joinToString(" ")
     if (scripts.isEmpty()) {
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4, vertical = V5Spacing.space4)
+                .padding(horizontal = horizontalMargin + V5Spacing.space4, vertical = V5Spacing.space4)
                 .testTag(UserscriptManagementTestTags.EmptyState),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -373,6 +382,7 @@ private fun UserscriptEditorSheet(
                 .padding(top = V5Spacing.space3, bottom = V5Spacing.space4),
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space4),
         ) {
+            val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
             val label = stringResource(R.string.userscript_source_label)
             BasicTextField(
                 value = source,
@@ -389,7 +399,7 @@ private fun UserscriptEditorSheet(
                     autoCorrectEnabled = false,
                 ),
                 modifier = Modifier
-                    .padding(horizontal = V5Spacing.marginPhone)
+                    .padding(horizontal = horizontalMargin)
                     .fillMaxWidth()
                     .heightIn(min = V5Sizes.rowSingleLine * UserscriptManagementV5Rules.EDITOR_MIN_ROWS)
                     .clip(V5Theme.shapes.s)
@@ -403,7 +413,7 @@ private fun UserscriptEditorSheet(
                     message,
                     style = V5Theme.type.footnote,
                     color = colors.danger,
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                    modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
                 )
             }
             V5ListGroup {
@@ -459,7 +469,7 @@ private fun UserscriptDeleteSheet(
                     message,
                     style = V5Theme.type.footnote,
                     color = colors.danger,
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                    modifier = Modifier.padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4),
                 )
             }
             V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {

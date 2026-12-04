@@ -27,6 +27,7 @@ import dev.sk2andy.materialbrowser.ui.v5.V5LibraryRow
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySection
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySegment
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryState
+import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
@@ -231,7 +232,7 @@ private fun ClearDownloadsSheet(visible: Boolean, onDismiss: () -> Unit, onClear
     val title = stringResource(R.string.downloads_clear_title)
     V5WindowSheet(visible = visible, onDismiss = onDismiss, title = title) {
         V5SheetHeader(title = title, onClose = onDismiss, subtitle = stringResource(R.string.v5_downloads_clear_message))
-        V5ListGroup {
+        V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
             V5ListRow(
                 title = stringResource(R.string.downloads_clear),
                 titleColor = V5Theme.colors.danger,

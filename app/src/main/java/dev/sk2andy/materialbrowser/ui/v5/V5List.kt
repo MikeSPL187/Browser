@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -47,6 +49,7 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.performV5Haptic
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5IconSize
@@ -91,7 +94,7 @@ fun V5ListGroup(
     header: String? = null,
     footer: String? = null,
     dividerInset: Dp = V5ListDefaults.dividerInsetWithIcon,
-    horizontalPadding: Dp = V5Spacing.marginPhone,
+    horizontalPadding: Dp = currentV5WindowSizeClass().horizontalMargin,
     content: @Composable () -> Unit,
 ) {
     val colors = V5Theme.colors
@@ -260,26 +263,27 @@ fun V5ListRow(
     ) {
         if (icon != null) RowIcon(icon) else leading?.invoke()
         // Long names wrap, as Settings' do at a large font, up to a few lines; past that they end in «…» (L-02).
-        Column(Modifier.weight(1f)) {
-            Text(title, style = V5Theme.type.body, color = titleColor, maxLines = TITLE_MAX_LINES, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    style = V5Theme.type.footnote,
-                    color = colors.labelSecondary,
-                    maxLines = SUBTITLE_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
         if (value != null) {
-            Text(
-                value,
-                style = V5Theme.type.body,
-                color = colors.labelSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            TitleAndValue(
+                title = title,
+                subtitle = subtitle,
+                titleColor = titleColor,
+                value = value,
+                modifier = Modifier.weight(1f),
             )
+        } else {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = V5Theme.type.body, color = titleColor, maxLines = TITLE_MAX_LINES, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = V5Theme.type.footnote,
+                        color = colors.labelSecondary,
+                        maxLines = SUBTITLE_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         when (trailing) {
             V5RowTrailing.None -> Unit
@@ -336,3 +340,97 @@ private const val TITLE_MAX_LINES = 3
 
 /** A row's second line, which explains, gets a little more. */
 private const val SUBTITLE_MAX_LINES = 4
+
+private const val LIST_SLOT_TITLE = "title"
+private const val LIST_SLOT_VALUE = "value"
+
+@Composable
+private fun TitleAndValue(
+    title: String,
+    subtitle: String?,
+    titleColor: Color,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = V5Theme.colors
+    val gapPx = with(LocalDensity.current) { V5Spacing.space3.roundToPx() }
+    Layout(
+        modifier = modifier,
+        content = {
+            Column(Modifier.layoutId(LIST_SLOT_TITLE)) {
+                Text(title, style = V5Theme.type.body, color = titleColor, maxLines = TITLE_MAX_LINES, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = V5Theme.type.footnote,
+                        color = colors.labelSecondary,
+                        maxLines = SUBTITLE_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                value,
+                style = V5Theme.type.body,
+                color = colors.labelSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.layoutId(LIST_SLOT_VALUE),
+            )
+        },
+    ) { measurables, constraints ->
+        val titleMeasurable = measurables.first { it.layoutId == LIST_SLOT_TITLE }
+        val valueMeasurable = measurables.first { it.layoutId == LIST_SLOT_VALUE }
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        if (!constraints.hasBoundedWidth) {
+            val titlePlaceable = titleMeasurable.measure(loose)
+            val valuePlaceable = valueMeasurable.measure(loose)
+            val height = maxOf(constraints.minHeight, titlePlaceable.height, valuePlaceable.height)
+            val width = (titlePlaceable.width + gapPx + valuePlaceable.width).coerceAtLeast(constraints.minWidth)
+            return@Layout layout(width, height) {
+                titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+                valuePlaceable.placeRelative(width - valuePlaceable.width, (height - valuePlaceable.height) / 2)
+            }
+        }
+        val alloc = V5ListRules.allocateTitleAndValuePx(
+            availableWidthPx = constraints.maxWidth,
+            gapPx = gapPx,
+            titlePrefPx = titleMeasurable.maxIntrinsicWidth(Int.MAX_VALUE),
+            valuePrefPx = valueMeasurable.maxIntrinsicWidth(Int.MAX_VALUE),
+        )
+        val titlePlaceable = titleMeasurable.measure(loose.copy(maxWidth = alloc.titleWidthPx))
+        val valuePlaceable = valueMeasurable.measure(loose.copy(maxWidth = alloc.valueWidthPx))
+        val height = maxOf(constraints.minHeight, titlePlaceable.height, valuePlaceable.height)
+        layout(constraints.maxWidth, height) {
+            titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+            valuePlaceable.placeRelative(constraints.maxWidth - valuePlaceable.width, (height - valuePlaceable.height) / 2)
+        }
+    }
+}
+
+internal data class V5ListTitleValueWidths(val titleWidthPx: Int, val valueWidthPx: Int)
+
+internal object V5ListRules {
+    private const val MIN_TITLE_SHARE = 0.55f
+
+    fun allocateTitleAndValuePx(
+        availableWidthPx: Int,
+        gapPx: Int,
+        titlePrefPx: Int,
+        valuePrefPx: Int,
+    ): V5ListTitleValueWidths {
+        val budget = (availableWidthPx - gapPx.coerceAtLeast(0)).coerceAtLeast(0)
+        val safeTitle = titlePrefPx.coerceAtLeast(0)
+        val safeValue = valuePrefPx.coerceAtLeast(0)
+        if (safeTitle + safeValue <= budget) {
+            return V5ListTitleValueWidths(safeTitle, safeValue)
+        }
+        val minTitle = (budget * MIN_TITLE_SHARE).toInt()
+        val minValue = budget - minTitle
+        return when {
+            safeTitle < minTitle -> V5ListTitleValueWidths(safeTitle, (budget - safeTitle).coerceAtLeast(0))
+            safeValue < minValue -> V5ListTitleValueWidths((budget - safeValue).coerceAtLeast(0), safeValue)
+            else -> V5ListTitleValueWidths(minTitle, minValue)
+        }
+    }
+}

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Shapes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
@@ -56,8 +58,10 @@ import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptRole
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptSheet
 import dev.sk2andy.materialbrowser.ui.v5.V5RowTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5SearchField
 import dev.sk2andy.materialbrowser.ui.v5.V5Segmented
+import dev.sk2andy.materialbrowser.ui.v5.V5WideColumn
 import java.text.DateFormat
 import java.util.Date
 
@@ -114,6 +118,7 @@ internal fun FilterStudioV5(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .imePadding()
             .testTag(FilterStudioTestTags.Screen),
     ) {
@@ -137,10 +142,11 @@ internal fun FilterStudioV5(
             },
         )
         val listColors = V5Theme.colors
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
+        V5WideColumn(Modifier.weight(1f)) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
                 .testTag(FilterStudioTestTags.Body),
             contentPadding = PaddingValues(top = V5Spacing.space2, bottom = V5Spacing.space8),
         ) {
@@ -175,8 +181,8 @@ internal fun FilterStudioV5(
                             color = listColors.labelSecondary,
                             modifier = Modifier
                                 .padding(
-                                    start = V5Spacing.marginPhone + V5Spacing.space4,
-                                    end = V5Spacing.marginPhone + V5Spacing.space4,
+                                    start = horizontalMargin + V5Spacing.space4,
+                                    end = horizontalMargin + V5Spacing.space4,
                                     bottom = V5Spacing.space2,
                                 )
                                 .semantics { heading() },
@@ -193,7 +199,7 @@ internal fun FilterStudioV5(
                         )
                         Column(
                             Modifier
-                                .padding(horizontal = V5Spacing.marginPhone)
+                                .padding(horizontal = horizontalMargin)
                                 .clip(shape)
                                 .background(listColors.surface),
                         ) {
@@ -222,8 +228,8 @@ internal fun FilterStudioV5(
                             color = listColors.labelSecondary,
                             modifier = Modifier
                                 .padding(
-                                    start = V5Spacing.marginPhone + V5Spacing.space4,
-                                    end = V5Spacing.marginPhone + V5Spacing.space4,
+                                    start = horizontalMargin + V5Spacing.space4,
+                                    end = horizontalMargin + V5Spacing.space4,
                                     top = V5Spacing.space2,
                                     bottom = V5Spacing.space6,
                                 ),
@@ -263,6 +269,7 @@ internal fun FilterStudioV5(
                     )
                 }
             }
+        }
         }
     }
     FilterStudioDialogs(
@@ -313,18 +320,19 @@ private fun RuleFinder(
     profileOnly: Boolean,
     onProfileOnlyChange: (Boolean) -> Unit,
 ) {
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(verticalArrangement = Arrangement.spacedBy(V5Spacing.space3)) {
         V5Segmented(
             options = StudioTypeFilter.entries.map { it.label() },
             selectedIndex = typeFilter.ordinal,
             onSelect = { onTypeFilterChange(StudioTypeFilter.entries[it]) },
-            modifier = Modifier.padding(horizontal = V5Spacing.marginPhone),
+            modifier = Modifier.padding(horizontal = horizontalMargin),
         )
         V5SearchField(
             query = query,
             onQueryChange = onQueryChange,
             hint = stringResource(R.string.filter_search),
-            modifier = Modifier.padding(horizontal = V5Spacing.marginPhone),
+            modifier = Modifier.padding(horizontal = horizontalMargin),
             fieldModifier = Modifier.testTag(FilterStudioTestTags.Search),
         )
         V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
@@ -339,11 +347,12 @@ private fun RuleFinder(
 @Composable
 private fun RuleList(rules: List<CandyRule>, anyRules: Boolean, onOpen: (CandyRule) -> Unit) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     if (rules.isEmpty()) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4, vertical = V5Spacing.space4)
+                .padding(horizontal = horizontalMargin + V5Spacing.space4, vertical = V5Spacing.space4)
                 .testTag(FilterStudioTestTags.EmptyState),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
@@ -389,6 +398,7 @@ private fun RequestTest(
     onTest: () -> Unit,
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     val label = stringResource(R.string.filter_test_request)
     Column(
         Modifier.testTag(FilterStudioTestTags.LiveTest),
@@ -399,7 +409,7 @@ private fun RequestTest(
             style = V5Theme.type.footnote,
             color = colors.labelSecondary,
             modifier = Modifier
-                .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+                .padding(horizontal = horizontalMargin + V5Spacing.space4)
                 .semantics { heading() },
         )
         FilterTextField(
@@ -454,7 +464,7 @@ private fun Tools(onWebList: () -> Unit, onImport: () -> Unit, onExport: () -> U
     }
     Column(
         Modifier
-            .padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4)
+            .padding(horizontal = currentV5WindowSizeClass().horizontalMargin + V5Spacing.space4)
             .testTag(FilterStudioTestTags.BuiltInProtection),
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space1),
     ) {

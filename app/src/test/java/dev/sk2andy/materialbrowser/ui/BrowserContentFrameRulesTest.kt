@@ -153,6 +153,58 @@ class BrowserContentFrameRulesTest {
         assertEquals(DynamicContentCover(expandedPx = 100, collapsedPx = 100), cover)
     }
 
+    @Test
+    fun `webpage keyboard clears covered bottom inset while address editor and find keep ownership`() {
+        val cover = DynamicContentCover(expandedPx = 192, collapsedPx = 84)
+        val pageOwnsIme = BrowserPageFrameRules.chromeOwnsIme(
+            addressEditorVisible = false,
+            findInPageActive = false,
+        )
+        assertFalse(pageOwnsIme)
+        assertTrue(AddressBarInsetRules.hiddenByPageKeyboard(imeVisible = true, browserChromeOwnsIme = pageOwnsIme))
+        assertEquals(
+            0f,
+            BrowserPageFrameRules.coveredBottomTargetPx(
+                dynamicCover = cover,
+                addressBarCompactShown = false,
+                hiddenByPageKeyboard = true,
+            ),
+            0f,
+        )
+
+        val editorOwnsIme = BrowserPageFrameRules.chromeOwnsIme(
+            addressEditorVisible = true,
+            findInPageActive = false,
+        )
+        assertTrue(editorOwnsIme)
+        assertFalse(AddressBarInsetRules.hiddenByPageKeyboard(imeVisible = true, browserChromeOwnsIme = editorOwnsIme))
+        assertEquals(
+            192f,
+            BrowserPageFrameRules.coveredBottomTargetPx(
+                dynamicCover = cover,
+                addressBarCompactShown = false,
+                hiddenByPageKeyboard = false,
+            ),
+            0f,
+        )
+
+        val findOwnsIme = BrowserPageFrameRules.chromeOwnsIme(
+            addressEditorVisible = false,
+            findInPageActive = true,
+        )
+        assertTrue(findOwnsIme)
+        assertFalse(AddressBarInsetRules.hiddenByPageKeyboard(imeVisible = true, browserChromeOwnsIme = findOwnsIme))
+        assertEquals(
+            0f,
+            BrowserPageFrameRules.coveredBottomTargetPx(
+                dynamicCover = cover,
+                addressBarCompactShown = true,
+                hiddenByPageKeyboard = true,
+            ),
+            0f,
+        )
+    }
+
     private fun framed(
         chromeStyle: BrowserChromeStyle = BrowserChromeStyle.Frame,
         browserChromeVisible: Boolean = true,

@@ -103,6 +103,26 @@ object TabOverviewHeroRules {
     fun incognitoVeilAlpha(entryProgress: Float): Float =
         (entryProgress.coerceIn(0f, 1f) / INCOGNITO_VEIL_END).coerceIn(0f, 1f)
 
+    /** Interpolates live viewport [previewTopInsetPx] to 0 as hero travels into the card ([travel] 0..1). */
+    fun interpolatedTopInsetPx(previewTopInsetPx: Int, travel: Float): Float {
+        if (!travel.isFinite()) return 0f
+        val inset = previewTopInsetPx.coerceAtLeast(0).toFloat()
+        return inset * (1f - travel.coerceIn(0f, 1f))
+    }
+
+    /** Interpolates visible viewport height from `(sourceHeightPx - previewTopInsetPx)` to [targetHeightPx]. */
+    fun interpolatedVisibleHeightPx(
+        sourceHeightPx: Float,
+        targetHeightPx: Float,
+        previewTopInsetPx: Int,
+        travel: Float,
+    ): Float {
+        if (!sourceHeightPx.isFinite() || !targetHeightPx.isFinite() || !travel.isFinite()) return 0f
+        val t = travel.coerceIn(0f, 1f)
+        val startHeight = (sourceHeightPx - previewTopInsetPx.coerceAtLeast(0)).coerceAtLeast(0f)
+        return (startHeight + (targetHeightPx - startHeight) * t).coerceAtLeast(0f)
+    }
+
     fun coverflowCardLayout(
         viewportWidth: Float,
         viewportHeight: Float,

@@ -1,8 +1,8 @@
 package dev.sk2andy.materialbrowser.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -14,7 +14,7 @@ import dev.sk2andy.materialbrowser.browser.BrowserController
 import dev.sk2andy.materialbrowser.browser.FindInPageMatchPosition
 import dev.sk2andy.materialbrowser.browser.FindInPageRules
 import dev.sk2andy.materialbrowser.browser.FindInPageState
-import dev.sk2andy.materialbrowser.ui.theme.VolaSpacing
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.VolaV5Theme
 import dev.sk2andy.materialbrowser.ui.v5.V5FindInPage
 import dev.sk2andy.materialbrowser.ui.v5.V5FindInPageLabels
@@ -36,15 +36,9 @@ internal fun BrowserFindInPage(
     val matchPosition = FindInPageRules.displayPosition(findState)
     val isCounting = findState.query.isNotEmpty() && !findState.isDoneCounting
     val canNavigate = FindInPageRules.canNavigate(findState)
-    val placement = modifier
-        .addressBarWindowInsetsPadding(
-            fullWindowHeightPx = fullWindowHeightPx,
-            rootBottomInWindowPx = rootBottomInWindowPx,
-            imeInsets = WindowInsets.ime,
-            navigationBarInsets = WindowInsets.addressBarEdges,
-        )
     val dark = MaterialTheme.colorScheme.background.luminance() < FIND_DARK_LUMINANCE
     VolaV5Theme(dark = dark, accent = controller.v5Accent, privateBrowsing = isPrivate) {
+        val barBackdrop = V5Theme.colors.chrome
         V5FindInPage(
             query = findState.query,
             onQueryChange = controller::updateFindInPageQuery,
@@ -62,7 +56,15 @@ internal fun BrowserFindInPage(
             onPrevious = { controller.findNextInPage(forward = false) },
             onNext = { controller.findNextInPage(forward = true) },
             onDone = controller::closeFindInPage,
-            modifier = placement.padding(vertical = VolaSpacing.x2).zIndex(FIND_Z_INDEX),
+            modifier = modifier
+                .zIndex(FIND_Z_INDEX)
+                .background(barBackdrop)
+                .addressBarWindowInsetsPadding(
+                    fullWindowHeightPx = fullWindowHeightPx,
+                    rootBottomInWindowPx = rootBottomInWindowPx,
+                    imeInsets = WindowInsets.ime,
+                    navigationBarInsets = WindowInsets.addressBarEdges,
+                ),
         )
     }
 }

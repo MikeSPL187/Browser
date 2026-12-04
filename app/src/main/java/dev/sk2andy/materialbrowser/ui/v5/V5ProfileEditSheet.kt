@@ -157,7 +157,7 @@ internal fun V5ProfileEditSheet(
                 IconGrid(icons, iconIndex, onSelect = { iconIndex = it })
                 if (creating) OwnThings(ownStorage = privacy.ownStorage != false)
                 if (privacy.ownStorage != null || privacy.biometricLock != null) {
-                    V5ListGroup {
+                    V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
                         privacy.ownStorage?.let { on ->
                             V5ListRow(
                                 title = stringResource(R.string.workspace_storage_title),
@@ -285,6 +285,7 @@ private fun IconGrid(icons: List<V5ProfileIconChoice>, selected: Int, onSelect: 
                 .padding(V5Spacing.space2)
                 .selectableGroup(),
             horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalArrangement = Arrangement.spacedBy(V5Spacing.space2),
         ) {
             icons.forEachIndexed { index, choice ->
                 val chosen = index == selected

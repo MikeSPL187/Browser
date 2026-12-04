@@ -1148,7 +1148,7 @@ internal fun BrowserScreen(
         addressBarCompactShown = addressBarCompactShown,
         browserHeightPx = viewportHeightPx,
         tabletChromeVisible = chromeLayout.tabletChromeVisible,
-        compactBarAtTop = chromeLayout.compactBarAtTop, topBarBottomPx = tabletState.compactTopBarBottomPx,
+        compactBarAtTop = chromeLayout.compactBarAtTop, topBarBottomPx = tabletState.compactTopBarBottomPx, addressEditorVisible = addressEditorVisible,
     )
     val onTabsAction: () -> Unit = {
         if (addressEditorVisible) {

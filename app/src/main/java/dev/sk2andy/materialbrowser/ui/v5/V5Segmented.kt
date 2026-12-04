@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import dev.sk2andy.materialbrowser.ui.clearSemanticsWhen
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Haptic
@@ -76,10 +78,11 @@ fun V5Segmented(
     val measurer = rememberTextMeasurer()
     val style = V5Theme.type.callout
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val labelPadding = with(LocalDensity.current) { (V5Spacing.space2 * 2).roundToPx() }
+        val density = LocalDensity.current
+        val labelPadding = with(density) { (V5Spacing.space2 * 2).roundToPx() }
         // The row's inner padding is not the segments'.
-        val available = constraints.maxWidth - with(LocalDensity.current) { (V5Spacing.space1 * 2).roundToPx() }
-        val weights = remember(options, fontFamilies, style, available) {
+        val available = constraints.maxWidth - with(density) { (V5Spacing.space1 * 2).roundToPx() }
+        val weights = remember(options, fontFamilies, style, available, density) {
             val widths = options.mapIndexed { index, label ->
                 // The chosen segment is semibold: measure that, so choosing never changes the widths.
                 measurer.measure(
@@ -106,7 +109,7 @@ fun V5Segmented(
                         .weight(weights[index])
                         .heightIn(min = V5Sizes.touchTarget)
                         .clip(V5Theme.shapes.full)
-                        .background(if (selected) colors.surface else colors.fill)
+                        .background(if (selected) colors.surface else Color.Transparent)
                         .selectable(
                             selected = selected,
                             role = Role.Tab,
@@ -127,6 +130,7 @@ fun V5Segmented(
                         color = if (selected) colors.label else colors.labelSecondary,
                         fontFamily = fontFamilies?.getOrNull(index),
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .padding(horizontal = V5Spacing.space2)

@@ -1,12 +1,9 @@
 package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
@@ -426,7 +423,7 @@ private fun SettingsCutoutPadding(content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            .windowInsetsPadding(V5SafeSides),
     ) {
         content()
     }

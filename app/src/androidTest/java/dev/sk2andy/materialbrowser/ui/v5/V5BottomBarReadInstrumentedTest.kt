@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,14 +50,24 @@ class V5BottomBarReadInstrumentedTest {
     )
 
     @Test
-    fun theDomainStaysInPlaceWhileReadComesInAndGoes() {
+    fun shortDomainStaysCenteredWhileReadComesInAndGoes() {
+        verifyDomainAnimation(SHORT_DOMAIN, requireFixedCenter = true)
+    }
+
+    @Test
+    fun longDomainNeverCollidesWithShieldOrReadAndUsesAvailableSpace() {
+        verifyDomainAnimation(LONG_DOMAIN, requireFixedCenter = false)
+    }
+
+    private fun verifyDomainAnimation(domain: String, requireFixedCenter: Boolean) {
+        readable = false
         composeRule.setContent {
             VolaV5Theme(dark = false) {
                 Box(Modifier.fillMaxSize()) {
                     V5BottomBar(
                         state = V5BarState(
                             tabId = "tab",
-                            domain = DOMAIN,
+                            domain = domain,
                             isLoading = false,
                             progress = 0f,
                             tabCount = 3,
@@ -81,40 +92,60 @@ class V5BottomBarReadInstrumentedTest {
             }
         }
         composeRule.waitForIdle()
-        val atRest = domainCenter()
+        val atRest = domainCenter(domain)
 
         composeRule.mainClock.autoAdvance = false
         readable = true
         repeat(FRAMES) {
             composeRule.mainClock.advanceTimeByFrame()
-            assertInPlace(atRest, "while «Read» comes in, frame $it")
+            assertDomainLayout(domain, atRest, requireFixedCenter, "while «Read» comes in, frame $it")
         }
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(V5BarTestTags.Read).assertExists()
-        assertInPlace(atRest, "with «Read» in")
+        assertDomainLayout(domain, atRest, requireFixedCenter, "with «Read» in")
 
         composeRule.mainClock.autoAdvance = false
         readable = false
         repeat(FRAMES) {
             composeRule.mainClock.advanceTimeByFrame()
-            assertInPlace(atRest, "while «Read» goes, frame $it")
+            assertDomainLayout(domain, atRest, requireFixedCenter, "while «Read» goes, frame $it")
         }
         composeRule.mainClock.autoAdvance = true
     }
 
-    private fun domainCenter(): Float {
-        val bounds = composeRule.onNodeWithText(DOMAIN, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    private fun domainCenter(domain: String): Float {
+        val bounds = composeRule.onNodeWithText(domain, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         return (bounds.left + bounds.right) / 2f
     }
 
-    private fun assertInPlace(expected: Float, moment: String) {
-        val center = domainCenter()
-        assertTrue("The domain moved by ${center - expected} px $moment", abs(center - expected) <= TOLERANCE_PX)
+    private fun assertDomainLayout(
+        domain: String,
+        expectedCenter: Float,
+        requireFixedCenter: Boolean,
+        moment: String,
+    ) {
+        val domainBounds = composeRule.onNodeWithText(domain, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val center = (domainBounds.left + domainBounds.right) / 2f
+        if (requireFixedCenter) {
+            assertTrue(
+                "The short domain moved by ${center - expectedCenter} px $moment",
+                abs(center - expectedCenter) <= TOLERANCE_PX,
+            )
+        }
+        val readNodes = composeRule.onAllNodesWithTag(V5BarTestTags.Read).fetchSemanticsNodes()
+        if (readNodes.isNotEmpty()) {
+            val readLeft = readNodes.first().boundsInRoot.left
+            assertTrue(
+                "The domain overlapped «Read» (${domainBounds.right} > $readLeft) $moment",
+                domainBounds.right <= readLeft + 0.5f,
+            )
+        }
     }
 
     private companion object {
-        const val DOMAIN = "polar-notes.example"
+        const val SHORT_DOMAIN = "v.io"
+        const val LONG_DOMAIN = "polar-notes.example"
         const val FRAMES = 30
         const val TOLERANCE_PX = 1.5f
     }

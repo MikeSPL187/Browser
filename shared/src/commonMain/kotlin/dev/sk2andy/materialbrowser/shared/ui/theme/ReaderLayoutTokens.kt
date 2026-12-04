@@ -9,4 +9,5 @@ object SharedUiTokens {
     val maxArticleWidth = 680.dp
     val maxSheetWidth = 640.dp
     val errorCardShape = RoundedCornerShape(32.dp)
+    val siteLineGap = 12.dp
 }

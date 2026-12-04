@@ -279,12 +279,14 @@ internal fun BrowserV5Bar(
                 onHide = { distractions.act(DistractionAction.Hide) },
                 onLarger = { distractions.act(DistractionAction.Larger) },
                 onCancel = { distractions.act(DistractionAction.Cancel) },
+                bottomBarPresent = !dockAtTop,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
             // Vola's offer to translate the page, above the bar (canvas «Translate»).
             BrowserTranslateOfferV5(
                 controller = controller,
                 tab = tab,
+                bottomBarPresent = !dockAtTop,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

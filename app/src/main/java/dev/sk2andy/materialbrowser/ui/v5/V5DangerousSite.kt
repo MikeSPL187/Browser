@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -54,6 +56,8 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.V5Type
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Elevation
 import dev.sk2andy.materialbrowser.ui.theme.v5.v5Glow
 
@@ -82,6 +86,7 @@ fun V5DangerousSite(
     whyInitiallyOpen: Boolean = false,
 ) {
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     val imitatedHost = site.imitatedHost
     var whyOpen by rememberSaveable(site.url) { mutableStateOf(whyInitiallyOpen) }
     Box(
@@ -91,7 +96,8 @@ fun V5DangerousSite(
             // The page under the warning must not take touches that miss the controls.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
             .background(colors.dangerSoft)
-            .safeDrawingPadding(),
+            .statusBarsPadding()
+            .windowInsetsPadding(V5SafeSides),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -99,13 +105,14 @@ fun V5DangerousSite(
                 .widthIn(max = V5Sizes.stateContentMax)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = V5Spacing.space6)
-                .padding(top = V5Spacing.space12, bottom = V5Spacing.space6),
+                .navigationBarsPadding()
+                .padding(horizontal = horizontalMargin)
+                .padding(top = V5Spacing.space6, bottom = V5Spacing.space6),
         ) {
             DangerTile()
             Text(
                 stringResource(if (imitatedHost != null) R.string.dangerous_site_title else R.string.dangerous_site_listed_title),
-                style = V5Theme.type.largeTitle,
+                style = V5Type.cappedLargeTitle(),
                 color = colors.label,
                 modifier = Modifier
                     .padding(top = V5Spacing.space6)

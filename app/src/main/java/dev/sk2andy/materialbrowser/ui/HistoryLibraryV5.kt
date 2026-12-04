@@ -33,6 +33,7 @@ import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySection
 import dev.sk2andy.materialbrowser.ui.v5.V5LibrarySegment
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryState
 import dev.sk2andy.materialbrowser.ui.v5.V5LibraryTrailing
+import dev.sk2andy.materialbrowser.ui.v5.V5ListDefaults
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5PromptAction
@@ -266,7 +267,7 @@ private fun ClearHistorySheet(visible: Boolean, onDismiss: () -> Unit, onClear: 
     val title = stringResource(R.string.v5_history_clear_title)
     V5WindowSheet(visible = visible, onDismiss = onDismiss, title = title) {
         V5SheetHeader(title = title, onClose = onDismiss, subtitle = stringResource(R.string.v5_history_clear_subtitle))
-        V5ListGroup {
+        V5ListGroup(dividerInset = V5ListDefaults.dividerInsetText) {
             V5HistoryClearRange.entries.forEach { range ->
                 V5ListRow(
                     title = stringResource(range.label),

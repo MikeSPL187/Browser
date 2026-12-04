@@ -200,7 +200,12 @@ internal fun BrowserTranslatedAccessory(controller: BrowserController, tab: Brow
  * tells the engine; close puts the offer away for this page.
  */
 @Composable
-internal fun BrowserTranslateOfferV5(controller: BrowserController, tab: BrowserTab, modifier: Modifier = Modifier) {
+internal fun BrowserTranslateOfferV5(
+    controller: BrowserController,
+    tab: BrowserTab,
+    modifier: Modifier = Modifier,
+    bottomBarPresent: Boolean = true,
+) {
     if (!controller.browserEngineCapabilities.onDeviceTranslation) return
     val offerOn by rememberV5Preference(V5TranslateOfferSetting)
     val translation = controller.onDeviceTranslation
@@ -230,6 +235,7 @@ internal fun BrowserTranslateOfferV5(controller: BrowserController, tab: Browser
         },
         onNeverOnSite = { translation.neverOfferOnSite(tab.id) },
         onClose = { translation.dismissOffer(tab.id) },
+        bottomBarPresent = bottomBarPresent,
         modifier = modifier,
     )
     BrowserTranslateSheetV5(controller = controller, tab = tab, visible = sheet, onDismiss = { sheet = false })

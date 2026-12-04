@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import dev.sk2andy.materialbrowser.shared.ui.icons.VolaIcons
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import java.util.Locale
 
 object V5TranslationSettingsTestTags {
@@ -127,6 +129,7 @@ fun V5TranslationSettings(
         }
     }
     val colors = V5Theme.colors
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     Column(
@@ -135,9 +138,11 @@ fun V5TranslationSettings(
             .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5TranslationSettingsTestTags.Page),
     ) {
         V5PageBar(title = stringResource(R.string.v5_translation_settings_title), onBack = actions.onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -180,7 +185,7 @@ fun V5TranslationSettings(
                     ),
                     style = V5Theme.type.footnote,
                     color = colors.labelSecondary,
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                    modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
                 )
                 Column {
                     V5TranslationSettingsRules.ordered(state.packs).forEach { pack ->
@@ -191,9 +196,10 @@ fun V5TranslationSettings(
                     stringResource(R.string.v5_translation_footer),
                     style = V5Theme.type.footnote,
                     color = colors.labelSecondary,
-                    modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                    modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
                 )
             }
+        }
         }
     }
 }
@@ -208,9 +214,11 @@ internal fun V5TranslationIntoPage(state: V5TranslationSettingsState, onBack: ()
             .background(V5Theme.colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5TranslationSettingsTestTags.IntoPage),
     ) {
         V5PageBar(title = stringResource(R.string.v5_translation_into), onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -228,6 +236,7 @@ internal fun V5TranslationIntoPage(state: V5TranslationSettingsState, onBack: ()
                 }
             }
         }
+        }
     }
 }
 
@@ -242,15 +251,18 @@ internal fun V5TranslationNeverPage(
     onChange: (code: String, never: Boolean) -> Unit,
 ) {
     val locale = LocalConfiguration.current.locales[0]
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     Column(
         Modifier
             .fillMaxSize()
             .background(V5Theme.colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(V5SafeSides)
             .testTag(V5TranslationSettingsTestTags.NeverPage),
     ) {
         V5PageBar(title = stringResource(R.string.v5_translation_never), onBack = onBack)
+        V5WideColumn(Modifier.weight(1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -274,8 +286,9 @@ internal fun V5TranslationNeverPage(
                 stringResource(R.string.v5_translation_never_footer),
                 style = V5Theme.type.footnote,
                 color = V5Theme.colors.labelSecondary,
-                modifier = Modifier.padding(horizontal = V5Spacing.marginPhone + V5Spacing.space4),
+                modifier = Modifier.padding(horizontal = horizontalMargin + V5Spacing.space4),
             )
+        }
         }
     }
 }
@@ -285,6 +298,7 @@ internal fun V5TranslationNeverPage(
 private fun PackRow(pack: V5LanguagePack, locale: Locale, actions: V5TranslationSettingsActions) {
     val colors = V5Theme.colors
     val context = LocalContext.current
+    val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
     val size = Formatter.formatShortFileSize(context, pack.sizeBytes)
     val deleteLabel = stringResource(R.string.v5_translation_pack_delete)
     val downloadLabel = stringResource(R.string.v5_translation_pack_download)
@@ -293,7 +307,7 @@ private fun PackRow(pack: V5LanguagePack, locale: Locale, actions: V5Translation
             Modifier
                 .fillMaxWidth()
                 .background(colors.background)
-                .padding(horizontal = V5Spacing.marginPhone)
+                .padding(horizontal = horizontalMargin)
                 .clip(V5Theme.shapes.s)
                 .background(colors.surface)
                 .heightIn(min = V5Sizes.rowTwoLine)

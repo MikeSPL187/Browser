@@ -272,17 +272,23 @@ fun V5SheetHeader(
     subtitleColor: Color? = null,
     subtitleIcon: ImageVector? = null,
     action: V5SheetHeaderAction? = null,
+    /** Set when [leading] is a 48 dp [IconButton], keeping its glyph aligned with the close edge. */
+    leadingIsButton: Boolean = false,
 ) {
     val colors = V5Theme.colors
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = V5Spacing.space4, end = V5Spacing.space1, top = V5Spacing.space2),
+            .padding(
+                start = if (leadingIsButton) V5Spacing.space1 else V5Spacing.space4,
+                end = V5Spacing.space1,
+                top = V5Spacing.space2,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.size(V5Spacing.space3))
+            Spacer(Modifier.size(if (leadingIsButton) V5Spacing.space1 else V5Spacing.space3))
         }
         Column(Modifier.weight(1f)) {
             Text(

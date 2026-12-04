@@ -88,16 +88,21 @@ internal fun GroupHeader(
     ) {
         GroupDot(group)
         // The name reads as the title of what the frame holds (canvas «OverviewV2»).
-        Text(
-            group.name,
-            style = V5Theme.type.callout.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.label,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Text(count.toString(), style = V5Theme.type.callout, color = colors.labelSecondary)
-        Box(Modifier.weight(1f))
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+        ) {
+            Text(
+                group.name,
+                style = V5Theme.type.callout.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(count.toString(), style = V5Theme.type.callout, color = colors.labelSecondary)
+        }
         Icon(VolaIcons.KeyboardArrowUp, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
     }
 }
@@ -138,16 +143,21 @@ internal fun CollapsedGroup(
         horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
         GroupDot(group)
-        Text(
-            group.name,
-            style = V5Theme.type.headline,
-            color = colors.label,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Text(count.toString(), style = V5Theme.type.body, color = colors.labelSecondary)
-        Box(Modifier.weight(1f))
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
+        ) {
+            Text(
+                group.name,
+                style = V5Theme.type.headline,
+                color = colors.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(count.toString(), style = V5Theme.type.body, color = colors.labelSecondary)
+        }
         PreviewFan(previews)
         Icon(VolaIcons.KeyboardArrowDown, contentDescription = null, tint = colors.labelSecondary, modifier = Modifier.size(V5Sizes.iconSmall))
     }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,11 +50,13 @@ import dev.sk2andy.materialbrowser.ui.theme.v5.V5Sizes
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Spacing
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Theme
 import dev.sk2andy.materialbrowser.ui.theme.v5.V5Tile
+import dev.sk2andy.materialbrowser.ui.theme.v5.currentV5WindowSizeClass
 import dev.sk2andy.materialbrowser.ui.v5.V5ListGroup
 import dev.sk2andy.materialbrowser.ui.v5.V5ListRow
 import dev.sk2andy.materialbrowser.ui.v5.V5NameField
 import dev.sk2andy.materialbrowser.ui.v5.V5PageBar
 import dev.sk2andy.materialbrowser.ui.v5.V5RowIcon
+import dev.sk2andy.materialbrowser.ui.v5.V5SafeSides
 import dev.sk2andy.materialbrowser.ui.v5.V5StateAction
 import dev.sk2andy.materialbrowser.ui.v5.V5StateGlyph
 import dev.sk2andy.materialbrowser.ui.v5.V5StatePrimaryAction
@@ -248,12 +251,14 @@ private fun SetupPageV5(
 ) {
     V5PromptTheme {
         val colors = V5Theme.colors
+        val horizontalMargin = currentV5WindowSizeClass().horizontalMargin
         Column(
             Modifier
                 .fillMaxSize()
                 .background(colors.background)
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .windowInsetsPadding(V5SafeSides)
                 .imePadding(),
         ) {
             V5PageBar(title = "", onBack = onBack)
@@ -269,7 +274,7 @@ private fun SetupPageV5(
                 ) {
                     V5StateGlyph(icon, Modifier.padding(bottom = V5Spacing.space3))
                     // Groups and fields keep the side margin themselves, so only the text gets it here.
-                    val side = Modifier.padding(horizontal = V5Spacing.marginPhone)
+                    val side = Modifier.padding(horizontal = horizontalMargin)
                     Text(
                         title,
                         style = V5Theme.type.title,

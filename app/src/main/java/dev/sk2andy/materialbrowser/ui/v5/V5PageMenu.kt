@@ -212,6 +212,7 @@ fun V5PageMenu(
                         subtitle = state.subtitle,
                         onClose = onDismiss,
                         leading = { MenuBackButton { page = V5PageMenuPage.Main } },
+                        leadingIsButton = true,
                     )
                     Column(
                         Modifier
@@ -417,7 +418,7 @@ private fun RoundActions(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = V5Spacing.marginPhone),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(V5Spacing.space2),
     ) {
         RoundAction(
             icon = VolaIcons.ArrowForward,
@@ -425,6 +426,7 @@ private fun RoundActions(
             enabled = state.canGoForward,
             onClick = closing(actions.onForward),
             tag = V5PageMenuTestTags.Forward,
+            modifier = Modifier.weight(1f),
         )
         RoundAction(
             icon = VolaIcons.Star,
@@ -439,6 +441,7 @@ private fun RoundActions(
             filled = state.isFavorite,
             onClick = actions.onToggleFavorite,
             tag = V5PageMenuTestTags.Favorite,
+            modifier = Modifier.weight(1f),
         )
         RoundAction(
             icon = VolaIcons.Share,
@@ -446,6 +449,7 @@ private fun RoundActions(
             enabled = state.hasPage,
             onClick = closing(actions.onShare),
             tag = V5PageMenuTestTags.Share,
+            modifier = Modifier.weight(1f),
         )
         if (state.canSaveAsPdf) {
             RoundAction(
@@ -454,6 +458,7 @@ private fun RoundActions(
                 enabled = state.hasPage,
                 onClick = closing(actions.onSaveAsPdf),
                 tag = V5PageMenuTestTags.SavePdf,
+                modifier = Modifier.weight(1f),
             )
         } else {
             RoundAction(
@@ -462,6 +467,7 @@ private fun RoundActions(
                 enabled = state.hasPage,
                 onClick = closing(actions.onPrint),
                 tag = V5PageMenuTestTags.Print,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -474,6 +480,7 @@ private fun RoundAction(
     enabled: Boolean,
     onClick: () -> Unit,
     tag: String,
+    modifier: Modifier = Modifier,
     filled: Boolean = false,
 ) {
     val colors = V5Theme.colors
@@ -484,12 +491,12 @@ private fun RoundAction(
         label = "v5 menu action shape",
     )
     Column(
-        Modifier
-            .widthIn(min = V5Sizes.menuActionWidth)
+        modifier
+            .widthIn(min = V5Sizes.touchTarget)
             .clip(V5Theme.shapes.m)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .graphicsLayer { alpha = if (enabled) 1f else V5_DISABLED_ALPHA }
-            .padding(vertical = V5Spacing.space1)
+            .padding(horizontal = V5Spacing.space1, vertical = V5Spacing.space1)
             .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(V5Spacing.space1),
@@ -514,7 +521,7 @@ private fun RoundAction(
             style = V5Theme.type.caption,
             color = colors.labelSecondary,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }

@@ -1,8 +1,12 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.sk2andy.materialbrowser.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.systemBars
@@ -71,6 +75,7 @@ internal fun rememberBrowserPageFrames(
     tabletChromeVisible: Boolean = false,
     compactBarAtTop: Boolean = false,
     topBarBottomPx: FloatState? = null,
+    addressEditorVisible: Boolean = false,
 ): BrowserPageFrames {
     val density = LocalDensity.current
     val splitState = controller.splitView.state
@@ -187,8 +192,19 @@ internal fun rememberBrowserPageFrames(
     val coveredBottomPx = remember { Animatable(0f) }
     var coveredBottomMaxPx by remember { mutableIntStateOf(0) }
     val animationsEnabled = V5Motion.rememberAnimationsEnabled()
-    LaunchedEffect(dynamicCover, addressBarCompactShown, animationsEnabled) {
-        val target = dynamicCover.targetPx(addressBarCompactShown).toFloat()
+    val hiddenByPageKeyboard = !topChromeCoversStatusBar && AddressBarInsetRules.hiddenByPageKeyboard(
+        imeVisible = WindowInsets.isImeVisible,
+        browserChromeOwnsIme = BrowserPageFrameRules.chromeOwnsIme(
+            addressEditorVisible = addressEditorVisible,
+            findInPageActive = controller.findInPageState != null,
+        ),
+    )
+    LaunchedEffect(dynamicCover, addressBarCompactShown, hiddenByPageKeyboard, animationsEnabled) {
+        val target = BrowserPageFrameRules.coveredBottomTargetPx(
+            dynamicCover = dynamicCover,
+            addressBarCompactShown = addressBarCompactShown,
+            hiddenByPageKeyboard = hiddenByPageKeyboard,
+        )
         if (coveredBottomMaxPx != dynamicBottomMaxPx || !animationsEnabled) {
             // A new card size (or reduced motion) is not a spatial bar transition: settle at once.
             coveredBottomMaxPx = dynamicBottomMaxPx
@@ -221,4 +237,21 @@ internal fun rememberBrowserPageFrames(
         split = split,
         coveredBottomPx = { coveredBottomPx.value },
     )
+}
+
+internal object BrowserPageFrameRules {
+    fun chromeOwnsIme(
+        addressEditorVisible: Boolean,
+        findInPageActive: Boolean,
+    ): Boolean = addressEditorVisible || findInPageActive
+
+    fun coveredBottomTargetPx(
+        dynamicCover: DynamicContentCover,
+        addressBarCompactShown: Boolean,
+        hiddenByPageKeyboard: Boolean,
+    ): Float = if (hiddenByPageKeyboard) {
+        0f
+    } else {
+        dynamicCover.targetPx(addressBarCompactShown).toFloat()
+    }
 }
