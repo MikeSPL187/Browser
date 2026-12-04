@@ -134,6 +134,7 @@ import dev.sk2andy.materialbrowser.browser.engine.GeckoMediaSessionStateListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestDecision
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNavigationRequestListener
 import dev.sk2andy.materialbrowser.browser.engine.GeckoNewSessionListener
+import dev.sk2andy.materialbrowser.browser.engine.GeckoNewSessionRequest
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEvent
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyEventSink
 import dev.sk2andy.materialbrowser.browser.engine.GeckoPrivacyPolicy

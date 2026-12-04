@@ -8247,7 +8247,7 @@ class BrowserController(
                 invalidateExternalAppPromptForNavigation(event.tabId)
                 addressBar.cancelAutoDockProbe(event.tabId)
                 val navigatingSession = browserEngineSessions[event.tabId] ?: return
-                if (event.address != null && handlePendingPopupNavigation(event.tabId, navigatingSession, event.address).isBlocked) return
+                if (event.address?.let { handlePendingPopupNavigation(event.tabId, navigatingSession, it).isBlocked } == true) return
                 val previousTab = tabs.firstOrNull { it.id == event.tabId }
                 if (
                     previousTab != null &&
@@ -8371,7 +8371,7 @@ class BrowserController(
                 navigationSourceTabs.remove(event.tabId)
                 externalAppNavigationRecoveries.remove(event.tabId)
                 tabAuthFlow.onCommittedNavigation(event.tabId, event.address)
-                if (event.address != null && event.tabId in pendingPopupNavigations && browserEngineSessions[event.tabId]?.let { handlePendingPopupNavigation(event.tabId, it, event.address).isBlocked } == true) return
+                if (event.tabId in pendingPopupNavigations && event.address?.let { url -> browserEngineSessions[event.tabId]?.let { handlePendingPopupNavigation(event.tabId, it, url).isBlocked } } == true) return
                 val previousUrl = tabs.firstOrNull { it.id == event.tabId }?.url
                 event.address?.let { address ->
                     if (previousUrl != null && FaviconRules.changedSite(previousUrl, address)) {

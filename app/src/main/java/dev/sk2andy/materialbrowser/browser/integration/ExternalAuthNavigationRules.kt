@@ -5,6 +5,7 @@
 package dev.sk2andy.materialbrowser.browser.integration
 
 import dev.sk2andy.materialbrowser.blocking.PrivacyRequestSanitizer
+import dev.sk2andy.materialbrowser.browser.SiteDomainRules
 import java.net.URI
 import java.util.Locale
 
