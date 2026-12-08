@@ -1,0 +1,28 @@
+12-08 17:30:31.933 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv6” because it is exempt."]
+12-08 17:30:31.937 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv4” because it is exempt."]
+12-08 17:35:20.034   553  1635 I ActivityTaskManager: START u0 {act=android.intent.action.VIEW dat=http://httpforever.com/... flg=0x10000000 pkg=io.github.mikespl187.vola.debug cmp=io.github.mikespl187.vola.debug/dev.sk2andy.materialbrowser.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=3
+12-08 17:35:20.905 19023 19023 D GeckoSession: handleMessage GeckoView:PageStart uri=http://httpforever.com/
+12-08 17:35:20.906 19023 19050 W GeckoConsole: [JavaScript Warning: "HTTPS-Only Mode: Upgrading insecure request “http://httpforever.com/” to use “https”." {file: "http://httpforever.com/" line: 0}]
+12-08 17:35:21.579 19023 19050 E GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Upgrading insecure request “https://httpforever.com/” failed. (M21-C12286)" {file: "https://httpforever.com/" line: 0}]
+12-08 17:35:21.583 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://httpforever.com/
+12-08 17:35:21.584 19023 19023 D VolaLoadError: onLoadError httpsOnly=true uri=https://httpforever.com/ category=3 code=163
+12-08 17:35:21.589 19126 19146 W Web Content: [JavaScript Warning: "“httpforever.com” has been classified as a bounce tracker. If it does not receive user activation within the next 3,600 seconds it will have its state purged."]
+12-08 17:35:21.625 19023 19023 D GeckoSession: handleMessage GeckoView:LocationChange uri=https://httpforever.com/
+12-08 17:35:37.213 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://vola-tour.invalid/
+12-08 17:35:37.213 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=https://vola-tour.invalid/ category=5 code=37
+12-08 17:35:49.913 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://expired.badssl.com/
+12-08 17:35:49.913 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=https://expired.badssl.com/ category=2 code=50
+12-08 17:36:17.728 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv4” because it is exempt."]
+12-08 17:36:17.729 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv6” because it is exempt."]
+12-08 17:36:23.121 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://example.org/?vola-offline-ru
+12-08 17:36:23.121 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=https://example.org/?vola-offline-ru category=5 code=37
+12-08 17:36:33.886 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv4” because it is exempt."]
+12-08 17:36:33.911 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv6” because it is exempt."]
+12-08 17:36:37.377 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv4” because it is exempt."]
+12-08 17:36:37.380 19023 19050 I GeckoConsole: [JavaScript Error: "HTTPS-Only Mode: Not upgrading insecure request “http://firefox-portal-detection.com/success.txt?ipv6” because it is exempt."]
+12-08 17:42:27.113 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=https://localhost:8765/touch.html
+12-08 17:42:27.114 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=https://localhost:8765/touch.html category=3 code=67
+12-08 17:42:33.142 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=http://localhost:8765/touch.html
+12-08 17:42:33.143 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=http://localhost:8765/touch.html category=3 code=67
+12-08 17:42:49.275 19023 19023 D GeckoSession: handleMessage GeckoView:OnLoadError uri=http://localhost:8765/form.html
+12-08 17:42:49.290 19023 19023 D VolaLoadError: onLoadError httpsOnly=false uri=http://localhost:8765/form.html category=3 code=67
