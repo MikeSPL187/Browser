@@ -1,0 +1,492 @@
+screenshot 01-launch.png
+screenshot 02-first-run-welcome.png
+saved ui-first-run-welcome.xml
+tap 'Get started' at 540,2025
+screenshot 03-first-run-default.png
+saved ui-first-run-default.xml
+tap 'Not now' at 540,2232
+screenshot 04-first-run-gestures.png
+saved ui-first-run-gestures.xml
+tap 'Got it' at 540,2043
+screenshot 05-v5-new-tab-light.png
+screenshot 06-v5-page-light.png
+screenshot 07-v5-page-scrolled-light.png
+not found: ('Show the bar', 'Показать панель')
+tap 'More options' at 985,2232
+screenshot 08-v5-menu-light.png
+tap 'More options' at 985,2232
+tap 'Find on page' at 327,1743
+step v5-find failed: Command '['adb', 'exec-out', 'screencap', '-p']' returned non-zero exit status 255.
+ui dump failed: 
+ui dump failed: 
+not found: ('Open site information', 'Открыть сведения о сайте')
+not found: v5 shield
+ui dump failed: 
+ui dump failed: 
+not found: ('en.wikipedia.org',)
+not found: v5 address capsule
+ui dump failed: 
+ui dump failed: 
+not found: ('Open tab overview', 'Открыть обзор вкладок')
+not found: v5 tab button
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-history-menu-light
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-favorites-menu-light
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-downloads-menu-light
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-settings-menu-light
+ui dump failed: 
+screenshot 10-v5-private-tab-light.png
+screenshot 11-v5-new-tab-dark.png
+screenshot 12-v5-page-dark.png
+screenshot 13-v5-page-scrolled-dark.png
+not found: ('Show the bar', 'Показать панель')
+tap 'More options' at 985,2232
+screenshot 14-v5-menu-dark.png
+tap 'More options' at 985,2232
+tap 'Find on page' at 327,1743
+step v5-find failed: Command '['adb', 'exec-out', 'screencap', '-p']' returned non-zero exit status 255.
+ui dump failed: 
+ui dump failed: 
+not found: ('Open site information', 'Открыть сведения о сайте')
+not found: v5 shield
+ui dump failed: 
+ui dump failed: 
+not found: ('en.wikipedia.org',)
+not found: v5 address capsule
+ui dump failed: 
+ui dump failed: 
+not found: ('Open tab overview', 'Открыть обзор вкладок')
+not found: v5 tab button
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-history-menu-dark
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-favorites-menu-dark
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-downloads-menu-dark
+ui dump failed: 
+ui dump failed: 
+not found: ('More options', 'Другие действия')
+not found: v5 menu for v5-settings-menu-dark
+ui dump failed: 
+screenshot 16-v5-private-tab-dark.png
+screenshot 17-new-tab-light.png
+screenshot 18-page-light.png
+screenshot 19-page-scrolled-light.png
+saved ui-first-paint-frame-1.xml
+screenshot 20-first-paint-frame-1.png
+first paint frame-1: OK: card spread at 5/10/15/20 s [45.7, 45.7, 45.7, 45.7], page text in tree True, after a small scroll 48.7
+saved ui-first-paint-frame-2.xml
+screenshot 21-first-paint-frame-2.png
+first paint frame-2: OK: card spread at 5/10/15/20 s [59.6, 59.6, 59.6, 59.6], page text in tree False, after a small scroll 60.6
+not found: ('Search or enter an address', 'Поиск или адрес')
+open site frame-wikipedia: 20 frames, 20 janky (100%), p50 150 ms, p90 450 ms, p99 450 ms
+step probe-frame failed: Command '['adb', 'shell', 'input', 'swipe', '540', '800', '540', '1600', '300']' returned non-zero exit status 1.
+ui dump failed: 
+tap 'More options' at 985,2232
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+saved ui-probe-compact-light.xml
+tap 'More options' at 985,2232
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+saved ui-compact-menu-light.xml
+tap 'More options' at 985,2232
+tap 'Find on page' at 327,1743
+screenshot 22-find-light.png
+find counter light: counting
+tap 'Open site information' at 95,2232
+screenshot 23-site-info-light.png
+saved ui-site-info-light.xml
+not found: ('Certificate', 'Сертификат')
+not found: ('Privacy X-Ray', 'Рентген приватности')
+saved ui-site-info-fixes-light.xml
+saved ui-site-info-data-light.xml
+screenshot 24-address-light.png
+tap 'More options' at 985,2232
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+saved ui-reader-menu-light.xml
+screenshot 25-https-upgrade-light.png
+saved ui-glance-page-light.xml
+not found: link for glance
+not found: ('More options', 'Другие действия')
+not found: menu for split view
+https-only probe httpforever.com: 12-16 01:41:06.205  6272  6272 D VolaLoadError: onLoadError httpsOnly=true uri=https://httpforever.com/ category=3 code=163
+screenshot 26-https-only-light.png
+screenshot 27-page-unknown-host-light.png
+screenshot 28-page-insecure-light.png
+screenshot 29-dangerous-site-light.png
+not found: ('Back to safety', 'Вернуться в безопасное место')
+screenshot 30-page-offline-light.png
+screenshot 31-page-back-online-light.png
+screenshot 32-workspace-locked-light.png
+tap 'Go to another workspace' at 540,1555
+screenshot 33-download-check-light.png
+tap 'Don’t download' at 242,2090
+tap 'More options' at 985,2232
+tap 'History' at 159,2248
+screenshot 34-history-light.png
+saved ui-history-light.xml
+tap 'More options' at 985,2232
+tap 'Favorites' at 414,2248
+screenshot 35-favorites-light.png
+saved ui-favorites-light.xml
+tap 'More options' at 985,2232
+tap 'Downloads' at 308,1427
+screenshot 36-downloads-light.png
+saved ui-downloads-light.xml
+tap 'More options' at 985,2232
+tap 'More' at 247,2017
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+saved ui-snoozed-menu-light.xml
+screenshot 37-tab-overview-light.png
+saved ui-tab-overview-light.xml
+not found: workspace switcher entry
+not found: ('Add workspace', 'Добавить пространство')
+not found: add workspace
+not found: ('Add workspace', 'Добавить пространство')
+tap 'New tab' at 183,620
+screenshot 38-essentials-start-light.png
+not found: ('Add a site', 'Добавить сайт')
+screenshot 39-essentials-light.png
+not found: ('Edit', 'Изменить')
+screenshot 40-tab-overview-essentials-light.png
+saved ui-tab-overview-essentials-light.xml
+not found: ('Tab actions', 'Действия со вкладкой')
+tap 'Search tabs' at 514,212
+screenshot 41-tab-search-light.png
+not found: ('Close search', 'Закрыть поиск')
+screenshot 42-protection-card-light.png
+not found: ('this week', 'за неделю', 'Tracker protection is on', 'Защита от трекеров')
+saved ui-protection-card-light.xml
+tap 'Search or enter an address' at 392,2232
+not found: ('Make blank tab incognito', 'Сделать пустую вкладку приватной')
+saved ui-private-toggle-light.xml
+screenshot 43-private-locked-light.png
+screenshot 44-permission-prompt-light.png
+tap 'Don’t allow' at 794,2161
+tap 'Search or enter an address' at 420,2253
+voice search light: microphone shown (on-device recognizer present)
+tap 'Search by voice' at 786,1433
+screenshot 45-voice-explain-live-light.png
+tap 'Not now' at 504,1481
+screenshot 46-voice-listening-light.png
+screenshot 47-voice-explain-light.png
+tap 'Not now' at 549,1487
+not found: ('More options', 'Другие действия')
+not found: ('More options', 'Другие действия')
+screenshot 48-current-dark.png
+screenshot 49-new-tab-dark.png
+screenshot 50-page-dark.png
+screenshot 51-page-scrolled-dark.png
+tap 'More options' at 985,2232
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+saved ui-compact-menu-dark.xml
+tap 'More options' at 985,2232
+tap 'Find on page' at 327,1743
+screenshot 52-find-dark.png
+find counter dark: counting
+tap 'Open site information' at 95,2232
+screenshot 53-site-info-dark.png
+saved ui-site-info-dark.xml
+not found: ('Certificate', 'Сертификат')
+not found: ('Privacy X-Ray', 'Рентген приватности')
+saved ui-site-info-fixes-dark.xml
+saved ui-site-info-data-dark.xml
+screenshot 54-address-dark.png
+tap 'More options' at 985,2232
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+not found: ('Open Reader Studio', 'Открыть режим чтения')
+saved ui-reader-menu-dark.xml
+screenshot 55-https-upgrade-dark.png
+saved ui-glance-page-dark.xml
+not found: link for glance
+not found: ('More options', 'Другие действия')
+not found: menu for split view
+https-only probe httpforever.com: 12-16 01:52:30.556  6272  6272 D VolaLoadError: onLoadError httpsOnly=true uri=https://httpforever.com/ category=3 code=163
+screenshot 56-https-only-dark.png
+screenshot 57-page-unknown-host-dark.png
+screenshot 58-page-insecure-dark.png
+screenshot 59-dangerous-site-dark.png
+not found: ('Back to safety', 'Вернуться в безопасное место')
+screenshot 60-page-offline-dark.png
+screenshot 61-page-back-online-dark.png
+screenshot 62-workspace-locked-dark.png
+tap 'Go to another workspace' at 540,1555
+screenshot 63-download-check-dark.png
+tap 'Don’t download' at 242,2090
+tap 'More options' at 985,2232
+tap 'History' at 159,2248
+screenshot 64-history-dark.png
+saved ui-history-dark.xml
+tap 'More options' at 985,2232
+tap 'Favorites' at 414,2248
+screenshot 65-favorites-dark.png
+saved ui-favorites-dark.xml
+tap 'More options' at 985,2232
+tap 'Downloads' at 308,1427
+screenshot 66-downloads-dark.png
+saved ui-downloads-dark.xml
+tap 'More options' at 985,2232
+tap 'More' at 247,2017
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+saved ui-snoozed-menu-dark.xml
+screenshot 67-tab-overview-dark.png
+saved ui-tab-overview-dark.xml
+not found: workspace switcher entry
+not found: ('Add workspace', 'Добавить пространство')
+not found: add workspace
+not found: ('Add workspace', 'Добавить пространство')
+tap 'New tab' at 697,620
+screenshot 68-essentials-start-dark.png
+not found: ('Add a site', 'Добавить сайт')
+screenshot 69-essentials-dark.png
+not found: ('Edit', 'Изменить')
+screenshot 70-tab-overview-essentials-dark.png
+saved ui-tab-overview-essentials-dark.xml
+not found: ('Tab actions', 'Действия со вкладкой')
+tap 'Search tabs' at 514,212
+screenshot 71-tab-search-dark.png
+not found: ('Close search', 'Закрыть поиск')
+screenshot 72-protection-card-dark.png
+not found: ('this week', 'за неделю', 'Tracker protection is on', 'Защита от трекеров')
+saved ui-protection-card-dark.xml
+tap 'Search or enter an address' at 392,2232
+not found: ('Make blank tab incognito', 'Сделать пустую вкладку приватной')
+saved ui-private-toggle-dark.xml
+screenshot 73-private-locked-dark.png
+screenshot 74-permission-prompt-dark.png
+tap 'Don’t allow' at 794,2161
+tap 'Search or enter an address' at 420,2253
+voice search dark: microphone shown (on-device recognizer present)
+tap 'Search by voice' at 786,1433
+screenshot 75-voice-explain-live-dark.png
+tap 'Not now' at 504,1481
+screenshot 76-voice-listening-dark.png
+screenshot 77-voice-explain-dark.png
+tap 'Not now' at 549,1487
+not found: ('More options', 'Другие действия')
+not found: ('More options', 'Другие действия')
+tap 'New tab' at 757,1191
+saved ui-new-tab-a11y.xml
+step new-tab-a11y failed: the new tab is not on screen
+screenshot 78-page-a11y.png
+tap 'More options' at 985,2222
+screenshot 79-menu-a11y.png
+tap 'Settings' at 921,2194
+screenshot 80-settings-a11y.png
+screenshot 81-page-unknown-host-a11y.png
+Cold start (am start -W, 5 runs): average 3404 ms, min 3245 ms, max 3628 ms
+Startup timeline (median of 5 runs, ms since process start):
+  ProviderCreated: 327
+  ActivityCreateStart: 465
+  ActivityCreateEnd: 739
+  ActivityResumed: 768
+  FirstFrame: 1905
+  BrowserScreenComposeStart: 1060
+  Composed.AddressChrome: 1663
+  Composed.FirefoxExtensionChrome: 1663
+  Composed.ModalSurfaces: 4749
+  Composed.SettingsOverlay: 4749
+  Composed.TabOverview: 4749
+  Composed.TransientOverlays: 4749
+  Composed.Viewport: 1663
+  ContentComposeStart: 962
+Durations (median, ms):
+  Compose.AddressChrome (main): 129
+  Compose.FirefoxExtensionChrome (main): 4
+  Compose.ModalSurfaces (main): 16
+  Compose.SettingsOverlay (main): 9
+  Compose.TabOverview (main): 12
+  Compose.TransientOverlays (main): 1
+  Compose.Viewport (main): 282
+  ControllerCreate (main): 189
+  GeckoRuntimeCreate (main): 57
+  LoadFavorites (main): 0
+  LoadFilterRules (background): 0
+  LoadHistory (background): 17
+  LoadProfiles (main): 2
+  LoadSnoozedTabs (background): 0
+  LoadTabs (main): 16
+  RestoreEssentials (main): 1
+  RestoreProtectionReport (main): 4
+Slowest main-thread messages in the first 15 s (worst run, ms, top 8):
+  3242: Handler (android.view.Choreographer$FrameHandler)  android.view.Choreographer$FrameDisplayEventReceiver: 0
+  421: Handler (android.app.ActivityThread$H)  null: 159
+  155: Handler (android.os.Handler)  androidx.compose.ui.platform.AndroidUiDispatcher$dispatchCallback$1: 0
+  80: Handler (android.app.ActivityThread$H)  android.app.LoadedApk$ReceiverDispatcher$Args$$ExternalSyntheticLambda0: 0
+  57: Handler (android.app.ActivityThread$H)  null: 113
+screenshot 82-new-tab-ru.png
+screenshot 83-page-ru.png
+screenshot 84-page-scrolled-ru.png
+tap 'More options' at 985,2232
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+not found: ('Compact mode', 'Компактный режим')
+saved ui-compact-menu-ru.xml
+tap 'More options' at 985,2232
+tap 'Find on page' at 392,1743
+screenshot 85-find-ru.png
+find counter ru: counting
+step find failed: Command '['adb', 'shell', 'input', 'keyevent', 'BACK']' returned non-zero exit status 1.
+ui dump failed: 
+ui dump failed: 
+step site-info failed: Command '['adb', 'shell', 'input', 'tap', '540', '2256']' returned non-zero exit status 1.
+ui dump failed: 
+ui dump failed: 
+not found: address field
+not found: ('More options', 'Другие действия')
+not found: menu for reader mode
+screenshot 86-https-upgrade-ru.png
+saved ui-glance-page-ru.xml
+not found: link for glance
+tap 'More options' at 985,2232
+not found: ('Split View',)
+not found: ('Split View',)
+not found: ('Split View',)
+not found: ('Split View',)
+not found: ('Split View',)
+not found: ('Split View',)
+not found: ('Split View',)
+saved ui-split-menu-ru.xml
+https-only probe httpforever.com: 12-16 02:05:42.498 18984 18984 D VolaLoadError: onLoadError httpsOnly=true uri=https://httpforever.com/ category=3 code=163
+screenshot 87-https-only-ru.png
+screenshot 88-page-unknown-host-ru.png
+screenshot 89-page-insecure-ru.png
+screenshot 90-dangerous-site-ru.png
+tap 'Back to safety' at 540,1328
+screenshot 91-page-offline-ru.png
+screenshot 92-page-back-online-ru.png
+screenshot 93-workspace-locked-ru.png
+tap 'Go to another workspace' at 540,1618
+screenshot 94-download-check-ru.png
+tap 'Don’t download' at 225,2090
+tap 'More options' at 985,2232
+tap 'History' at 159,2248
+screenshot 95-history-ru.png
+saved ui-history-ru.xml
+tap 'More options' at 985,2232
+tap 'Favorites' at 413,2248
+screenshot 96-favorites-ru.png
+saved ui-favorites-ru.xml
+tap 'More options' at 985,2232
+tap 'Downloads' at 289,1427
+screenshot 97-downloads-ru.png
+saved ui-downloads-ru.xml
+tap 'More options' at 985,2232
+tap 'More' at 239,2017
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+not found: ('Snoozed Tabs', 'Отложенные вкладки')
+saved ui-snoozed-menu-ru.xml
+screenshot 98-tab-overview-ru.png
+saved ui-tab-overview-ru.xml
+not found: workspace switcher entry
+not found: ('Add workspace', 'Добавить пространство')
+not found: add workspace
+not found: ('Add workspace', 'Добавить пространство')
+tap 'New tab' at 239,620
+screenshot 99-essentials-start-ru.png
+not found: ('Add a site', 'Добавить сайт')
+screenshot 100-essentials-ru.png
+not found: ('Edit', 'Изменить')
+screenshot 101-tab-overview-essentials-ru.png
+saved ui-tab-overview-essentials-ru.xml
+not found: ('Tab actions', 'Действия со вкладкой')
+not found: ('Search tabs', 'Найти вкладку')
+screenshot 102-protection-card-ru.png
+not found: ('this week', 'за неделю', 'Tracker protection is on', 'Защита от трекеров')
+saved ui-protection-card-ru.xml
+tap 'Search or enter an address' at 392,2232
+not found: ('Make blank tab incognito', 'Сделать пустую вкладку приватной')
+saved ui-private-toggle-ru.xml
+screenshot 103-private-locked-ru.png
+screenshot 104-permission-prompt-ru.png
+tap 'Don’t allow' at 794,2145
+tap 'Search or enter an address' at 420,2253
+voice search ru: microphone shown (on-device recognizer present)
+tap 'Search by voice' at 786,1433
+screenshot 105-voice-explain-live-ru.png
+tap 'Not now' at 396,1481
+screenshot 106-voice-listening-ru.png
+screenshot 107-voice-explain-ru.png
+tap 'Not now' at 469,1487
+not found: ('More options', 'Другие действия')
+not found: ('More options', 'Другие действия')
+not found: ('More options', 'Другие действия')
+not found: menu for the Air layout
+tap 'Search or enter an address' at 420,1433
+open site air-wikipedia: 26 frames, 22 janky (85%), p50 89 ms, p90 250 ms, p99 500 ms
+not found: ('Search or enter an address', 'Поиск или адрес')
+ui dump failed: 
+open site air-local: address bar not found
+touch air-top: no probe bands on screen
+screenshot 108-touch-none-air-top.png
+touch air-scrolled: no probe bands on screen
+screenshot 109-touch-none-air-scrolled.png
+tap feedback air: no probe bands on screen
+keyboard air: form probe not found
+screenshot 110-keyboard-none-air.png
